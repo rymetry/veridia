@@ -12,10 +12,13 @@ test('stress', { timeout: 600_000 }, async () => {
     for (const result of await Promise.allSettled([run(), run(), run()])) {
       if (result.status === 'fulfilled') continue;
       const cause = result.reason.cause?.cause ?? result.reason.cause ?? result.reason;
-      const key = `${result.reason.message} / ${String(cause.message).replaceAll(/'[^']*[\\/]/g, "'").replaceAll(/[\da-f-]{36}/g, '*')}`;
+      const key = `${result.reason.message} / ${String(cause.message)
+        .replaceAll(/'[^']*[\\/]/g, "'")
+        .replaceAll(/[\da-f-]{36}/g, '*')}`;
       failures[key] = (failures[key] ?? 0) + 1;
     }
-    expect(await readFile(join(root, '.gitignore'), 'utf8')).toMatch(/\nmine\n$/);
+    const text = await readFile(join(root, '.gitignore'), 'utf8');
+    if (!/\nmine\n$/.test(text)) failures['not written'] = (failures['not written'] ?? 0) + 1;
   }
   expect(failures).toEqual({});
 });
