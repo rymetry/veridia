@@ -1,0 +1,519 @@
+import { chmod, mkdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { expect, test } from 'vitest';
+import { createArtifactStore, openInitialStore } from '../src/artifact-store.ts';
+import { nodeFileOps, type FileOps } from '../src/file-ops.ts';
+import { managedPath, openArtifactReader, openArtifactStore } from '../src/index.ts';
+import { emptyWorkspace, everything, put, workspaceWith, type Files } from './workspace.ts';
+
+const onWindows = process.platform === 'win32';
+const a = managedPath('qa/features/a.yaml');
+const b = managedPath('qa/features/b.yaml');
+const decision = managedPath('qa/decisions/gate-1.yaml');
+const proof = managedPath('qa/generated/proofs/a.proof.json');
+const bytes = (text: string) => Buffer.from(text);
+
+const INITIAL: Files = { [a]: 'old a', [b]: 'old b' };
+const UNTOUCHED = { qa: null, 'qa/features': null, ...INITIAL };
+
+/** ファイル操作の一部を差し替えたストア。差し替える側は、作業場所のパスを受け取る。 */
+async function storeWith(fault: (root: string) => Partial<FileOps> = () => ({}), files = INITIAL) {
+  const root = await workspaceWith(files);
+  const ops = { ...nodeFileOps, ...fault(root) };
+  return { root, store: await createArtifactStore(root, ops, () => true) };
+}
+
+/** 何回目の呼び出しだけ、先に action を行う。 */
+function atCall<Args extends unknown[], Result>(
+  turn: number,
+  operation: (...args: Args) => Promise<Result>,
+  action: (...args: Args) => Promise<unknown>,
+) {
+  let calls = 0;
+  return async (...args: Args) => {
+    calls += 1;
+    if (calls === turn) await action(...args);
+    return operation(...args);
+  };
+}
+
+const failWith = (code: string) => async () => {
+  throw Object.assign(new Error(code), { code });
+};
+
+// 読み取り
+
+test('reading returns the bytes, or nothing when the file or its directory is absent', async () => {
+  const { store } = await storeWith();
+  expect(await store.read(a)).toEqual({ path: a, bytes: bytes('old a') });
+  expect(await store.read(managedPath('qa/features/absent.yaml'))).toEqual({
+    path: 'qa/features/absent.yaml',
+    bytes: undefined,
+  });
+  expect(await store.read(proof)).toEqual({ path: proof, bytes: undefined });
+});
+
+test.each([
+  [
+    'a file where a directory belongs',
+    { qa: 'x' },
+    'qa',
+    'qa が通常のディレクトリではありません。',
+  ],
+  [
+    'a file where the last directory belongs',
+    { 'qa/features': 'x' },
+    'qa/features',
+    'qa/features が通常のディレクトリではありません。',
+  ],
+  [
+    'a directory where the file belongs',
+    { 'qa/features/a.yaml/inner': 'x' },
+    a,
+    `${a} が通常のファイルではありません。`,
+  ],
+])('reading refuses %s', async (_, files, path, message) => {
+  const { root, store } = await storeWith(undefined, files);
+  const before = await everything(root);
+  const refusal = { code: 'WORKSPACE_CONFLICT', message, details: { path } };
+  await expect(store.read(a)).rejects.toMatchObject(refusal);
+  const change = { before: { path: a, bytes: undefined }, bytes: bytes('new') };
+  await expect(store.apply({ writes: [change] })).rejects.toMatchObject(refusal);
+  expect(await everything(root)).toEqual(before);
+});
+
+test('a linked directory is refused, so nothing outside the workspace is read or written', async () => {
+  const outside = await workspaceWith({ 'a.yaml': 'outside' });
+  const { root, store } = await storeWith(undefined, { 'qa/project.yaml': 'x' });
+  await symlink(outside, join(root, 'qa/features'), 'junction');
+  const refusal = { code: 'WORKSPACE_CONFLICT', details: { path: 'qa/features' } };
+  await expect(store.read(a)).rejects.toMatchObject(refusal);
+  await expect(store.list('qa/features')).rejects.toMatchObject(refusal);
+  const change = { before: { path: a, bytes: bytes('outside') }, bytes: bytes('new') };
+  await expect(store.apply({ writes: [change] })).rejects.toMatchObject(refusal);
+  expect(await everything(outside)).toEqual({ 'a.yaml': 'outside' });
+});
+
+test.skipIf(onWindows)('a linked file is refused', async () => {
+  const outside = await workspaceWith({ 'a.yaml': 'outside' });
+  const { root, store } = await storeWith(undefined, { [b]: 'old b' });
+  await symlink(join(outside, 'a.yaml'), join(root, a));
+  await expect(store.read(a)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: a },
+  });
+});
+
+test('the workspace is resolved once, so a switched link does not move later writes', async () => {
+  const [first, second, links] = [
+    await workspaceWith(INITIAL),
+    await emptyWorkspace(),
+    await emptyWorkspace(),
+  ];
+  const link = join(links, 'current');
+  await symlink(first, link, 'junction');
+  const store = await openArtifactStore(link, ['qa/decisions']);
+  await unlink(link);
+  await symlink(second, link, 'junction');
+  await store.apply({ writes: [{ before: await store.read(decision), bytes: bytes('approved') }] });
+  expect(await everything(first)).toEqual({
+    ...UNTOUCHED,
+    'qa/decisions': null,
+    [decision]: 'approved',
+  });
+  expect(await everything(second)).toEqual({});
+});
+
+// 一覧
+
+test('a listing is sorted, ignores hidden names, and reports what does not follow the rules', async () => {
+  const { root } = await storeWith(undefined, {
+    ...INITIAL,
+    'qa/features/.DS_Store': '',
+    'qa/features/.veridia-tmp-x': '',
+    'qa/features/請求.yaml': '',
+    'qa/features/img/logo.png': '',
+  });
+  // 一覧の順番は、ファイルシステムによって変わる。
+  const names = async (path: string) => (await nodeFileOps.names(path)).sort().reverse();
+  const store = await createArtifactStore(root, { ...nodeFileOps, names }, () => true);
+  expect(await store.list('qa/features')).toEqual({
+    path: 'qa/features',
+    files: [a, b],
+    unexpected: ['qa/features/img', 'qa/features/請求.yaml'],
+  });
+  expect(await store.list('qa/defects')).toEqual({ path: 'qa/defects', files: [], unexpected: [] });
+});
+
+// 書き込み
+
+test('changed files are replaced, missing directories are made, and the replaced paths are returned', async () => {
+  const { root, store } = await storeWith();
+  const applied = await store.apply({
+    writes: [
+      { before: await store.read(a), bytes: bytes('new a') },
+      { before: await store.read(proof), bytes: bytes('proof') },
+    ],
+  });
+  expect(applied).toEqual([a, proof]);
+  expect(await everything(root)).toEqual({
+    ...UNTOUCHED,
+    [a]: 'new a',
+    'qa/generated': null,
+    'qa/generated/proofs': null,
+    [proof]: 'proof',
+  });
+});
+
+test('every temporary file is next to its target', async () => {
+  const moves: [string, string][] = [];
+  const { root, store } = await storeWith(() => ({
+    rename: async (from, to) => {
+      moves.push([from, to]);
+      await nodeFileOps.rename(from, to);
+    },
+  }));
+  await store.apply({
+    writes: [
+      { before: await store.read(a), bytes: bytes('1') },
+      { before: await store.read(decision), bytes: bytes('2') },
+    ],
+  });
+  expect(moves.map(([, to]) => to)).toEqual([join(root, a), join(root, decision)]);
+  for (const [from, to] of moves) {
+    expect(dirname(from)).toBe(dirname(to));
+    expect(from.slice(dirname(from).length + 1)).toMatch(/^\.veridia-tmp-[\da-f-]{36}$/);
+  }
+});
+
+test('an empty change does nothing', async () => {
+  const { root, store } = await storeWith();
+  expect(await store.apply({ writes: [] })).toEqual([]);
+  expect(await everything(root)).toEqual(UNTOUCHED);
+});
+
+test.skipIf(onWindows)('a replaced file keeps its mode', async () => {
+  const { root, store } = await storeWith();
+  await chmod(join(root, a), 0o604);
+  await store.apply({ writes: [{ before: await store.read(a), bytes: bytes('new') }] });
+  expect((await stat(join(root, a))).mode & 0o777).toBe(0o604);
+});
+
+test.each(['before the write', 'while temporary files are written'])(
+  'a file that someone else already made the same is left as it is: %s',
+  async (moment) => {
+    const theirs = async (root: string) => {
+      await writeFile(join(root, a), 'new a');
+      await chmod(join(root, a), 0o600);
+    };
+    const { root, store } = await storeWith((path) => ({
+      writeNew: atCall(moment === 'before the write' ? 0 : 1, nodeFileOps.writeNew, () =>
+        theirs(path),
+      ),
+    }));
+    await chmod(join(root, a), 0o644);
+    const writes = [
+      { before: await store.read(a), bytes: bytes('new a') },
+      { before: await store.read(b), bytes: bytes('new b') },
+    ];
+    if (moment === 'before the write') await theirs(root);
+    expect(await store.apply({ writes })).toEqual([b]);
+    expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a', [b]: 'new b' });
+    if (!onWindows) expect((await stat(join(root, a))).mode & 0o777).toBe(0o600);
+  },
+);
+
+// 書いてよい場所
+
+test('a store writes only directly under the directories it was opened for', async () => {
+  const root = await workspaceWith(INITIAL);
+  const store = await openArtifactStore(root, ['qa/generated/briefs', 'qa/generated/specs']);
+  const refused = [a, decision, proof, managedPath('.gitignore'), managedPath('qa/project.yaml')];
+  const brief = managedPath('qa/generated/briefs/a.brief.md');
+  const spec = managedPath('qa/generated/specs/a.scenarios.md');
+  const write = async (path: typeof a) => ({ before: await store.read(path), bytes: bytes(path) });
+  for (const path of refused) {
+    // 許された書き込みと混ぜても、1つも書かない。
+    await expect(store.apply({ writes: [await write(brief), await write(path)] })).rejects.toThrow(
+      `${path} は、このコマンドが書いてよい場所ではありません。`,
+    );
+  }
+  expect(await everything(root)).toEqual(UNTOUCHED);
+  expect(await store.apply({ writes: [await write(brief), await write(spec)] })).toEqual([
+    brief,
+    spec,
+  ]);
+});
+
+test('the store for the initialization writes settings, and never an artifact', async () => {
+  const root = await workspaceWith(INITIAL);
+  const store = await openInitialStore(root);
+  const project = { before: await store.read(managedPath('qa/project.yaml')), bytes: bytes('x') };
+  const artifact = { before: await store.read(a), bytes: bytes('new a') };
+  await expect(store.apply({ writes: [project, artifact] })).rejects.toThrow(
+    `${a} は、このコマンドが書いてよい場所ではありません。`,
+  );
+  expect(await everything(root)).toEqual(UNTOUCHED);
+  expect(await store.apply({ writes: [project] }, ['qa/decisions'])).toEqual(['qa/project.yaml']);
+  expect(await everything(root)).toEqual({
+    ...UNTOUCHED,
+    'qa/project.yaml': 'x',
+    'qa/decisions': null,
+  });
+});
+
+test('a reader has no way to write', async () => {
+  const reader = await openArtifactReader(await workspaceWith(INITIAL));
+  expect(await reader.read(a)).toEqual({ path: a, bytes: bytes('old a') });
+  expect((await reader.list('qa/features')).files).toEqual([a, b]);
+  expect(reader).not.toHaveProperty('apply');
+});
+
+test('two writes to one file are refused, also when only the case differs', async () => {
+  const { root, store } = await storeWith();
+  const upper = managedPath('qa/features/A.yaml');
+  for (const other of [a, upper]) {
+    const writes = [
+      { before: await store.read(a), bytes: bytes('1') },
+      { before: await store.read(other), bytes: bytes('2') },
+    ];
+    await expect(store.apply({ writes })).rejects.toThrow(
+      '同じファイルへの書き込みが重複しています。',
+    );
+  }
+  expect(await everything(root)).toEqual(UNTOUCHED);
+});
+
+// 処理中の変更
+
+test.each<[string, (root: string) => Promise<unknown>, string]>([
+  ['an edited file', (root) => writeFile(join(root, a), 'edited'), a],
+  ['a deleted file', (root) => rm(join(root, a)), a],
+  ['a file that appeared', (root) => put(root, { [decision]: 'theirs' }), decision],
+])('%s stops the write, whenever it happens', async (_, change, path) => {
+  for (const moment of ['before', 'while']) {
+    const { root, store } = await storeWith((directory) => ({
+      writeNew: atCall(moment === 'while' ? 1 : 0, nodeFileOps.writeNew, () => change(directory)),
+    }));
+    const writes = [
+      { before: await store.read(b), bytes: bytes('new b') },
+      { before: await store.read(a), bytes: bytes('new a') },
+      { before: await store.read(decision), bytes: bytes('approved') },
+    ];
+    if (moment === 'before') await change(root);
+    const error = await store.apply({ writes }).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message: `${path} が処理中に変更されました。`,
+      details: moment === 'while' ? { path, applied: [], leftovers: [] } : { path },
+    });
+    const expected = await workspaceWith(INITIAL);
+    await change(expected);
+    expect(await everything(root)).toEqual(await everything(expected));
+  }
+});
+
+test('a file that already has the wanted content must still have it at the end', async () => {
+  const { root, store } = await storeWith((directory) => ({
+    writeNew: atCall(1, nodeFileOps.writeNew, () => rm(join(directory, a))),
+  }));
+  const unchanged = await store.read(a);
+  const writes = [
+    { before: unchanged, bytes: bytes('old a') },
+    { before: await store.read(b), bytes: bytes('new b') },
+  ];
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: a, applied: [], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual({ qa: null, 'qa/features': null, [b]: 'old b' });
+});
+
+test('an edit between two replacements is kept, and the first replacement is reported', async () => {
+  const { root, store } = await storeWith((directory) => ({
+    rename: atCall(1, nodeFileOps.rename, () => writeFile(join(directory, b), 'edited')),
+  }));
+  const writes = [
+    { before: await store.read(a), bytes: bytes('new a') },
+    { before: await store.read(b), bytes: bytes('new b') },
+  ];
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: b, applied: [a], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a', [b]: 'edited' });
+});
+
+test.each<[string, (root: string) => Promise<unknown>, string]>([
+  ['a file it read', (root) => writeFile(join(root, a), 'edited'), a],
+  [
+    'a listing that has a new file',
+    (root) => put(root, { 'qa/features/c.yaml': '' }),
+    'qa/features',
+  ],
+  [
+    'a listing that has a new unusable name',
+    (root) => put(root, { 'qa/features/請求.yaml': '' }),
+    'qa/features',
+  ],
+  ['a listing that lost a file', (root) => rm(join(root, b)), 'qa/features'],
+  [
+    'a listing where a file became a directory',
+    async (root) => {
+      await rm(join(root, b));
+      await mkdir(join(root, b));
+    },
+    'qa/features',
+  ],
+])('a decision is not written after a change of %s', async (_, change, path) => {
+  for (const moment of ['before', 'while']) {
+    const { root, store } = await storeWith((directory) => ({
+      writeNew: atCall(moment === 'while' ? 1 : 0, nodeFileOps.writeNew, () => change(directory)),
+    }));
+    const basis = [await store.read(a), await store.list('qa/features')];
+    const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
+    if (moment === 'before') await change(root);
+    await expect(store.apply({ basis, writes })).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      details: { path },
+    });
+    expect(await everything(root)).not.toHaveProperty('qa/decisions');
+  }
+});
+
+test('an unchanged basis does not stop the write', async () => {
+  const { root, store } = await storeWith();
+  const basis = [await store.read(a), await store.read(proof), await store.list('qa/features')];
+  const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
+  expect(await store.apply({ basis, writes })).toEqual([decision]);
+  expect(await everything(root)).toEqual({
+    ...UNTOUCHED,
+    'qa/decisions': null,
+    [decision]: 'approved',
+  });
+});
+
+// 書き込みの失敗
+
+test.each<[string, () => Partial<FileOps>, string[], Files]>([
+  [
+    'a temporary file that is half written',
+    () => ({
+      writeNew: async (path, content, attributes) => {
+        await nodeFileOps.writeNew(path, content.subarray(0, 1), attributes);
+        throw new Error('ENOSPC');
+      },
+    }),
+    [],
+    {},
+  ],
+  [
+    'the second temporary file',
+    () => ({ writeNew: atCall(2, nodeFileOps.writeNew, failWith('ENOSPC')) }),
+    [],
+    {},
+  ],
+  ['the first replacement', () => ({ rename: failWith('EPERM') }), [], {}],
+  [
+    'the second replacement',
+    () => ({ rename: atCall(2, nodeFileOps.rename, failWith('EPERM')) }),
+    [a],
+    { [a]: 'new a' },
+  ],
+  [
+    'making a directory',
+    () => ({ makeDirectory: atCall(2, nodeFileOps.makeDirectory, failWith('EACCES')) }),
+    [],
+    {},
+  ],
+])('a failure of %s leaves whole files and no remains', async (_, fault, applied, changed) => {
+  const { root, store } = await storeWith(fault);
+  const writes = [
+    { before: await store.read(a), bytes: bytes('new a') },
+    { before: await store.read(proof), bytes: bytes('proof') },
+  ];
+  const error = await store.apply({ writes }).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({
+    code: 'WRITE_FAILED',
+    message: '変更を書き込めませんでした。',
+    details: { applied, leftovers: [] },
+    cause: { message: expect.stringMatching(/^(ENOSPC|EPERM|EACCES)$/) },
+  });
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, ...changed });
+});
+
+test('a cleanup that fails is reported, does not stop the rest, and does not hide the cause', async () => {
+  const removed: string[] = [];
+  const { root, store } = await storeWith(() => ({
+    rename: failWith('EPERM'),
+    remove: atCall(1, nodeFileOps.remove, failWith('EBUSY')),
+    removeEmptyDirectory: async (path) => {
+      removed.push(path);
+      if (removed.length === 2) throw new Error('EBUSY');
+      await nodeFileOps.removeEmptyDirectory(path);
+    },
+  }));
+  const writes = [
+    { before: await store.read(a), bytes: bytes('new a') },
+    { before: await store.read(proof), bytes: bytes('proof') },
+  ];
+  const error = await store.apply({ writes }).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({
+    code: 'WRITE_FAILED',
+    details: {
+      applied: [],
+      leftovers: [expect.stringContaining('.veridia-tmp-'), join(root, 'qa/generated')],
+    },
+    cause: { message: 'EPERM' },
+  });
+  // 深いほうから消す。
+  expect(removed).toEqual([join(root, 'qa/generated/proofs'), join(root, 'qa/generated')]);
+  const remains = Object.keys(await everything(root)).filter((path) => !(path in UNTOUCHED));
+  expect(remains).toEqual([expect.stringMatching(/^qa\/features\/\.veridia-tmp-/), 'qa/generated']);
+});
+
+test('directories that someone else made or uses are not removed', async () => {
+  const { root, store } = await storeWith((directory) => ({
+    makeDirectory: atCall(1, nodeFileOps.makeDirectory, (path) => mkdir(path)),
+    rename: async () => {
+      await put(directory, { 'qa/defects/theirs.yaml': 'theirs' });
+      throw new Error('EPERM');
+    },
+  }));
+  const writes = [
+    { before: await store.read(decision), bytes: bytes('approved') },
+    { before: await store.read(managedPath('qa/defects/mine.yaml')), bytes: bytes('mine') },
+  ];
+  await expect(store.apply({ writes })).rejects.toMatchObject({ details: { leftovers: [] } });
+  expect(await everything(root)).toEqual({
+    ...UNTOUCHED,
+    'qa/decisions': null,
+    'qa/defects': null,
+    'qa/defects/theirs.yaml': 'theirs',
+  });
+});
+
+test('a workspace that disappeared is not made again', async () => {
+  const root = await emptyWorkspace();
+  const store = await openInitialStore(root);
+  const writes = [{ before: await store.read(managedPath('.gitignore')), bytes: bytes('x') }];
+  await rm(root, { recursive: true });
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WRITE_FAILED',
+    details: { applied: [], leftovers: [] },
+    cause: { code: 'ENOENT' },
+  });
+  expect(await nodeFileOps.kind(root)).toBe('absent');
+});
+
+test('a file that appears where a directory is being made is refused', async () => {
+  const { root, store } = await storeWith(() => ({
+    makeDirectory: atCall(1, nodeFileOps.makeDirectory, (path) => writeFile(path, 'theirs')),
+  }));
+  const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: 'qa/decisions', applied: [], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, 'qa/decisions': 'theirs' });
+});

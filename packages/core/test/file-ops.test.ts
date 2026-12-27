@@ -1,0 +1,107 @@
+import { chmod, chown, mkdir, stat, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { nodeFileOps as ops } from '../src/file-ops.ts';
+import { emptyWorkspace, everything, workspaceWith } from './workspace.ts';
+
+const onWindows = process.platform === 'win32';
+const isRoot = process.getuid?.() === 0;
+const content = Buffer.from('content');
+
+test('entries are told apart without following links', async () => {
+  const root = await workspaceWith({ file: 'x', 'directory/inner': 'y' });
+  await symlink(tmpdir(), join(root, 'link'), 'junction');
+  await symlink(join(root, 'nowhere'), join(root, 'broken'), 'junction');
+  const names = ['file', 'directory', 'link', 'broken', 'absent'];
+  const kinds = await Promise.all(names.map((name) => ops.kind(join(root, name))));
+  expect(kinds).toEqual(['file', 'directory', 'other', 'other', 'absent']);
+});
+
+test.skipIf(onWindows)('an error other than absence is not taken for absence', async () => {
+  const root = await workspaceWith({ file: 'x' });
+  await expect(ops.kind(join(root, 'file/inner'))).rejects.toMatchObject({ code: 'ENOTDIR' });
+  await expect(ops.attributes(join(root, 'file/inner'))).rejects.toMatchObject({ code: 'ENOTDIR' });
+});
+
+test('making a directory tells who made it', async () => {
+  const root = await emptyWorkspace();
+  expect(await ops.makeDirectory(join(root, 'made'))).toBe(true);
+  expect(await ops.makeDirectory(join(root, 'made'))).toBe(false);
+  await expect(ops.makeDirectory(join(root, 'absent/made'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+test('only an empty directory is removed', async () => {
+  const root = await workspaceWith({ 'full/file': 'x' });
+  await mkdir(join(root, 'empty'));
+  await ops.removeEmptyDirectory(join(root, 'empty'));
+  await ops.removeEmptyDirectory(join(root, 'full'));
+  await ops.removeEmptyDirectory(join(root, 'absent'));
+  expect(await everything(root)).toEqual({ full: null, 'full/file': 'x' });
+});
+
+test.skipIf(onWindows)(
+  'a directory that cannot be removed for another reason is an error',
+  async () => {
+    const root = await workspaceWith({ file: 'x' });
+    await expect(ops.removeEmptyDirectory(join(root, 'file'))).rejects.toMatchObject({
+      code: 'ENOTDIR',
+    });
+  },
+);
+
+test('a new file never replaces an existing one', async () => {
+  const root = await workspaceWith({ existing: 'old' });
+  await expect(ops.writeNew(join(root, 'existing'), content, undefined)).rejects.toMatchObject({
+    code: 'EEXIST',
+  });
+  await ops.writeNew(join(root, 'new'), content, undefined);
+  expect(await everything(root)).toEqual({ existing: 'old', new: 'content' });
+});
+
+test('removing a file that is already gone is not an error', async () => {
+  const root = await workspaceWith({ file: 'x' });
+  await ops.remove(join(root, 'file'));
+  await ops.remove(join(root, 'file'));
+  expect(await everything(root)).toEqual({});
+});
+
+describe.skipIf(onWindows)('permissions', () => {
+  let umask: number;
+  beforeEach(() => {
+    umask = process.umask(0o027);
+  });
+  afterEach(() => {
+    process.umask(umask);
+  });
+
+  test('a new file follows the umask, and a replacement keeps the mode whatever the umask', async () => {
+    const root = await workspaceWith({ old: 'x' });
+    await chmod(join(root, 'old'), 0o666);
+    const attributes = await ops.attributes(join(root, 'old'));
+    expect(attributes).toEqual({ mode: 0o666, uid: process.getuid!(), gid: expect.any(Number) });
+    await ops.writeNew(join(root, 'new'), content, undefined);
+    await ops.writeNew(join(root, 'replacement'), content, attributes);
+    expect((await stat(join(root, 'new'))).mode & 0o777).toBe(0o640);
+    expect((await stat(join(root, 'replacement'))).mode & 0o777).toBe(0o666);
+  });
+
+  test.runIf(isRoot)('root does not take over the file of another user or group', async () => {
+    const root = await workspaceWith({ user: 'x', group: 'x' });
+    await chown(join(root, 'user'), 1234, 0);
+    await chown(join(root, 'group'), 0, 2345);
+    for (const [name, uid, gid] of [
+      ['user', 1234, 0],
+      ['group', 0, 2345],
+    ] as const) {
+      await ops.writeNew(
+        join(root, `${name}-new`),
+        content,
+        await ops.attributes(join(root, name)),
+      );
+      expect(await stat(join(root, `${name}-new`))).toMatchObject({ uid, gid });
+    }
+  });
+});

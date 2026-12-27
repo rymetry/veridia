@@ -1,0 +1,299 @@
+import { spawnSync } from 'node:child_process';
+import { chmod, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, expect, test, vi } from 'vitest';
+import { nodeFileOps } from '../src/file-ops.ts';
+import { initializeWorkspace, managedPath, openArtifactReader } from '../src/index.ts';
+import { git, gitEnvironment } from './git.ts';
+import { emptyWorkspace, everything, put, workspaceWith } from './workspace.ts';
+
+const PROJECT = 'schemaVersion: 1\n';
+const IGNORE = '/.veridia/**\n!/.veridia/**/\n/.veridia-tmp-*\n/qa/**/.veridia-tmp-*\n';
+const ATTRIBUTES = '/qa/generated/** linguist-generated=true\n';
+const ARTIFACT_ATTRIBUTES = [
+  '/project.yaml -text',
+  '/features/** -text',
+  '/exploratory/** -text',
+  '/questions/** -text',
+  '/defects/** -text',
+  '/incompleteness/** -text',
+  '/decisions/** -text',
+  '/generated/proofs/** -text',
+  '/generated/briefs/** -text',
+  '/generated/specs/** -text',
+  '',
+].join('\n');
+const INITIALIZED = {
+  '.gitattributes': ATTRIBUTES,
+  '.gitignore': IGNORE,
+  qa: null,
+  'qa/.gitattributes': ARTIFACT_ATTRIBUTES,
+  'qa/decisions': null,
+  'qa/defects': null,
+  'qa/exploratory': null,
+  'qa/features': null,
+  'qa/generated': null,
+  'qa/generated/briefs': null,
+  'qa/generated/proofs': null,
+  'qa/generated/specs': null,
+  'qa/incompleteness': null,
+  'qa/project.yaml': PROJECT,
+  'qa/questions': null,
+};
+const FILES = ['.gitignore', '.gitattributes', 'qa/.gitattributes', 'qa/project.yaml'];
+const initialize = (root: string) =>
+  initializeWorkspace(root, gitEnvironment(), Buffer.from(PROJECT));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+test('an empty workspace gets every directory and setting, and a second run changes nothing', async () => {
+  const root = await emptyWorkspace();
+  expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'created' })));
+  expect(await everything(root)).toEqual(INITIALIZED);
+  expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'unchanged' })));
+  expect(await everything(root)).toEqual(INITIALIZED);
+});
+
+test('what the user wrote is kept, and only missing lines are added', async () => {
+  const mine = {
+    '.gitignore': 'dist/\n!/.veridia/keep\n',
+    '.gitattributes': '*.png binary',
+    'qa/project.yaml': 'schemaVersion: 1\nname: mine\n',
+    'qa/features/coupon.yaml': 'id: coupon\n',
+    'README.md': 'mine\n',
+  };
+  const root = await workspaceWith(mine);
+  const result = await initialize(root);
+  expect(result).toEqual([
+    { path: '.gitignore', status: 'updated' },
+    { path: '.gitattributes', status: 'updated' },
+    { path: 'qa/.gitattributes', status: 'created' },
+    { path: 'qa/project.yaml', status: 'unchanged' },
+  ]);
+  expect(await everything(root)).toEqual({
+    ...INITIALIZED,
+    ...mine,
+    '.gitignore': `${IGNORE}${mine['.gitignore']}`,
+    '.gitattributes': `${ATTRIBUTES}${mine['.gitattributes']}`,
+  });
+});
+
+test.each([
+  ...[
+    '/.veridia/',
+    '.veridia/',
+    '/.veridia',
+    '.veridia',
+    '/.veridia/*',
+    '.veridia/*',
+    '.veridia/**',
+  ],
+])('a cache that is already ignored is not ignored again: %s', async (line) => {
+  const root = await workspaceWith({ '.gitignore': `${line}\n` });
+  await initialize(root);
+  expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe(
+    `/.veridia-tmp-*\n/qa/**/.veridia-tmp-*\n${line}\n`,
+  );
+});
+
+test.each([
+  '/qa/generated/** linguist-generated=true',
+  '/qa/generated/** linguist-generated',
+  'qa/generated/** linguist-generated=true',
+  'qa/generated/** linguist-generated',
+])('generated files that are already collapsed are not collapsed again: %s', async (line) => {
+  const root = await workspaceWith({ '.gitattributes': `${line}\n` });
+  await initialize(root);
+  expect(await readFile(join(root, '.gitattributes'), 'utf8')).toBe(`${line}\n`);
+});
+
+test('when the user chose every line ending, no file is made for it, and none is reported', async () => {
+  const root = await workspaceWith({ '.gitattributes': '* text eol=lf\n' });
+  git(root, 'init', '-q');
+  const result = await initialize(root);
+  expect(result.map(({ path }) => path)).toEqual([
+    '.gitignore',
+    '.gitattributes',
+    'qa/project.yaml',
+  ]);
+  expect(await everything(join(root, 'qa'))).not.toHaveProperty('.gitattributes');
+});
+
+test.each(['.gitignore', '.gitattributes', 'qa/.gitattributes'])(
+  'a settings file that is not UTF-8 text is left alone, and nothing is written: %s',
+  async (path) => {
+    const root = await workspaceWith({ [path]: Buffer.from('dist\n', 'utf16le') });
+    const before = await everything(root);
+    await expect(initialize(root)).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message: `${path} が UTF-8 のテキストではないので、設定を足せません。`,
+      details: { path },
+    });
+    expect(await everything(root)).toEqual(before);
+  },
+);
+
+test.each([
+  ['a settings file', '.gitattributes'],
+  ['the project file', 'qa/project.yaml'],
+  ['a parent directory', 'qa'],
+  ['a directory that is made last', 'qa/generated/specs'],
+])('a link in the place of %s stops the run before the first write', async (_, path) => {
+  const outside = await emptyWorkspace();
+  const root = await emptyWorkspace();
+  await put(root, { [join(path, '../placeholder')]: '' });
+  await symlink(outside, join(root, path), 'junction');
+  await expect(initialize(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path },
+  });
+  expect(await everything(outside)).toEqual({});
+  await expect(readFile(join(root, '.gitignore'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+// 1段目と2段目の間
+
+/** 1段目（.gitignore）の置き換えが終わった直後に action を行う。 */
+function afterFirstStep(action: () => Promise<unknown>): void {
+  const rename = nodeFileOps.rename;
+  vi.spyOn(nodeFileOps, 'rename').mockImplementationOnce(async (from, to) => {
+    await rename(from, to);
+    await action();
+  });
+}
+
+test.each(FILES)('a file that disappears halfway stops the run: %s', async (path) => {
+  const root = await emptyWorkspace();
+  await initialize(root);
+  await rm(join(root, '.gitignore'));
+  afterFirstStep(() => rm(join(root, path)));
+  await expect(initialize(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    message: `${path} が処理中に変更されました。`,
+    details: { path, applied: ['.gitignore'] },
+  });
+  const { [path]: _, ...rest } = INITIALIZED as Record<string, string | null>;
+  expect(await everything(root)).toEqual(rest);
+});
+
+test('an edit made halfway is kept, and no directory is made', async () => {
+  const root = await emptyWorkspace();
+  afterFirstStep(() => writeFile(join(root, '.gitattributes'), 'mine'));
+  await expect(initialize(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: '.gitattributes', applied: ['.gitignore'] },
+  });
+  expect(await everything(root)).toEqual({ '.gitattributes': 'mine', '.gitignore': IGNORE });
+});
+
+test('a failure in the second step reports the files of both steps, and leaves no directories', async () => {
+  const root = await emptyWorkspace();
+  const rename = nodeFileOps.rename;
+  vi.spyOn(nodeFileOps, 'rename')
+    .mockImplementationOnce(rename)
+    .mockImplementationOnce(rename)
+    .mockRejectedValueOnce(new Error('EPERM'));
+  const error = await initialize(root).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({
+    code: 'WRITE_FAILED',
+    message: '変更を書き込めませんでした。',
+    details: { applied: ['.gitignore', '.gitattributes'], leftovers: [] },
+    cause: { cause: { message: 'EPERM' } },
+  });
+  expect(await everything(root)).toEqual({ '.gitattributes': ATTRIBUTES, '.gitignore': IGNORE });
+  vi.restoreAllMocks();
+  await initialize(root);
+  expect(await everything(root)).toEqual(INITIALIZED);
+});
+
+test('an unexpected error in the second step is passed on as it is', async () => {
+  const root = await emptyWorkspace();
+  const error = new Error('broken disk');
+  afterFirstStep(async () => {
+    vi.spyOn(nodeFileOps, 'kind').mockRejectedValue(error);
+  });
+  await expect(initialize(root)).rejects.toBe(error);
+});
+
+test('a temporary file that a killed process leaves does not show up, and the next run succeeds', async () => {
+  const root = await emptyWorkspace();
+  git(root, 'init', '-q');
+  await initialize(root);
+  await put(root, { 'qa/features/a.yaml': 'old a' });
+  git(root, 'add', '-A');
+  const script = fileURLToPath(new URL('./kill-before-rename.ts', import.meta.url));
+  const child = spawnSync(process.execPath, ['--experimental-strip-types', script, root], {
+    env: gitEnvironment(),
+    encoding: 'utf8',
+  });
+  expect(child.stderr).not.toContain('Error');
+  expect(child.status).not.toBe(0);
+  const features = Object.keys(await everything(join(root, 'qa/features')));
+  expect(features).toEqual([expect.stringMatching(/^\.veridia-tmp-/), 'a.yaml']);
+  expect(await readFile(join(root, 'qa/features/a.yaml'), 'utf8')).toBe('old a');
+  expect((await (await openArtifactReader(root)).list('qa/features')).files).toEqual([
+    managedPath('qa/features/a.yaml'),
+  ]);
+  expect(git(root, 'status', '--porcelain')).not.toContain('.veridia-tmp-');
+  expect((await initialize(root)).map(({ status }) => status)).toEqual(
+    FILES.map(() => 'unchanged'),
+  );
+});
+
+test('two runs at the same time both succeed', async () => {
+  for (let round = 0; round < 20; round += 1) {
+    const root = await workspaceWith({ '.gitignore': 'mine\n' });
+    await Promise.all([initialize(root), initialize(root)]);
+    expect(await everything(root)).toEqual({ ...INITIALIZED, '.gitignore': `${IGNORE}mine\n` });
+  }
+});
+
+// Git での効き方
+
+test.each(['', '* text=auto\n'])(
+  'artifacts keep their bytes in a clone that converts line endings: %j',
+  async (attributes) => {
+    const root = await workspaceWith({ '.gitattributes': attributes });
+    git(root, 'init', '-q');
+    await initialize(root);
+    const artifacts = {
+      'qa/features/lf.yaml': 'a: 1\nb: 2\n',
+      'qa/features/crlf.yaml': 'a: 1\r\nb: 2\r\n',
+      'qa/generated/briefs/a.brief.md': '# a\n',
+    };
+    await put(root, artifacts);
+    git(root, '-c', 'core.autocrlf=true', 'add', '-A');
+    git(root, 'commit', '-qm', 'artifacts');
+    const parent = await emptyWorkspace();
+    git(parent, '-c', 'core.autocrlf=true', 'clone', '-q', root, 'copy');
+    expect(await everything(join(parent, 'copy/qa'))).toMatchObject({
+      'project.yaml': PROJECT,
+      'features/lf.yaml': artifacts['qa/features/lf.yaml'],
+      'features/crlf.yaml': artifacts['qa/features/crlf.yaml'],
+      'generated/briefs/a.brief.md': artifacts['qa/generated/briefs/a.brief.md'],
+    });
+  },
+);
+
+test('a file of the user under qa keeps the line endings the user chose', async () => {
+  const root = await workspaceWith({
+    '.gitattributes': 'qa/docs/*.txt text eol=crlf\n',
+    'qa/docs/manual.txt': 'a\r\nb\r\n',
+  });
+  git(root, 'init', '-q');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'before');
+  await initialize(root);
+  git(root, 'add', '-A');
+  expect(git(root, 'diff', '--cached', '--name-only', '--', 'qa/docs')).toBe('');
+});
+
+test.skipIf(process.platform === 'win32')('a private settings file stays private', async () => {
+  const root = await workspaceWith({ '.gitignore': 'mine\n' });
+  await chmod(join(root, '.gitignore'), 0o600);
+  await initialize(root);
+  expect((await stat(join(root, '.gitignore'))).mode & 0o777).toBe(0o600);
+});

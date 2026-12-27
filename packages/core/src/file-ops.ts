@@ -1,0 +1,97 @@
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  type FileHandle,
+} from 'node:fs/promises';
+
+export type EntryKind = 'absent' | 'file' | 'directory' | 'other';
+/** 置き換えるときに引き継ぐ属性。 */
+export type Attributes = { readonly mode: number; readonly uid: number; readonly gid: number };
+
+/** ファイル操作の差し替え口。障害注入のテストだけが別の実装を渡す。 */
+export interface FileOps {
+  resolve(path: string): Promise<string>;
+  kind(path: string): Promise<EntryKind>;
+  /** なければ undefined。 */
+  attributes(path: string): Promise<Attributes | undefined>;
+  read(path: string): Promise<Uint8Array>;
+  names(directory: string): Promise<string[]>;
+  /** 自分が作ったら true。 */
+  makeDirectory(path: string): Promise<boolean>;
+  /** 中身があれば残す。すでになくてもよい。 */
+  removeEmptyDirectory(path: string): Promise<void>;
+  /** 属性がなければ umask に任せる。 */
+  writeNew(path: string, bytes: Uint8Array, attributes: Attributes | undefined): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  remove(path: string): Promise<void>;
+}
+
+/** 想定した種類のエラーなら fallback を返し、ほかは呼び出し元へ伝える。 */
+async function unless<T>(
+  codes: readonly string[],
+  fallback: T,
+  action: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && codes.includes(String(error.code)))
+      return fallback;
+    throw error;
+  }
+}
+
+/** root で動かしたときに、利用者のファイルを root のものに変えない。所有者を変える権限がなければ、実行した人のものになる。 */
+async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<void> {
+  const own = await handle.stat();
+  if (own.uid !== uid || own.gid !== gid)
+    await unless(['EPERM'], undefined, () => handle.chown(uid, gid));
+}
+
+export const nodeFileOps: FileOps = {
+  resolve: (path) => realpath(path),
+  kind: (path) =>
+    unless<EntryKind>(['ENOENT'], 'absent', async () => {
+      const stats = await lstat(path);
+      if (stats.isFile()) return 'file';
+      return stats.isDirectory() ? 'directory' : 'other';
+    }),
+  attributes: (path) =>
+    unless<Attributes | undefined>(['ENOENT'], undefined, async () => {
+      const { mode, uid, gid } = await lstat(path);
+      return { mode: mode & 0o777, uid, gid };
+    }),
+  read: (path) => readFile(path),
+  names: (directory) => readdir(directory),
+  makeDirectory: (path) =>
+    // EEXIST は、別の処理が先に作った場合。種類は呼び出し側が確かめる。
+    unless(['EEXIST'], false, async () => {
+      await mkdir(path);
+      return true;
+    }),
+  removeEmptyDirectory: (path) => unless(['ENOENT', 'ENOTEMPTY'], undefined, () => rmdir(path)),
+  async writeNew(path, bytes, attributes) {
+    // 中身を書く前に権限を絞る。後から絞ると、その間だけ他の利用者に読める。
+    const handle = await open(path, 'wx', attributes?.mode);
+    try {
+      if (attributes) {
+        await keepOwner(handle, attributes);
+        // open の権限には umask がかかり、chown は一部のビットを落とす。
+        await handle.chmod(attributes.mode);
+      }
+      await handle.writeFile(bytes);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  },
+  rename: (from, to) => rename(from, to),
+  remove: (path) => rm(path, { force: true }),
+};
