@@ -5,7 +5,7 @@
 `veridia` は、AI 時代のソフトウェア開発における2大品質リスクである **「AI 同士の共倒れ（仕様の読み違い共有・循環オラクル汚染）」** と **「テストケース肥大化による人間レビューの形骸化・仕様風化」** を同時に解決するための品質管理・価値判断基盤です。
 
 > [!NOTE]
-> **現在のフェーズ**: 初期リポジトリ整備段階です。現在はマスター計画書・アーキテクチャ設計・ドメイン用語集・開発安全基盤を整備しており、`packages/` 配下の本体実装および `core-assets/`・`plugins/` のプロダクションコードは後続の仕様策定・チケット化を経て段階的に実装予定です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
+> **現在のフェーズ**: Phase 0 です。TypeScript モノレポ（`packages/` の schema・formal・core・cli）と、ワークスペースを初期化する `veridia init` までを実装しています。仕様の検算・決裁・ブリーフ出力などのコマンドと、`core-assets/`・`plugins/` は未実装です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
 
 ## ビジョンと設計の柱
 
@@ -72,15 +72,20 @@ flowchart TB
 
 ### 前提環境
 
-- Node.js 24（CI 標準・実行ターゲットは Node.js `>=22.13.0` 予定）
+- Node.js 24（変異テストに必要。CLI 自体は Node.js `>=22.13.0` で動く）
 - `pnpm@10.8.0`（`package.json` の `packageManager` で固定）
 
 ### セットアップと検証コマンド
 
-依存パッケージをインストールしたうえで、開発安全基盤（hook・スキル同期・セットアップスクリプト）の検証を実行します。
+依存パッケージをインストールしたうえで、パッケージの検証と、開発安全基盤（hook・スキル同期・セットアップスクリプト）の検証を実行します。
 
 ```bash
 pnpm install
+pnpm build
+pnpm test
+pnpm typecheck
+pnpm lint
+pnpm mutation
 bash .agents/hooks/self-test.sh
 bash .github/scripts/sync-skills.sh --check
 bash .github/scripts/test-pre-push.sh
@@ -91,14 +96,28 @@ bash .github/scripts/install-pre-push.sh --check
 | コマンド | 内容 |
 |---|---|
 | `pnpm install` | 開発依存パッケージ（`@mizchi/mutator` 等）をインストールする |
+| `pnpm build` | CLI を `packages/cli/dist/veridia.mjs` にまとめ、サイズの上限（600KB）を検査する |
+| `pnpm test` | 単体・結合テストと、ビルド済み CLI の起動テストを実行する（先に `pnpm build` が必要） |
+| `pnpm typecheck` | 型検査を実行する |
+| `pnpm lint` | ESLint と、パッケージ間の依存の許可表（`tooling/package-rules.mjs`）による検査を実行する |
+| `pnpm mutation` | 変異テストを全パッケージに実行し、報告を検査する。変わっていない部分は前回の結果を使い回す |
 | `bash .agents/hooks/self-test.sh` | エージェント hook の動作・設定と自前スキル参照を自己検査する |
 | `bash .github/scripts/sync-skills.sh --check` | `.agents/skills/` の写しとインストール済みパッケージ同梱スキルの一致を検査する |
 | `bash .github/scripts/test-pre-push.sh` | 一時リポジトリで `pre-push` の導入と `main` 保護の挙動を検査する |
 | `bash .github/scripts/test-setup-repo.sh` | 一時リポジトリで初期セットアップスクリプトの挙動を検査する |
 | `bash .github/scripts/install-pre-push.sh --check` | 現在の clone で `pre-push` hook が有効になっているか確認する（未導入時は `--check` なしで実行） |
 
-> [!NOTE]
-> `packages/` 配下の本体実装は未着手のため、パッケージ単体テスト・Lint・型検査・ビルドコマンドは Phase 0 のモノレポ構築時に追加されます。
+### `veridia init` を試す
+
+ビルドした CLI を、初期化したいワークスペースで実行します。既存の設定は残し、足りないものだけを足します。
+
+```bash
+node <このリポジトリ>/packages/cli/dist/veridia.mjs init [--json]
+```
+
+- `qa/` の標準ディレクトリと `qa/project.yaml` を作り、`.gitignore`・`.gitattributes`・`qa/.gitattributes` に必要な行を足します。
+- 既存の Git の指定が設定を打ち消しているときは、その指定を残し、警告を出します。終了コードは 0 です。
+- 終了コードは、0 が成功、1 が判定の否、2 が使い方の誤り、3 が実行できなかったことを表します。
 
 ## main への直接 push を防ぐ
 
