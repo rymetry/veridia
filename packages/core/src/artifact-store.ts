@@ -140,6 +140,20 @@ export async function createArtifactStore(
     throw conflict(before.path);
   }
 
+  /**
+   * 置き換えたら true。失敗しても、別の処理が同じ内容に置き換え終えていれば false。
+   * Windows では、同じファイルを同時に置き換えると片方が失敗する。
+   */
+  async function replace(change: FileChange, temporary: string, target: string): Promise<boolean> {
+    try {
+      await ops.rename(temporary, target);
+      return true;
+    } catch (error) {
+      if (await needsWrite(change)) throw error;
+      return false;
+    }
+  }
+
   /** 足りないディレクトリを親から順に作り、作ったものを created に足す。 */
   async function makeDirectories(path: string, created: string[]): Promise<void> {
     const segments = path.split('/');
@@ -193,8 +207,7 @@ export async function createArtifactStore(
         await assertBasis(basis);
         for (const change of writes) await needsWrite(change);
         for (const { change, target, temporary } of staged) {
-          if (await needsWrite(change)) {
-            await ops.rename(temporary, target);
+          if ((await needsWrite(change)) && (await replace(change, temporary, target))) {
             applied.push(change.before.path);
           } else {
             await ops.remove(temporary);

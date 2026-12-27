@@ -223,6 +223,40 @@ test.each(['before the write', 'while temporary files are written'])(
   },
 );
 
+test.each<[string, string, object]>([
+  ['the same content', 'new a', { applied: [b] }],
+  [
+    'other content',
+    'theirs',
+    {
+      code: 'WORKSPACE_CONFLICT',
+      message: `${a} が処理中に変更されました。`,
+      details: { path: a, applied: [], leftovers: [] },
+    },
+  ],
+])(
+  'when a replacement fails because someone else just wrote %s, that decides the result',
+  async (_, theirs, expected) => {
+    const { root, store } = await storeWith((directory) => ({
+      rename: atCall(1, nodeFileOps.rename, async () => {
+        await writeFile(join(directory, a), theirs);
+        throw new Error('EPERM');
+      }),
+    }));
+    const writes = [
+      { before: await store.read(a), bytes: bytes('new a') },
+      { before: await store.read(b), bytes: bytes('new b') },
+    ];
+    const result = await store.apply({ writes }).then(
+      (applied) => ({ applied }),
+      (reason: unknown) => reason,
+    );
+    expect(result).toMatchObject(expected);
+    const second = theirs === 'new a' ? 'new b' : 'old b';
+    expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: theirs, [b]: second });
+  },
+);
+
 // 書いてよい場所
 
 test('a store writes only directly under the directories it was opened for', async () => {

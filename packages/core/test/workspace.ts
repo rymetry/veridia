@@ -1,11 +1,12 @@
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export type Files = Readonly<Record<string, string | Uint8Array>>;
 
-export function emptyWorkspace(): Promise<string> {
-  return mkdtemp(join(tmpdir(), 'workspace-'));
+/** 一時ディレクトリの場所には、リンクや Windows の短い名前が混ざることがある。 */
+export async function emptyWorkspace(): Promise<string> {
+  return realpath(await mkdtemp(join(tmpdir(), 'workspace-')));
 }
 
 export async function workspaceWith(files: Files): Promise<string> {
