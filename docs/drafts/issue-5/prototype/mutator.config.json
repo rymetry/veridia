@@ -1,1 +1,0 @@
-{"include":["packages/*/src/**/*.ts"],"vitestConfig":"vitest.mutation.config.ts","arid":false}
