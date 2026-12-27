@@ -1,7 +1,7 @@
 import { chmod, copyFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, test } from 'vitest';
-import { applicableByteSettings } from '../src/git-settings.ts';
+import { applicableByteSettings, environmentForGit } from '../src/git-settings.ts';
 import { inspectGitSettings, type GitSettings } from '../src/index.ts';
 import { git, gitEnvironment, repositoryWith } from './git.ts';
 import { emptyWorkspace, put, workspaceWith } from './workspace.ts';
@@ -165,6 +165,39 @@ test.each([
   git(root, 'commit', '-qm', 'empty', '--allow-empty');
   const env = { ...gitEnvironment(), [name]: value };
   expect(await inspectGitSettings(root, env)).toEqual(EFFECTIVE);
+});
+
+test('Git gets the settings of the user, and nothing that the caller of a hook left', () => {
+  const settings = {
+    PATH: '/bin',
+    HOME: '/home/user',
+    GIT_CONFIG_GLOBAL: '/etc/other',
+    GIT_CONFIG_SYSTEM: '/etc/other',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'safe.directory',
+    GIT_CONFIG_VALUE_0: '*',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_CEILING_DIRECTORIES: '/home',
+    GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
+  };
+  const remains = {
+    // git rev-parse --local-env-vars が答える、リポジトリごとの変数。
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: '/other',
+    GIT_CONFIG: '/other',
+    GIT_CONFIG_PARAMETERS: "'attr.tree'='HEAD'",
+    GIT_OBJECT_DIRECTORY: '/other',
+    GIT_DIR: '/other',
+    GIT_WORK_TREE: '/other',
+    GIT_INDEX_FILE: '/other',
+    GIT_PREFIX: 'other/',
+    GIT_COMMON_DIR: '/other',
+    // 呼び出し元の Git の動き方。
+    GIT_LITERAL_PATHSPECS: '1',
+    GIT_ICASE_PATHSPECS: '1',
+    GIT_ATTR_SOURCE: 'HEAD',
+  };
+  expect(environmentForGit({ ...remains, ...settings })).toEqual(settings);
 });
 
 /** 起動はできるが、何を聞いても 1 を返す git を置く。 */

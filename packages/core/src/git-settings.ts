@@ -39,9 +39,23 @@ const LOCAL_FILES = [
   ),
 ];
 
-/** Hook から呼ばれると、別のリポジトリや呼び出し元の動作を指す変数が残っている。利用者の設定を表すものだけを使う。 */
+/** 利用者が、Git の探すリポジトリや読む設定を決めるための変数。設定そのものを渡す GIT_CONFIG_ 系のほかに、これだけがある。 */
+const USER_VARIABLES = [
+  'GIT_ATTR_NOSYSTEM',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+];
+
+/** GIT_CONFIG_PARAMETERS は、git -c で渡された、その1回だけの指定。 */
 function isInherited(name: string): boolean {
-  return !name.startsWith('GIT_') || name.startsWith('GIT_CONFIG');
+  if (!name.startsWith('GIT_')) return true;
+  if (name.startsWith('GIT_CONFIG_')) return name !== 'GIT_CONFIG_PARAMETERS';
+  return USER_VARIABLES.includes(name);
+}
+
+/** 利用者がふだん使う Git と同じ答えを得るための環境。Hook の中では、呼び出し元の Git が残した変数を除く。 */
+export function environmentForGit(env: Environment): Environment {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => isInherited(name)));
 }
 
 /** code は終了コード。起動できなければ、理由を表す文字列。 */
@@ -70,15 +84,15 @@ async function runGit(
   env: Environment,
   args: readonly string[],
 ): Promise<GitResult | undefined> {
-  const variables = Object.entries(env);
-  const clean = Object.fromEntries(variables.filter(([name]) => isInherited(name)));
   // Windows では Path と書かれていることがある。
-  const searchPath = variables
+  const searchPath = Object.entries(env)
     .filter(([name]) => name.toUpperCase() === 'PATH')
     .flatMap(([, value]) => String(value).split(delimiter));
   for (const directory of searchPath.filter((entry) => isAbsolute(entry))) {
     // ディレクトリでない項目などは、起動する前に例外になる。
-    const result = await execute(join(directory, 'git'), cwd, clean, args).catch(() => undefined);
+    const result = await execute(join(directory, 'git'), cwd, environmentForGit(env), args).catch(
+      () => undefined,
+    );
     if (result && typeof result.code !== 'string') return result;
   }
   return undefined;
@@ -95,7 +109,7 @@ async function findIgnored(
   return result?.code === 0 || result?.code === 1 ? result.fields : undefined;
 }
 
-/** パスごとに、names の順に並べた属性の値。Git で確かめられなければ undefined。 */
+/** パスごとに、names の順に並べた属性の値。Git で確かめられなければ undefined。どのパスにも必ず答えが返る。 */
 async function readAttributes(
   cwd: string,
   env: Environment,
@@ -108,6 +122,7 @@ async function readAttributes(
   if (result?.code !== 0) return undefined;
   // パス、属性名、値の3つ組が、指定した順に並ぶ。
   const values = result.fields.filter((_, index) => index % 3 === 2);
+  if (values.length !== paths.length * names.length) return undefined;
   return paths.map((_, index) => values.slice(index * names.length, (index + 1) * names.length));
 }
 
@@ -172,8 +187,8 @@ export async function inspectGitSettings(cwd: string, env: Environment): Promise
       'working-tree-encoding': off,
     }),
   ]);
-  // 動かない git も 1 を返すことがある。1 を「該当なし」と読んでよいのは、ほかの問い合わせに答えられたときだけ。
-  const answers = tracked?.code === 0 ? tracked.fields : undefined;
+  // 動かない git も 0 や 1 を返すことがある。何も出力しないことを「該当なし」と読んでよいのは、必ず答えが返る属性を答えられたときだけ。
+  const answers = collapsed !== undefined && tracked?.code === 0 ? tracked.fields : undefined;
   return {
     localFilesIgnored: judge(
       answers && ignored && ignored.length === LOCAL_FILES.length && answers.length === 0,
