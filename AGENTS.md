@@ -1,27 +1,37 @@
 # Agent Context
 
-<!-- プロジェクトの目的、主要な機能、技術構成をここに記載してください。 -->
+`veridia` は、統合ソフトウェア品質管理 × ニューロシンボリック価値判断基盤である。人間の判断正本（Tier 1）を極小化し、4ゲート × Assurance 2.0 と Z3 形式検算によって仕様の隙間・矛盾・循環オラクルを防ぐ。
+
+- **3層境界**:
+  - **上流（`veridia` 責務）**: 言語非依存の仕様検算（Anchor・MR・Z3）、リスク評価・価値判断、Shift-Left 開発ブリーフの一方通行引き渡し。
+  - **中流（開発層責務）**: コード内部の単体・結合・PBT・変異テストは `@tanstack/oracles` や `Hypothesis` 等の開発層ツールに委ね、`veridia` 側で二重管理や逆結合を作らない。
+  - **下流（`veridia` 責務）**: ブラックボックスシステム検証（Vitest 契約・Playwright・`e2e.com`）、SBTM 探索的テスト、証跡封印、出荷決裁。
+- **技術構成（目標スタック）**: `pnpm@10.8.0` / 開発 Node 24・ランタイム Node >=22.13 / TypeScript モノレポ / Z3 短命隔離サブプロセス / 派生キャッシュ `node:sqlite` / Vitest / `@mizchi/mutator` / ローカル MCP サーバー不使用（単一 CLI ＋ 3プラットフォーム Thin Plugins ＋ `veridia ui`）。
+- **現在フェーズ**: 初期ドキュメント整備完了段階。本体実装は後続の `/to-spec` → `/to-tickets` で Phase 0 から進める。
+- **参照ドキュメント**:
+  - 設計・層境界・パッケージ依存・Non-Goals・ハードガードレールを判断するとき → [docs/architecture/overview.md](docs/architecture/overview.md)
+  - 全体方針・4ゲート体系・スキーマ案・ロードマップ・設計合意を確認するとき → [docs/plans/2026-12-27-veridia-architecture-and-plan.md](docs/plans/2026-12-27-veridia-architecture-and-plan.md)
+  - 仕様策定・チケット化・ドメイン用語の定義と区別を確認するとき → [GLOSSARY.md](GLOSSARY.md)
 
 ## コマンド
 
-<!-- 以下は記入例です。プロジェクトに合わせてコマンドと実行条件を確認し、コメントを外してください。
+テスト・lint・型検査・ビルドの各コマンドは Phase 0 でパッケージを導入する際に追加する。現時点では CI（[ci.yml](.github/workflows/ci.yml)）とローカル安全基盤に対応する以下のコマンドを実行する。
 
 ### 必須検証
 
 | 検証 | コマンド | 実行条件 |
 |---|---|---|
-| Test | `...` | ... |
-| Lint | `...` | ... |
-| Typecheck | `...` | ... |
-| Build | `...` | ... |
+| Hook 自己検査 | `bash .agents/hooks/self-test.sh` | `.agents/hooks/`・`.claude/`・`.codex/`・`.agents/skills/unit-integration-tests/` の変更時、および PR 作成前 |
+| pre-push 検査 | `bash .github/scripts/test-pre-push.sh` | `.agents/hooks/pre-push`・`.github/scripts/install-pre-push.sh`・`test-pre-push.sh` の変更時、および PR 作成前 |
+| setup-repo 検査 | `bash .github/scripts/test-setup-repo.sh` | `.github/scripts/setup-repo.sh`・`test-setup-repo.sh` の変更時、および PR 作成前 |
+| スキル同期検査 | `bash .github/scripts/sync-skills.sh --check` | `pnpm install --frozen-lockfile` 済み環境で `.agents/skills/`・`.claude/skills/`・`package.json`・`pnpm-lock.yaml`・`.github/scripts/sync-skills.sh` を変更したとき、および PR 作成前 |
+| pre-push 有効化確認 | `bash .github/scripts/install-pre-push.sh --check` | clone 後の初回確認、およびローカルからの push 前（未導入時は `--check` なしで導入） |
 
 ### 追加検証
 
 | 検証 | コマンド | 実行条件 |
 |---|---|---|
-| Mutation | `pnpm exec mutator --since origin/main` | ... |
-
--->
+| Mutation | `pnpm exec mutator --since origin/main` | Phase 0 以降で TypeScript パッケージとテストを導入した後の差分変異テスト実行時（現在は対象パッケージ未導入） |
 
 ## ルール
 
@@ -102,3 +112,5 @@
 
 - スキルの正本は `.agents/skills/`、hook の正本は `.agents/hooks/` に置く。
 - 各エージェントの設定は [README.md](README.md) を参照する。
+- `.agents/`・`.claude/`・`.codex/` は `veridia` 開発専用とし、ユーザー配布物には含めない。
+- ユーザー配布物（Phase 0 以降で順次導入）は、Thin Plugins の単一ソースを `core-assets/`（自動生成先 `plugins/{claude-code,codex,antigravity}/`）、TypeScript パッケージ本体を `packages/` に配置する（層境界・依存方向は [docs/architecture/overview.md](docs/architecture/overview.md) を参照）。

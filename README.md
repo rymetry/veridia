@@ -1,69 +1,104 @@
-# repo-template
+# veridia
 
-新規リポジトリの GitHub 設定と、ライセンスなどの初期設定用 PR の作成を自動化するテンプレートです。
+**統合ソフトウェア品質管理 × ニューロシンボリック価値判断基盤**
 
-## 使い方
+`veridia` は、AI 時代のソフトウェア開発における2大品質リスクである **「AI 同士の共倒れ（仕様の読み違い共有・循環オラクル汚染）」** と **「テストケース肥大化による人間レビューの形骸化・仕様風化」** を同時に解決するための品質管理・価値判断基盤です。
 
-### 1. テンプレートからリポジトリを作成
+> [!NOTE]
+> **現在のフェーズ**: 初期リポジトリ整備段階です。現在はマスター計画書・アーキテクチャ設計・ドメイン用語集・開発安全基盤を整備しており、`packages/` 配下の本体実装および `core-assets/`・`plugins/` のプロダクションコードは後続の仕様策定・チケット化を経て段階的に実装予定です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
 
-```bash
-gh repo create my-new-project --template rymetry/repo-template --public --clone
-cd my-new-project
+## ビジョンと設計の柱
+
+- **Tier 1 極小化と価値判断への集中**: 人間が読み・判断・保守する正本（Tier 1）を「価値プロファイルとリスク配分」「機能別の前提制約・基底ケース（Anchor 2〜3点）・メタモルフィック関係（MR 3〜5本）・高リスク反証（Defeater）」「質問回答・欠陥裁定・探索方針」「不完全さ受容・Waiver 台帳」の4点（1機能あたり数十行）に限定します。詳細なテストケース展開・境界値・Shift-Left ブリーフ・論証ツリー（Tier 2）は Z3 と決定論エンジンが自動導出します。
+- **循環オラクル防止と中立事実観察**: 既存実装の挙動を無批判に正解化することを禁じ、中立観察ロール（`observe-behavior`）と独立コンテキストの敵対的チェッカー（Maker-Checker 分離）で仕様の隙間や基準の妥当性を検証します。
+- **4ゲート × Assurance 2.0**: ISO/IEC/IEEE 29119-2、ISTQB、Staats オラクル理論、Assurance 2.0（Defeater 反証・不完全さの自覚的受容と再評価期限 `revisitAt`）、直交欠陥分類（ODC）に基づき、**Gate 1（計画・Tailoring）→ Gate 2（仕様・オラクル妥当性）→ Gate 3（異常時のみの動的制御）→ Gate 4（完了・不完全さ受容・ODC 評価）** で品質プロセスを統括します。
+- **MCP 不使用の「単一高速 CLI ＋ Thin Plugins ＋ `veridia ui`」**: ローカル `stdio` MCP サーバーや暗黙の常駐デーモンを排し、人間・AI エージェント（Claude Code / OpenAI Codex / Google Antigravity）・Git Hook・CI・ローカル Web UI の全員が同一の単一 CLI / コアエンジン（`<600KB` コア、Z3 短命隔離サブプロセス）を呼び出します。
+- **チーム運用と4層風化防止**: 機能単位の凝集ファイル＋運用イベント単位の個別ファイル分割、`CODEOWNERS` による決裁統制に加え、`watchPaths` ドリフト検査と Waiver 期限検査をエージェント Hook・ローカル `pre-push`・`veridia ui` / `status`・リモート CI の4層で実行します。
+
+## 上流・中流・下流の3層補完構造
+
+`veridia` はコード内部の PBT/MBT ランタイムやコード変異テストエンジンを自作せず、既存の優れた開発層ツールと役割を明確に分担します。中流への引き渡しは一方通行の Shift-Left ブリーフとし、開発コードのテストファイルと QA 基盤の二重管理・逆結合を作りません。
+
+| 層 | 担当主体 | 主な責務 | 主な成果物・ツール |
+|---|---|---|---|
+| **① 上流** | `veridia` Core（言語非依存） | 要求・仕様整理、中立事実観察（`observe-behavior`）、リスク評価・Tailoring（Gate 1）、宣言的ルール AST＋Z3 静的証明・Defeater 反証決裁（Gate 2）、Shift-Left 引き渡し | Tier 1 機能定義（Anchor / MR / Defeater）、Z3 証明・境界ペア、Shift-Left 開発ブリーフ |
+| **② 中流** | 開発リポジトリ / PR CI | 実装コード内部の単体・結合テスト、PBT / Stateful MBT、コード変異テスト実行 | TypeScript: `@tanstack/oracles`（`oracleProperty` / `oracle-gaps`）・`Vitest + fast-check`・`@mizchi/mutator` / 他言語: `Hypothesis`・`proptest`・`rapid` 等 |
+| **③ 下流** | `veridia` Core（実環境ブラックボックス直轄） | 実環境ブラックボックス自動検証、SBTM 探索的テスト、異常時制御（Gate 3）、完了判定・不完全さ受容（`revisitAt`）・証跡封印・ODC 評価（Gate 4）、本番流出還流 | API 契約（`Vitest` JSON）・Web（`Playwright` JSON）・Mobile/変動 UI（`e2e.com --strict-cache`）、SBTM 記録、封印ラン（`runs/RUN-*/`） |
+
+```mermaid
+flowchart TB
+    subgraph UP["① 上流: 仕様・リスク・形式検算レイヤ (veridia Core / 言語非依存)"]
+        REQ["要求・仕様整理 / 中立事実観察 (observe-behavior)"]
+        G1["Gate 1: 価値プロファイル・リスク評価・Tailoring・EXIT基準"]
+        Z3["宣言的ルール AST + Z3 静的証明 (隙間 / 衝突 / 曖昧さ / 境界ペア逆算)"]
+        G2["Gate 2: 仕様境界裁定 & 独立レッドチーム Defeater 反証決裁"]
+        REQ --> G1 --> Z3 --> G2
+    end
+
+    subgraph MID["② 中流: コード実装・内部ロジック検証レイヤ (開発リポジトリ / PR CI)"]
+        BRIEF["Shift-Left 開発ブリーフ (一方通行の引き渡し・二重管理なし)"]
+        DEVTEST["開発コード層テスト (@tanstack/oracles / Hypothesis / 単体・結合・変異テスト)"]
+        BRIEF --> DEVTEST
+    end
+
+    subgraph DOWN["③ 下流: システム検証・探索・出荷決裁レイヤ (veridia Core / ブラックボックス)"]
+        BB["ブラックボックス自動検証 (Vitest契約 / Playwright / e2e.com --strict-cache)"]
+        SBTM["定性・探索的テスト (SBTM チャーター / PROOF / ISO 25010 NFR)"]
+        G3["Gate 3: モニタリング & 動的制御 (異常トリガー発火時のみ)"]
+        G4["Gate 4: 完了判定・不完全さ受容/Waiver (revisitAt)・証跡封印・ODC評価"]
+        ESC["Shift-Right 本番/後工程流出還流 (record-escape)"]
+        BB --> G3
+        SBTM --> G3
+        G3 --> G4 --> ESC
+    end
+
+    G2 -->|"Track 1: 実装指針・境界シード出力"| BRIEF
+    G2 -->|"Track 2: システム検証テストウェア導出"| BB
+    G2 -->|"Track 2: 探索チャーター導出"| SBTM
+    ESC -.->|"Anchor/MR 1行追加・Tailoring改善"| G1
 ```
 
-無料プランで非公開にする場合も、公開で作成してください。ブランチ保護を使えないと、手順 2 が途中で止まります。手順 2 で作られる PR をマージしてから非公開に変え、プロジェクトのコードや情報はそのあとに追加します。非公開にすると[ブランチ保護は使えない](https://docs.github.com/ja/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)ので、`main` への直接 push を防ぐのは clone ごとの hook だけになります。CI の成功もマージの条件ではなくなり、Dependabot の PR は CI の結果を待たずに自動でマージされることがあります。避ける場合は `.github/workflows/dependabot-auto-merge.yml` を削除してください。
+## ドキュメント一覧
 
-### 2. セットアップスクリプトを実行
+| ドキュメント | 内容 |
+|---|---|
+| [マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md) | 最終方針・全体アーキテクチャ・宣言的 Z3 スキーマ・11スキル構成・段階的実装ロードマップ（正本） |
+| [アーキテクチャ概要](docs/architecture/overview.md) | 3層責務境界・リポジトリ資産境界・パッケージ依存方向・ランタイム設計方針・Non-Goals・禁止ルール |
+| [ドメイン用語集](GLOSSARY.md) | Tier 1/2、4ゲート、Anchor/MR、Defeater、CanonicalResult 等の正式用語定義 |
+| [コントリビューションガイド](CONTRIBUTING.md) | ブランチ運用・Conventional Commits・Pull Request 方針 |
+| [AGENTS.md](AGENTS.md) | 人と AI エージェント共通の開発ルール・検証コマンド・リポジトリ構成 |
 
-clone 直後の `main` で実行します。未コミットの変更、未追跡ファイル、または `origin/main` とのずれがある場合は、設定を変更する前に停止します。
+## 開発環境と安全基盤の検証手順
 
-`origin` の取得先と送信先は、`gh repo view` が示すリポジトリの HTTPS または SSH の URL をそれぞれ 1 件だけ指定してください。送信先を別に設定していなければ、取得先をそのまま使います。認証情報を含む HTTPS URL は使えません。
+### 前提環境
 
-```bash
-bash .github/scripts/setup-repo.sh
-```
+- Node.js 24（CI 標準・実行ターゲットは Node.js `>=22.13.0` 予定）
+- `pnpm@10.8.0`（`package.json` の `packageManager` で固定）
 
-この clone に [main への直接 push を防ぐ hook](#main-への直接-push-を防ぐ) を導入します。既存の hook や設定と競合した場合は、未導入の理由を表示して GitHub の設定を続けます。
+### セットアップと検証コマンド
 
-設定するのは、スクリプトを置いたリポジトリだけです。`GIT_DIR` や `GIT_INDEX_FILE` のように、Git の参照先を変える環境変数が設定されたシェルや、別のリポジトリのフォルダーから実行すると、何も変更せずに停止します。
-
-置換する箇所があれば、スクリプトが `chore/setup-repo` ブランチに `LICENSE` と `SECURITY.md` の変更だけをコミットして push し、`main` への PR を作ります。PR の差分と CI を確認してマージし、次のコマンドで手元の `main` を更新してください。
-
-```bash
-git switch main
-git pull --ff-only
-```
-
-置換が必要で、手元か `origin` に `chore/setup-repo` がすでにある場合は、設定変更前に停止します。既存のブランチと PR を確認してください。
-
-ブランチの切り替え時に作業中の変更が見つかった場合や、コミットに置換以外の差分が含まれる場合は、push せずに停止します。手元の変更とコミットは残るので、`git status` と `git log -1 -p` で確認してください。
-
-置換済みの場合も hook の導入と GitHub の設定を行います。コミット、push、PR の作成は行いません。
-
-| 設定 | 内容 |
-|------|------|
-| **LICENSE** | プレースホルダーを実際の年・名前に置換 |
-| **SECURITY.md** | リポジトリ URL を自動設定 |
-| **Branch protection** | main に PR 必須 + CI(`check`)の成功必須 + 管理者バイパス |
-| **Auto-merge** | 有効化 |
-| **Dependabot** | alerts のみ有効化 |
-| **Secret scanning** | secret scanning と push protection を有効化（任意） |
-| **Actions** | Workflow permissions を Read only に設定し、Actions による PR の承認を許可 |
-| **不要機能** | Projects / Discussions / Wiki を OFF |
-| **ブランチ自動削除** | マージ後に自動削除 |
-
-必須の GitHub 設定に失敗すると、未設定の項目を表示し、ファイルを置換せずに終了コード 1 で停止します。成功した設定は残ります。権限やプランを確認し、修正後に再実行してください。任意の設定だけに失敗した場合は処理を続け、最後に手動で設定する方法を表示します。
-
-### 3. 依存パッケージをインストールする
+依存パッケージをインストールしたうえで、開発安全基盤（hook・スキル同期・セットアップスクリプト）の検証を実行します。
 
 ```bash
 pnpm install
+bash .agents/hooks/self-test.sh
+bash .github/scripts/sync-skills.sh --check
+bash .github/scripts/test-pre-push.sh
+bash .github/scripts/test-setup-repo.sh
+bash .github/scripts/install-pre-push.sh --check
 ```
 
-### 4. README と AGENTS.md を書き換える
+| コマンド | 内容 |
+|---|---|
+| `pnpm install` | 開発依存パッケージ（`@mizchi/mutator` 等）をインストールする |
+| `bash .agents/hooks/self-test.sh` | エージェント hook の動作・設定と自前スキル参照を自己検査する |
+| `bash .github/scripts/sync-skills.sh --check` | `.agents/skills/` の写しとインストール済みパッケージ同梱スキルの一致を検査する |
+| `bash .github/scripts/test-pre-push.sh` | 一時リポジトリで `pre-push` の導入と `main` 保護の挙動を検査する |
+| `bash .github/scripts/test-setup-repo.sh` | 一時リポジトリで初期セットアップスクリプトの挙動を検査する |
+| `bash .github/scripts/install-pre-push.sh --check` | 現在の clone で `pre-push` hook が有効になっているか確認する（未導入時は `--check` なしで実行） |
 
-- このファイルをプロジェクト固有の内容に置き換えてください。「[main への直接 push を防ぐ](#main-への直接-push-を防ぐ)」の節は、導入スクリプトの案内が参照するので残してください。
-- `AGENTS.md` にプロジェクト概要と、必須検証・追加検証のコマンドと実行条件を記載してください。
+> [!NOTE]
+> `packages/` 配下の本体実装は未着手のため、パッケージ単体テスト・Lint・型検査・ビルドコマンドは Phase 0 のモノレポ構築時に追加されます。
 
 ## main への直接 push を防ぐ
 
@@ -155,6 +190,8 @@ husky や lefthook のような hook の管理ツールを使う場合は、下�
 
 ## AI エージェント
 
+この節の設定は **`veridia` 自体の開発専用**（配布除外）です。ユーザーへ配布する Thin Plugins の単一ソース（`core-assets/` → `plugins/`）との分離については [アーキテクチャ概要](docs/architecture/overview.md) を参照してください。
+
 ルール・スキル・hook の正本を 1 か所に置き、各エージェントの設定はそれを参照するだけにしています。
 
 | | ルール | スキル | hook |
@@ -193,63 +230,6 @@ husky や lefthook のような hook の管理ツールを使う場合は、下�
 - Dependabot の元のコミットでは写しの検査が失敗しますが、写しを直したコミットが続いていれば問題ありません。写しを直したコミットがなく `auto-merge` のジョブが失敗している場合は、ログのメッセージに従って直してください。
 - 写すスキルは `sync-skills.sh` の一覧で決めています。パッケージに一覧にないスキルが同梱されたとき、写しているスキルがパッケージから消えたとき、`.claude/skills/` のリンクが正しくないときは、同期も検査も失敗します。新しいスキルは中身を確認し、写すなら `skills_to_sync`、写さないなら `skills_to_skip` に足してください。
 - 手元で直すときは `bash .github/scripts/sync-skills.sh` を実行します。Dependabot の PR ブランチに push する場合は、コミットメッセージに `[dependabot skip]` を付けてください。付けないと、Dependabot はその PR をリベースしなくなります。
-
-### JS / TS 以外のプロジェクトで外すもの
-
-mutator は Node.js 24 以上と、Vitest・Jest・Bun のいずれかのテストが必要です。使わない場合は次を削除してください。
-
-- `package.json`、`pnpm-lock.yaml`
-- `.agents/skills/mutator/`、`.agents/skills/mutation-test-loop/` と、`.claude/skills/` の同名のリンク
-- `.github/scripts/sync-skills.sh`
-- `.github/dependabot.yml` の npm の設定
-- `.github/workflows/ci.yml` の pnpm 以降の手順(`check` というジョブ名は、ブランチ保護の必須チェックなので変えない)
-- `.github/workflows/dependabot-auto-merge.yml` の写しを直す 5 つの手順と、承認・マージの条件のうち `@mizchi/mutator` の部分
-- `AGENTS.md` のコマンド例にある `Mutation` の行（ほかに追加検証がなければ「追加検証」の見出しと表も削除）
-
-## 含まれるファイル
-
-```
-AGENTS.md                              # AI エージェント共通のルール(正本)
-CLAUDE.md                              # Claude Code 用に AGENTS.md を取り込む
-.agents/
-  skills/                              # スキルの正本
-    unit-integration-tests/
-    mutator/                           # @mizchi/mutator の写し
-    mutation-test-loop/                # 同上
-  hooks/
-    pre-push                           # main への直接 push と設定によるミラー送信を拒否
-    stop-verify.sh                     # コンフリクトマーカー検出
-    self-test.sh                       # hook の動作・設定と自前スキルの参照を検査
-.claude/
-  settings.json                        # Claude Code の hook 設定
-  skills/                              # .agents/skills/ へのシンボリックリンク
-.codex/
-  hooks.json                           # Codex の hook 設定
-.github/
-  workflows/
-    ci.yml                             # セットアップと hook の自己検査、スキルの写しの検査
-    dependabot-auto-merge.yml          # Dependabot patch/minor 自動マージ、スキルの写し直し
-  dependabot.yml                       # Actions と npm の更新
-  ISSUE_TEMPLATE/
-    bug_report.yml                     # バグ報告テンプレート
-    feature_request.yml                # 機能リクエストテンプレート
-    config.yml                         # blank issue 許可
-  PULL_REQUEST_TEMPLATE.md             # PR テンプレート
-  scripts/
-    install-pre-push.sh                # Git の pre-push の導入と確認
-    test-pre-push.sh                   # 一時リポジトリで導入と push の可否を検査
-    setup-repo.sh                      # hook の導入、GitHub 設定と初期設定用 PR の作成
-    test-setup-repo.sh                 # 一時リポジトリを使ったセットアップの自己検査
-    sync-skills.sh                     # パッケージ同梱のスキルを写す
-package.json                           # mutator(変異テスト)
-pnpm-lock.yaml
-LICENSE                                # MIT License(英語 + 日本語)
-CODE_OF_CONDUCT.md                     # Contributor Covenant(日本語)
-SECURITY.md                            # 脆弱性報告ポリシー
-CONTRIBUTING.md                        # コントリビューションガイド
-.gitattributes                         # スクリプトの改行を LF に固定
-.gitignore                             # 基本的な除外ルール
-```
 
 ## ライセンス
 
