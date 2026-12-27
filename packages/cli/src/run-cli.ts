@@ -82,12 +82,13 @@ async function send(stream: Writable, text: string): Promise<boolean> {
   const write = promisify((line: string, done: WriteCallback) => stream.write(line, done));
   try {
     await Promise.race([write(`${text}\n`), closed.promise]);
-    return true;
   } catch {
     // 理由を伝える先がないので、終了コードだけで知らせる。
+    // その場で例外を投げた出力先は、書けるように見えたまま止まっている。閉じて、次の実行を待たせない。
+    // 後から届く error イベントは、受け手がいないとプロセスを落とすので、見張り続ける。
+    stream.destroy();
     return false;
-  } finally {
-    // 止まった出力先からは、後で error イベントが届く。受け手がいないとプロセスが落ちるので、見張り続ける。
-    if (stream.writable) stopWatching();
   }
+  stopWatching();
+  return true;
 }

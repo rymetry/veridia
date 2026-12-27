@@ -326,31 +326,48 @@ const listeners = (stream: Writable) => [
   stream.listenerCount('error'),
   stream.listenerCount('close'),
 ];
+const gone = () => {
+  throw new Error('gone');
+};
+/** 終わらない誤りを、時間切れではなく値の違いとして見つける。 */
+const withinTime = (result: Promise<number>) =>
+  Promise.race([result, new Promise((resolve) => setTimeout(resolve, 2000, 'still pending'))]);
 
-test.each([
-  ['fails', { autoDestroy: false }, [1, 1]],
-  ['throws at once', { throws: true }, [0, 0]],
-])(
-  'repeated failures of an output that %s do not pile up listeners',
-  async (_, { throws, ...options }: { throws?: boolean; autoDestroy?: boolean }, expected) => {
-    const stopped = new Writable({
-      ...options,
-      write: (_chunk, _encoding, done) => done(new Error('EPIPE')),
-    });
-    if (throws) {
-      stopped.write = () => {
-        throw new Error('gone');
-      };
-    }
-    const before = listeners(stopped);
-    const context = { ...contextFor(await emptyWorkspace()), stdout: stopped, stderr: stopped };
-    for (let round = 0; round < 3; round += 1) {
-      expect(await runCli(['init'], context)).toBe(3);
-      await settle();
-    }
-    expect(listeners(stopped).map((count, index) => count - before[index]!)).toEqual(expected);
-  },
-);
+test.each<[string, () => Writable]>([
+  [
+    'fails',
+    () =>
+      new Writable({
+        autoDestroy: false,
+        write: (_chunk, _encoding, done) => done(new Error('EPIPE')),
+      }),
+  ],
+  ['throws while it writes', () => new Writable({ write: gone })],
+  ['throws at once', () => Object.assign(new Writable(), { write: gone })],
+])('an output that %s fails every time, and does not pile up listeners', async (_, make) => {
+  const stopped = make();
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stopped, stderr: stopped };
+  const counts = [];
+  for (let round = 0; round < 3; round += 1) {
+    expect(await withinTime(runCli(['init'], context))).toBe(3);
+    await settle();
+    counts.push(listeners(stopped));
+  }
+  expect(counts).toEqual([counts[0], counts[0], counts[0]]);
+});
+
+test('an error event that comes after an output threw does not end the process', async () => {
+  const late = new Writable({
+    write: () => {
+      setImmediate(() => late.destroy(new Error('late')));
+      gone();
+    },
+  });
+  const context = { ...contextFor(await emptyWorkspace()), stdout: late };
+  expect(await runCli(['init'], context)).toBe(3);
+  await settle();
+  await settle();
+});
 
 test('an output that works keeps no listener', async () => {
   const context = contextFor(await emptyWorkspace());
@@ -367,6 +384,5 @@ test.each([
     write: () => setImmediate(() => stuck.destroy(reason)),
   });
   const context = { ...contextFor(await emptyWorkspace()), stdout: stuck };
-  const pending = new Promise((resolve) => setTimeout(resolve, 2000, 'still pending'));
-  expect(await Promise.race([runCli(['init'], context), pending])).toBe(3);
+  expect(await withinTime(runCli(['init'], context))).toBe(3);
 });
