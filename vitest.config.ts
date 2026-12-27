@@ -5,5 +5,7 @@ export default defineConfig({
     include: ['packages/*/test/**/*.test.ts', 'tooling/test/**/*.test.ts'],
     setupFiles: ['./tooling/isolate-working-directory.ts'],
     pool: 'forks',
+    // Windows では Git やビルド済み CLI の起動が遅く、既定の5秒では足りないことがある。
+    testTimeout: 30_000,
   },
 });

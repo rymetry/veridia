@@ -13,8 +13,9 @@ const everywhere = [
     message: '読み込み先を文字列で書く。変数では許可表で検査できない。',
   },
   {
-    selector: "ImportExpression[source.value='@veridia/core']",
-    message: '書き込みの入口の検査をすり抜けるので、静的に読み込む。',
+    selector: 'ImportExpression[source.value=/^(\\.|@veridia)/]',
+    message:
+      'このリポジトリのコードは静的に読み込む。書き込みの入口の検査は、静的な読み込みだけを見る。',
   },
   { selector: `Literal[value=${DEVELOPMENT_ASSET}]`, message: ASSET_MESSAGE },
   { selector: `TemplateElement[value.raw=${DEVELOPMENT_ASSET}]`, message: ASSET_MESSAGE },
@@ -29,29 +30,37 @@ const outsideEntryPoint = [
   },
 ];
 
-/** 書き込みの入口と、それを開いてよいファイル。コマンド本体は、起動する側から渡されたストアだけを使う。 */
-const OPENERS = {
-  openArtifactStore: 'packages/cli/src/run-cli.ts',
-  initializeWorkspace: 'packages/cli/src/init-command.ts',
+/** 書き込みの入口。コマンド本体や core の処理は、起動する側から渡されたストアだけを使う。 */
+const OPENERS = [
+  'createArtifactStore',
+  'openArtifactStore',
+  'openInitialStore',
+  'initializeWorkspace',
+];
+/** 入口を読み込んでよいファイルと、その入口。 */
+const OPENERS_BY_FILE = {
+  'packages/core/src/index.ts': ['openArtifactStore', 'initializeWorkspace'],
+  'packages/core/src/initialize-workspace.ts': ['openInitialStore'],
+  'packages/cli/src/run-cli.ts': ['openArtifactStore'],
+  'packages/cli/src/init-command.ts': ['initializeWorkspace'],
 };
-const restrictImports = (openers) => ({
+const restrictOpeners = (allowed) => ({
   'no-restricted-imports': [
     'error',
     {
-      paths: [
+      patterns: [
         {
-          name: '@veridia/core',
-          importNames: openers,
+          regex: '^@veridia/core$|/(index|artifact-store|initialize-workspace)\\.ts$',
+          importNames: OPENERS.filter((opener) => !allowed.includes(opener)),
           message: '書き込みの入口は、決まったファイルだけが開く。',
         },
       ],
-      patterns: [{ group: ['../*'], message: 'ほかのパッケージは、パッケージ名で読み込む。' }],
     },
   ],
 });
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**'] },
+  { ignores: ['packages/*/dist/**'] },
   {
     files: ['packages/*/src/**/*.ts'],
     extends: [tseslint.configs.base],
@@ -67,22 +76,30 @@ export default tseslint.config(
       'no-new-func': 'error',
       'no-restricted-globals': ['error', 'globalThis'],
       'no-restricted-syntax': ['error', ...everywhere, ...outsideEntryPoint],
-      ...restrictImports(Object.keys(OPENERS)),
+      ...restrictOpeners([]),
     },
   },
-  ...Object.entries(OPENERS).map(([opener, file]) => ({
+  ...Object.entries(OPENERS_BY_FILE).map(([file, openers]) => ({
     files: [file],
-    rules: restrictImports(Object.keys(OPENERS).filter((other) => other !== opener)),
+    rules: restrictOpeners(openers),
   })),
-  // 検査と変異テストの対象は .ts だけなので、ほかの拡張子のソースを置かせない。
+  // 検査の対象は .ts だけで、変異テストは、テストと型宣言に使われる名前のファイルを黙って除く。
   {
-    files: ['packages/*/src/**/*.{mts,cts,tsx,js,mjs,cjs,jsx}'],
+    files: [
+      'packages/*/src/**/*.{mts,cts,tsx,js,mjs,cjs,jsx}',
+      'packages/*/src/**/*.{test,spec}.*',
+      'packages/*/src/**/*.d.ts',
+      'packages/*/src/**/__tests__/**/*.ts',
+    ],
     extends: [tseslint.configs.base],
     linterOptions: { noInlineConfig: true },
     rules: {
       'no-restricted-syntax': [
         'error',
-        { selector: 'Program', message: 'ソースの拡張子は .ts だけにする。' },
+        {
+          selector: 'Program',
+          message: '検査から漏れる名前なので、拡張子は .ts にし、test・spec・d を付けない。',
+        },
       ],
     },
   },

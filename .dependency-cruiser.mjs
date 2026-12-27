@@ -13,7 +13,8 @@ const allowed = Object.entries(PACKAGE_RULES).flatMap(
       { from: { path: source }, to: { path: `${source}.+\\.ts$` } },
       ...packages.map((target) => ({
         from: { path: source },
-        to: { path: `^packages/${target}/src/index\\.ts$` },
+        // 相対パスで読み込むと local になる。書き込みの入口の検査は、パッケージ名での読み込みだけを見る。
+        to: { path: `^packages/${target}/src/index\\.ts$`, dependencyTypesNot: ['local'] },
       })),
       ...modules.map((module) => ({ from: { path: source }, to: builtin(module) })),
       ...Object.entries(files).flatMap(([file, only]) =>

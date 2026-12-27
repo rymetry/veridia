@@ -104,6 +104,9 @@ test('imports outside the allow table are rejected', () => {
     'core/src/upward.ts': "export const load = () => import('@veridia/cli');",
     // 公開していないファイルの直接参照。
     'cli/src/internal.ts': "import '../../core/src/file-ops.ts';",
+    // 公開しているファイルでも、相対パスでは読み込めない。
+    'cli/src/relative.ts': "import '../../core/src/index.ts';",
+    'cli/src/relative-dynamic.ts': "export const load = () => import('./../../core/src/index.ts');",
     // 表にない標準モジュール。
     'schema/src/files.ts': "import 'node:fs';",
     'formal/src/process.ts': "import 'node:child_process';",
@@ -124,6 +127,8 @@ test('imports outside the allow table are rejected', () => {
     'not-in-allowed: packages/cli/src/files.ts -> fs/promises',
     'not-in-allowed: packages/cli/src/internal.ts -> packages/core/src/file-ops.ts',
     'not-in-allowed: packages/cli/src/missing.ts -> unknown-package',
+    'not-in-allowed: packages/cli/src/relative-dynamic.ts -> packages/core/src/index.ts',
+    'not-in-allowed: packages/cli/src/relative.ts -> packages/core/src/index.ts',
     'not-in-allowed: packages/core/src/file-ops.ts -> child_process',
     'not-in-allowed: packages/core/src/loader.ts -> module',
     'not-in-allowed: packages/core/src/loader.ts -> worker_threads',
@@ -165,7 +170,11 @@ test.each([
     "export const load = () => import('@veridia/core');",
     'no-restricted-syntax',
   ],
-  ['a file of another package', "import '../../core/src/file-ops.ts';", 'no-restricted-imports'],
+  [
+    'a dynamic import of its own files',
+    "export const load = () => import('./artifact-store.ts');",
+    'no-restricted-syntax',
+  ],
   ['a development asset', "export const path = '.agents/hooks/pre-push';", 'no-restricted-syntax'],
   [
     'a development asset on Windows',
@@ -198,51 +207,83 @@ test.each([
 });
 
 test('a source file that the checks do not cover is rejected', async () => {
-  const extensions = ['mts', 'cts', 'tsx', 'js', 'mjs', 'cjs', 'jsx'];
+  const names = [
+    ...['mts', 'cts', 'tsx', 'js', 'mjs', 'cjs', 'jsx'].map((extension) => `probe.${extension}`),
+    // 変異テストが、テストや型宣言とみなして黙って除く名前。
+    'scenario.spec.ts',
+    'scenario.test.ts',
+    'scenario.spec.parser.ts',
+    'types.d.ts',
+    '__tests__/probe.ts',
+    'inner/__tests__/inner/probe.ts',
+  ];
   const results = await Promise.all(
-    extensions.map((extension) => lint(`packages/core/src/probe.${extension}`, 'export {};')),
+    names.map((name) => lint(`packages/core/src/${name}`, 'export {};')),
   );
-  expect(results).toEqual(extensions.map(() => ['no-restricted-syntax']));
+  expect(results).toEqual(names.map(() => ['no-restricted-syntax']));
 });
 
-test('what the rules allow is accepted, and only in its own file', async () => {
-  const cases = {
-    ordinary: [
+test('what the rules allow is accepted', async () => {
+  const cases = [
+    [
       'packages/core/src/probe.ts',
       "export const at = new Date(0);\nexport const bytes = Buffer.from('x');",
     ],
-    similarName: ['packages/core/src/probe.ts', "export const path = 'docs/my.agents/.claudette';"],
-    entryPoint: [
-      'packages/cli/src/main.ts',
-      'export const now = () => new Date();\nprocess.exitCode = 0;',
-    ],
-    store: [
-      'packages/cli/src/run-cli.ts',
-      "import { openArtifactStore } from '@veridia/core';\nopenArtifactStore;",
-    ],
-    initializer: [
-      'packages/cli/src/init-command.ts',
-      "import { initializeWorkspace } from '@veridia/core';\ninitializeWorkspace;",
-    ],
-    storeElsewhere: [
-      'packages/cli/src/init-command.ts',
-      "import { openArtifactStore } from '@veridia/core';\nopenArtifactStore;",
-    ],
-    initializerElsewhere: [
-      'packages/cli/src/run-cli.ts',
-      "import { initializeWorkspace } from '@veridia/core';\ninitializeWorkspace;",
-    ],
-  } as const;
-  const results = await Promise.all(
-    Object.entries(cases).map(async ([name, [path, code]]) => [name, await lint(path, code)]),
+    ['packages/core/src/inner/probe.ts', "import '../managed-path.ts';"],
+    ['packages/core/src/probe.ts', "export const path = 'docs/my.agents/.claudette';"],
+    ['packages/cli/src/main.ts', 'export const now = () => new Date();\nprocess.exitCode = 0;'],
+  ] as const;
+  const results = await Promise.all(cases.map(([path, code]) => lint(path, code)));
+  expect(results).toEqual(cases.map(() => []));
+});
+
+test('a directory is checked whatever its name is', async () => {
+  expect(await lint('packages/core/src/dist/probe.ts', 'process.exit(1);')).toEqual(['no-undef']);
+});
+
+const OPENERS = {
+  createArtifactStore: './artifact-store.ts',
+  openArtifactStore: './artifact-store.ts',
+  openInitialStore: './artifact-store.ts',
+  initializeWorkspace: './initialize-workspace.ts',
+};
+
+test.each([
+  ['packages/cli/src/run-cli.ts', ['openArtifactStore']],
+  ['packages/cli/src/init-command.ts', ['initializeWorkspace']],
+  ['packages/cli/src/other-command.ts', []],
+  ['packages/core/src/index.ts', ['openArtifactStore', 'initializeWorkspace']],
+  ['packages/core/src/initialize-workspace.ts', ['openInitialStore']],
+  ['packages/core/src/prove.ts', []],
+  ['packages/core/src/inner/prove.ts', []],
+])('the store is opened only where it is expected: %s', async (path, expected) => {
+  const accepted = await Promise.all(
+    Object.entries(OPENERS).map(async ([opener, source]) => {
+      const file = path.includes('/inner/') ? `.${source}` : source;
+      const target = path.startsWith('packages/cli/') ? '@veridia/core' : file;
+      const violations = await lint(path, `export { ${opener} } from '${target}';`);
+      if (violations.length > 0) expect(violations).toEqual(['no-restricted-imports']);
+      return violations.length === 0 ? [opener] : [];
+    }),
   );
-  expect(Object.fromEntries(results)).toEqual({
-    ordinary: [],
-    similarName: [],
-    entryPoint: [],
-    store: [],
-    initializer: [],
-    storeElsewhere: ['no-restricted-imports'],
-    initializerElsewhere: ['no-restricted-imports'],
-  });
+  expect(accepted.flat()).toEqual(expected);
+});
+
+test('a file of core cannot reach the store through the public entry or a namespace', async () => {
+  const codes = [
+    "export { openArtifactStore } from './index.ts';",
+    "import * as store from './artifact-store.ts';\nstore;",
+    "export * from './artifact-store.ts';",
+  ];
+  const results = await Promise.all(codes.map((code) => lint('packages/core/src/prove.ts', code)));
+  expect(results).toEqual(codes.map(() => ['no-restricted-imports']));
+});
+
+test('a file of core may read, and may name the types of the store', async () => {
+  const code = [
+    "import { openArtifactReader, type ArtifactStore } from './artifact-store.ts';",
+    'export type Store = ArtifactStore;',
+    'export const read = openArtifactReader;',
+  ].join('\n');
+  expect(await lint('packages/core/src/prove.ts', code)).toEqual([]);
 });
