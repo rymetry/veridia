@@ -1,6 +1,7 @@
 import tseslint from 'typescript-eslint';
 const developmentAssets = '/(^|[\\u002f\\u005c])\\.(agents|claude|codex)([\\u002f\\u005c]|$)/';
 const reading = [
+  {selector: '[declare=true]', message: '宣言だけの変数や型を書かない。グローバルの許可表をすり抜ける。'},
   {selector: "ImportExpression[source.type!='Literal']", message: '読み込み先を文字列で書く。変数では許可表で検査できない。'},
   {selector: `Literal[value=${developmentAssets}]`, message: '開発専用の資産を参照しない。'},
   {selector: `TemplateElement[value.raw=${developmentAssets}]`, message: '開発専用の資産を参照しない。'},

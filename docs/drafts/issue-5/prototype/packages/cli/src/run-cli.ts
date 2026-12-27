@@ -48,6 +48,8 @@ function parse(argv: readonly string[]): {name: string; command: Command} {
 }
 
 function send(stream: Writable, text: string): Promise<boolean> {
+  // 前の失敗で止まった出力先は、書いてもコールバックを呼ばないことがある。
+  if (!stream.writable) return Promise.resolve(false);
   return new Promise((resolve) => {
     const failed = () => resolve(false);
     stream.on('error', failed);

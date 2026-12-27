@@ -1,18 +1,15 @@
-import {initializedFiles, inspectGitSettings, openArtifactStore, planInitialization} from '@veridia/core';
+import {initializeWorkspace, inspectGitSettings, type GitSettings, type GitSettingState} from '@veridia/core';
 import {SCHEMA_VERSION} from '@veridia/schema';
 import type {Command} from './command.ts';
-export const initCommand: Command = async (context) => {
-  const store = await openArtifactStore(context.cwd);
-  const paths = initializedFiles();
-  const state = {ignore: await store.read(paths.ignore), attributes: await store.read(paths.attributes), project: await store.read(paths.project)};
-  const changeSet = planInitialization(state, Buffer.from(`schemaVersion: ${SCHEMA_VERSION}\n`));
-  await store.apply(changeSet);
-  const written = new Set(changeSet.writes.map(({path}) => path));
-  const files = Object.values(state).map(({path, bytes}) => ({path, status: !written.has(path) ? 'unchanged' : bytes === undefined ? 'created' : 'updated'}));
-  const git = await inspectGitSettings(context.cwd, context.env);
-  const warnings = [
-    ...(git.cacheIgnored === 'overridden' ? ['.gitignore の既存の指定が .veridia/ の除外を打ち消しています。'] : []),
-    ...(git.generatedCollapsed === 'overridden' ? ['.gitattributes の既存の指定が qa/generated/ の折りたたみを打ち消しています。'] : []),
-  ];
+const describe = (name: string, state: GitSettingState) => ({effective: [], overridden: [`${name}が、既存の Git の指定に打ち消されています。`], unverified: [`${name}が効いているかを、Git で確かめられませんでした。`]})[state];
+const warningsOf = ({cacheIgnored, generatedCollapsed, bytesPreserved}: GitSettings): string[] => [
+  ...describe('.veridia/ を Git に載せない設定', cacheIgnored),
+  ...describe('qa/generated/ を PR で折りたたむ設定', generatedCollapsed),
+  ...describe('qa/ の改行を変えない設定', bytesPreserved),
+];
+export const initCommand: Command = async ({cwd, env}) => {
+  const files = await initializeWorkspace(cwd, Buffer.from(`schemaVersion: ${SCHEMA_VERSION}\n`));
+  const git = await inspectGitSettings(cwd, env);
+  const warnings = warningsOf(git);
   return {exitCode: 0, data: {files, git, warnings}, text: [...files.map(({path, status}) => `${status}\t${path}`), ...warnings.map((text) => `警告\t${text}`)].join('\n')};
 };
