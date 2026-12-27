@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { emptyWorkspace, parseLine } from './streams.ts';
+import { emptyWorkspace, parseLine, repository } from './streams.ts';
 
 // ビルド済みの CLI を、別のプロセスとして起動する。先に pnpm build が必要。
 const bundle = fileURLToPath(new URL('../dist/veridia.mjs', import.meta.url));
@@ -26,14 +26,14 @@ test('the bundle is below the size limit, and does not refer to development asse
 });
 
 test('the bundle initializes the directory it is started in', async () => {
-  const cwd = await emptyWorkspace();
+  const { cwd } = await repository();
   const text = start(cwd, 'init');
   expect({ status: text.status, stderr: text.stderr }).toEqual({ status: 0, stderr: '' });
   expect(text.stdout).toContain('created\tqa/project.yaml\n');
   const json = start(cwd, 'init', '--json');
   expect({ status: json.status, stderr: json.stderr }).toEqual({ status: 0, stderr: '' });
   expect(parseLine(json.stdout)).toMatchObject({ ok: true, command: 'init' });
-  expect((await readdir(cwd)).sort()).toEqual(['.gitattributes', '.gitignore', 'qa']);
+  expect((await readdir(cwd)).sort()).toEqual(['.git', '.gitattributes', '.gitignore', 'qa']);
   expect((await readdir(join(cwd, 'qa'))).sort()).toEqual([
     '.gitattributes',
     'decisions',

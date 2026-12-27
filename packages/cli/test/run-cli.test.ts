@@ -1,12 +1,12 @@
-import { execFileSync } from 'node:child_process';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { expect, test } from 'vitest';
+import { OperationError } from '@veridia/core';
 import type { Command, CliContext } from '../src/command.ts';
 import { runCli } from '../src/index.ts';
 import { createCli } from '../src/run-cli.ts';
-import { contextFor, emptyWorkspace, parseLine } from './streams.ts';
+import { contextFor, emptyWorkspace, parseLine, repository } from './streams.ts';
 
 async function run(cwd: string, ...argv: string[]) {
   const context = contextFor(cwd);
@@ -23,8 +23,10 @@ const UNVERIFIED = [
   'qa/ の成果物と Git の設定ファイルを Git に載せることが効いているかを、Git で確かめられませんでした。',
   'qa/generated/ を PR で折りたたむ設定が効いているかを、Git で確かめられませんでした。',
   'qa/ の成果物の中身を Git に変えさせない設定が効いているかを、Git で確かめられませんでした。',
+  'Git で確かめられるようにしてから、もう一度 init を実行してください。改行の設定は、確かめられたときだけ足します。',
 ];
-const FILES = ['.gitignore', '.gitattributes', 'qa/.gitattributes', 'qa/project.yaml'];
+/** Git がないと、qa/.gitattributes は作られない。 */
+const FILES = ['.gitignore', '.gitattributes', 'qa/project.yaml'];
 
 test('init reports what it did as text', async () => {
   const cwd = await emptyWorkspace();
@@ -63,29 +65,48 @@ test.each([[['init', '--json']], [['--json', 'init']]])(
   },
 );
 
-test('init warns about a setting that the user overrides, and only about that one', async () => {
-  const cwd = await emptyWorkspace();
-  const { PATH, SystemRoot } = process.env;
-  const env = { PATH, SystemRoot, HOME: await emptyWorkspace() };
-  execFileSync('git', ['init', '-q'], { cwd, env });
-  await writeFile(join(cwd, '.gitignore'), '!*.sqlite\n');
-  const context = { ...contextFor(cwd), env };
-  expect(await runCli(['init', '--json'], context)).toBe(0);
-  expect(parseLine(context.stdout.text)).toMatchObject({
-    ok: true,
-    data: {
+test.each([
+  [
+    'localFilesIgnored',
+    { '.gitignore': '!*.sqlite\n' },
+    '.veridia/ と一時ファイルを Git に載せない設定が、既存の Git の指定に打ち消されています。',
+  ],
+  [
+    'artifactsIncluded',
+    { '.gitignore': 'project.yaml\n' },
+    'qa/ の成果物と Git の設定ファイルを Git に載せることが、既存の Git の指定に打ち消されています。',
+  ],
+  [
+    'generatedCollapsed',
+    { '.gitattributes': 'qa/generated/** -linguist-generated\n' },
+    'qa/generated/ を PR で折りたたむ設定が、既存の Git の指定に打ち消されています。',
+  ],
+  [
+    'bytesPreserved',
+    { '.gitattributes': '*.yaml text\n' },
+    'qa/ の成果物の中身を Git に変えさせない設定が、既存の Git の指定に打ち消されています。',
+  ],
+])(
+  'init warns about a setting that the user overrides, and only about that one: %s',
+  async (name, files, warning) => {
+    const { cwd, env } = await repository();
+    for (const [path, content] of Object.entries(files)) await writeFile(join(cwd, path), content);
+    const context = { ...contextFor(cwd), env };
+    expect(await runCli(['init', '--json'], context)).toBe(0);
+    const { ok, data } = parseLine(context.stdout.text);
+    expect({ ok, git: data.git, warnings: data.warnings }).toEqual({
+      ok: true,
       git: {
-        localFilesIgnored: 'overridden',
+        localFilesIgnored: 'effective',
         artifactsIncluded: 'effective',
         generatedCollapsed: 'effective',
         bytesPreserved: 'effective',
+        [name]: 'overridden',
       },
-      warnings: [
-        '.veridia/ と一時ファイルを Git に載せない設定が、既存の Git の指定に打ち消されています。',
-      ],
-    },
-  });
-});
+      warnings: [warning],
+    });
+  },
+);
 
 const USAGE = '使い方: veridia init [--json]';
 
@@ -167,8 +188,8 @@ test('workspaces do not interfere in one process, one after another or at the sa
     output['data']?.files.map(({ status }: { status: string }) => status),
   ];
   expect(together.map(statuses)).toEqual([
-    [0, ['updated', 'created', 'created', 'created']],
-    [0, ['created', 'created', 'created', 'created']],
+    [0, ['updated', 'created', 'created']],
+    [0, ['created', 'created', 'created']],
     [3, undefined],
   ]);
   expect((await run(third, 'init')).code).toBe(3);
@@ -212,6 +233,38 @@ test('a negative verdict is 1, and is not reported as a failure to run', async (
     data: { issues: 2 },
   });
   expect([text.stderr.text, json.stderr.text]).toEqual(['', '']);
+});
+
+test('a failure tells as text what was written before it, and what remains', async () => {
+  const details = {
+    path: 'c',
+    applied: ['a', 'b'],
+    leftovers: ['/work/qa/.veridia-tmp-1', '/work/qa/features'],
+  };
+  const cli = createCli([
+    {
+      name: 'broken',
+      run: () => Promise.reject(new OperationError('WRITE_FAILED', 'disk full', details)),
+    },
+  ]);
+  const [text, json] = [contextFor('here'), contextFor('here')];
+  expect([await cli(['broken'], text), await cli(['broken', '--json'], json)]).toEqual([3, 3]);
+  expect({ stdout: text.stdout.text, stderr: text.stderr.text }).toEqual({
+    stdout: '',
+    stderr: [
+      'WRITE_FAILED: disk full',
+      '書き込み済み\ta',
+      '書き込み済み\tb',
+      '消せずに残ったもの\t/work/qa/.veridia-tmp-1',
+      '消せずに残ったもの\t/work/qa/features',
+      '',
+    ].join('\n'),
+  });
+  expect(parseLine(json.stdout.text)).toEqual({
+    ok: false,
+    command: 'broken',
+    error: { code: 'WRITE_FAILED', message: 'disk full', details },
+  });
 });
 
 test('something other than an error that is thrown is a failure too', async () => {
@@ -269,21 +322,51 @@ test.each(REQUESTS)('an output that throws at once is a failure: %s %s', async (
   expect(await runCli(argv.filter(Boolean), context)).toBe(3);
 });
 
-test('repeated failures of one output do not pile up listeners', async () => {
-  const stopped = new Writable({
-    autoDestroy: false,
-    write: (_chunk, _encoding, done) => done(new Error('EPIPE')),
-  });
-  const context = { ...contextFor(await emptyWorkspace()), stdout: stopped, stderr: stopped };
-  for (let round = 0; round < 3; round += 1) {
-    expect(await runCli(['init'], context)).toBe(3);
-    await settle();
-  }
-  expect(stopped.listenerCount('error')).toBe(1);
-});
+const listeners = (stream: Writable) => [
+  stream.listenerCount('error'),
+  stream.listenerCount('close'),
+];
+
+test.each([
+  ['fails', { autoDestroy: false }, [1, 1]],
+  ['throws at once', { throws: true }, [0, 0]],
+])(
+  'repeated failures of an output that %s do not pile up listeners',
+  async (_, { throws, ...options }: { throws?: boolean; autoDestroy?: boolean }, expected) => {
+    const stopped = new Writable({
+      ...options,
+      write: (_chunk, _encoding, done) => done(new Error('EPIPE')),
+    });
+    if (throws) {
+      stopped.write = () => {
+        throw new Error('gone');
+      };
+    }
+    const before = listeners(stopped);
+    const context = { ...contextFor(await emptyWorkspace()), stdout: stopped, stderr: stopped };
+    for (let round = 0; round < 3; round += 1) {
+      expect(await runCli(['init'], context)).toBe(3);
+      await settle();
+    }
+    expect(listeners(stopped).map((count, index) => count - before[index]!)).toEqual(expected);
+  },
+);
 
 test('an output that works keeps no listener', async () => {
   const context = contextFor(await emptyWorkspace());
+  const before = listeners(context.stdout);
   expect(await runCli(['init'], context)).toBe(0);
-  expect(context.stdout.listenerCount('error')).toBe(0);
+  expect(listeners(context.stdout)).toEqual(before);
+});
+
+test.each([
+  ['without a reason', undefined],
+  ['with an error', new Error('gone')],
+])('an output that is destroyed during the write is a failure: %s', async (_, reason) => {
+  const stuck = new Writable({
+    write: () => setImmediate(() => stuck.destroy(reason)),
+  });
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stuck };
+  const pending = new Promise((resolve) => setTimeout(resolve, 2000, 'still pending'));
+  expect(await Promise.race([runCli(['init'], context), pending])).toBe(3);
 });

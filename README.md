@@ -117,6 +117,7 @@ node <このリポジトリ>/packages/cli/dist/veridia.mjs init [--json]
 
 - `qa/` の標準ディレクトリと `qa/project.yaml` を作り、`.gitignore`・`.gitattributes`・`qa/.gitattributes` に必要な行を足します。
 - 既存の Git の指定が設定を打ち消しているときは、その指定を残し、警告を出します。終了コードは 0 です。
+- Git のリポジトリの外などで Git に問い合わせられないときは、`qa/.gitattributes` を作らずに警告します。`git init` の後に、もう一度実行してください。
 - 終了コードは、0 が成功、1 が判定の否、2 が使い方の誤り、3 が実行できなかったことを表します。
 
 ## main への直接 push を防ぐ

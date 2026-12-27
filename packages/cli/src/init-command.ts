@@ -14,6 +14,9 @@ const SETTING_NAMES: readonly (readonly [keyof GitSettings, string])[] = [
   ['bytesPreserved', 'qa/ の成果物の中身を Git に変えさせない設定'],
 ];
 
+const RETRY_ADVICE =
+  'Git で確かめられるようにしてから、もう一度 init を実行してください。改行の設定は、確かめられたときだけ足します。';
+
 function warningsFor(name: string, state: GitSettingState): readonly string[] {
   switch (state) {
     case 'effective':
@@ -32,7 +35,10 @@ export const initCommand: Command = async ({ cwd, env }) => {
     Buffer.from(`schemaVersion: ${SCHEMA_VERSION}\n`),
   );
   const git = await inspectGitSettings(cwd, env);
-  const warnings = SETTING_NAMES.flatMap(([key, name]) => warningsFor(name, git[key]));
+  const warnings = [
+    ...SETTING_NAMES.flatMap(([key, name]) => warningsFor(name, git[key])),
+    ...(Object.values(git).includes('unverified') ? [RETRY_ADVICE] : []),
+  ];
   const lines = [
     ...files.map(({ path, status }) => `${status}\t${path}`),
     ...warnings.map((warning) => `警告\t${warning}`),

@@ -1,6 +1,6 @@
-import type { Writable } from 'node:stream';
+import { finished, type Writable } from 'node:stream';
 import { parseArgs, promisify } from 'node:util';
-import { OperationError } from '@veridia/core';
+import { OperationError, type ErrorDetails } from '@veridia/core';
 import type { CliContext, Command } from './command.ts';
 import { initCommand } from './init-command.ts';
 
@@ -40,10 +40,15 @@ export async function reportFailure(
   const known = error instanceof OperationError;
   const code = known ? error.code : 'INTERNAL';
   const message = error instanceof Error ? error.message : String(error);
-  const details = known ? error.details : {};
+  const details: ErrorDetails = known ? error.details : {};
+  const lines = [
+    `${code}: ${message}`,
+    ...(details.applied ?? []).map((path) => `書き込み済み\t${path}`),
+    ...(details.leftovers ?? []).map((path) => `消せずに残ったもの\t${path}`),
+  ];
   const sent = json
     ? await send(stdout, JSON.stringify({ ok: false, command, error: { code, message, details } }))
-    : await send(stderr, `${code}: ${message}`);
+    : await send(stderr, lines.join('\n'));
   return sent && code === 'USAGE' ? EXIT_USAGE : EXIT_FAILURE;
 }
 
@@ -70,17 +75,19 @@ function parsePositionals(argv: readonly string[]): readonly string[] {
 async function send(stream: Writable, text: string): Promise<boolean> {
   // 前の失敗で止まった出力先は、書いてもコールバックを呼ばないことがある。
   if (!stream.writable) return false;
-  // 失敗はコールバックで受け取る。その後に届く error イベントは、受け手がいないとプロセスを落とす。
-  const ignore = () => {};
-  stream.on('error', ignore);
+  // 書いている途中で破棄された出力先も、コールバックを呼ばない。
+  const closed = Promise.withResolvers<never>();
+  const stopWatching = finished(stream, closed.reject);
   // mutator-disable-next-line ArrowFunction, CallExpression: 書き込まない誤りは、時間切れとしてしか現れない。
   const write = promisify((line: string, done: WriteCallback) => stream.write(line, done));
   try {
-    await write(`${text}\n`);
+    await Promise.race([write(`${text}\n`), closed.promise]);
+    return true;
   } catch {
     // 理由を伝える先がないので、終了コードだけで知らせる。
     return false;
+  } finally {
+    // 止まった出力先からは、後で error イベントが届く。受け手がいないとプロセスが落ちるので、見張り続ける。
+    if (stream.writable) stopWatching();
   }
-  stream.off('error', ignore);
-  return true;
 }

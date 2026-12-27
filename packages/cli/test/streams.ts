@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,15 @@ export class Sink extends Writable {
 
 export function emptyWorkspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'cli-'));
+}
+
+/** 空のリポジトリと、実行する人の Git の設定に左右されない環境。 */
+export async function repository() {
+  const [cwd, HOME] = [await emptyWorkspace(), await emptyWorkspace()];
+  const { PATH, SystemRoot } = process.env;
+  const env = { PATH, SystemRoot, HOME };
+  execFileSync('git', ['init', '-q'], { cwd, env });
+  return { cwd, env };
 }
 
 type TestContext = Omit<CliContext, 'stdout' | 'stderr'> & { stdout: Sink; stderr: Sink };
