@@ -114,3 +114,17 @@
 - 各エージェントの設定は [README.md](README.md) を参照する。
 - `.agents/`・`.claude/`・`.codex/` は `veridia` 開発専用とし、ユーザー配布物には含めない。
 - ユーザー配布物（Phase 0 以降で順次導入）は、Thin Plugins の単一ソースを `core-assets/`（自動生成先 `plugins/{claude-code,codex,antigravity}/`）、TypeScript パッケージ本体を `packages/` に配置する（層境界・依存方向は [docs/architecture/overview.md](docs/architecture/overview.md) を参照）。
+
+## Agent skills
+
+### Issue tracker
+
+Issue と仕様は GitHub Issues（`rymetry/veridia`、`gh` CLI）で管理する。詳細は [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) を参照。
+
+### Triage labels
+
+既定の 5 ラベル（`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`）を使用する。詳細は [docs/agents/triage-labels.md](docs/agents/triage-labels.md) を参照。
+
+### Domain docs
+
+`single-context` 構成（リポジトリルートの `GLOSSARY.md` および `docs/adr/`）。詳細は [docs/agents/domain.md](docs/agents/domain.md) を参照。
