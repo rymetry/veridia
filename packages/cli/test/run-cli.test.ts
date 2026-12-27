@@ -356,17 +356,49 @@ test.each<[string, () => Writable]>([
   expect(counts).toEqual([counts[0], counts[0], counts[0]]);
 });
 
-test('an error event that comes after an output threw does not end the process', async () => {
-  const late = new Writable({
-    write: () => {
-      setImmediate(() => late.destroy(new Error('late')));
-      gone();
+/** process.stdout と同じく、閉じても書ける状態に戻る出力先。 */
+class Reopening extends Writable {
+  override _write(_chunk: unknown, _encoding: BufferEncoding, done: (error: Error) => void): void {
+    done(new Error('EPIPE'));
+  }
+  override _destroy(error: Error | null, done: (error: Error | null) => void): void {
+    done(error);
+    (this as unknown as { _undestroy(): void })._undestroy();
+  }
+}
+
+test('an output that can be written to again after a failure keeps no listener', async () => {
+  const reopening = new Reopening();
+  const context = { ...contextFor(await emptyWorkspace()), stdout: reopening, stderr: reopening };
+  const before = listeners(reopening);
+  for (let round = 0; round < 3; round += 1) {
+    expect(await withinTime(runCli(['init'], context))).toBe(3);
+    await settle();
+    expect(reopening.writable).toBe(true);
+    expect(listeners(reopening)).toEqual(before);
+  }
+});
+
+test.each<[string, number, (stream: Writable, done: (error?: Error) => void) => void]>([
+  ['fails', 3, (_, done) => done(new Error('EPIPE'))],
+  ['throws', 3, gone],
+  [
+    'is closed right after the write',
+    0,
+    (stream, done) => {
+      done();
+      stream.destroy();
     },
+  ],
+])('a late error event of an output that %s is received', async (_, code, write) => {
+  const stream: Writable = new Writable({
+    write: (_chunk, _encoding, done) => write(stream, done),
   });
-  const context = { ...contextFor(await emptyWorkspace()), stdout: late };
-  expect(await runCli(['init'], context)).toBe(3);
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stream };
+  expect(await runCli(['init'], context)).toBe(code);
   await settle();
-  await settle();
+  // 受け手がいなければ、emit がその場で例外を投げる。実際のイベントでは、プロセスが落ちる。
+  expect(() => stream.emit('error', new Error('late'))).not.toThrow();
 });
 
 test('an output that works keeps no listener', async () => {
