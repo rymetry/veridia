@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { delimiter, isAbsolute, join } from 'node:path';
 import {
   ARTIFACT_ATTRIBUTES_FILE,
   ARTIFACT_DIRECTORIES,
@@ -38,19 +39,51 @@ const LOCAL_FILES = [
   ),
 ];
 
+/**
+ * 別のリポジトリを指す変数。Hook から呼ばれると残っていることがある。
+ * GIT_ で始まるほかの変数は、利用者がふだん使う Git の設定なので、そのまま渡す。
+ */
+const REPOSITORY_VARIABLES = ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
+
+/** code は終了コード。起動できなければ、理由を表す文字列。 */
 type GitResult = { readonly code: unknown; readonly fields: readonly string[] };
 
-function runGit(cwd: string, env: Environment, args: readonly string[]): Promise<GitResult> {
-  // Hook から呼ばれると、別のリポジトリを指す変数が残っていることがある。
-  const clean = Object.fromEntries(
-    Object.entries(env).filter(([name]) => !name.startsWith('GIT_')),
-  );
+function execute(
+  file: string,
+  cwd: string,
+  env: Environment,
+  args: readonly string[],
+): Promise<GitResult> {
   return new Promise((resolve) => {
-    // mutator-disable-next-line StringLiteral, BlockStatement: 空の名前は Node が TypeError で拒否し、結果を返さない誤りは時間切れになる。どちらも、期待との比較では検出できない。
-    execFile('git', args, { cwd, env: clean }, (error, stdout) => {
+    // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
+    execFile(file, args, { cwd, env }, (error, stdout) => {
       resolve({ code: error ? error.code : 0, fields: stdout.split(/[\0\n]/).slice(0, -1) });
     });
   });
+}
+
+/**
+ * PATH の絶対パスから git を探して動かす。
+ * 名前だけで起動すると、Windows では作業ディレクトリが先に探され、ワークスペースに置かれた git.exe が動いてしまう。
+ */
+async function runGit(
+  cwd: string,
+  env: Environment,
+  args: readonly string[],
+): Promise<GitResult | undefined> {
+  const variables = Object.entries(env);
+  const clean = Object.fromEntries(
+    variables.filter(([name]) => !REPOSITORY_VARIABLES.includes(name)),
+  );
+  // Windows では Path と書かれていることがある。
+  const searchPath = variables
+    .filter(([name]) => name.toUpperCase() === 'PATH')
+    .flatMap(([, value]) => String(value).split(delimiter));
+  for (const directory of searchPath.filter((entry) => isAbsolute(entry))) {
+    const result = await execute(join(directory, 'git'), cwd, clean, args);
+    if (typeof result.code !== 'string') return result;
+  }
+  return undefined;
 }
 
 /** 無視されるパス。Git で確かめられなければ undefined。 */
@@ -59,9 +92,9 @@ async function findIgnored(
   env: Environment,
   args: readonly string[],
 ): Promise<readonly string[] | undefined> {
-  const { code, fields } = await runGit(cwd, env, ['check-ignore', ...args]);
+  const result = await runGit(cwd, env, ['check-ignore', ...args]);
   // 該当するパスがないと 1 を返す。
-  return code === 0 || code === 1 ? fields : undefined;
+  return result?.code === 0 || result?.code === 1 ? result.fields : undefined;
 }
 
 /** パスごとに、names の順に並べた属性の値。Git で確かめられなければ undefined。 */
@@ -70,11 +103,13 @@ async function readAttributes(
   env: Environment,
   names: readonly string[],
   paths: readonly string[],
+  options: readonly string[] = [],
 ): Promise<readonly (readonly string[])[] | undefined> {
-  const { code, fields } = await runGit(cwd, env, ['check-attr', '-z', ...names, '--', ...paths]);
-  if (code !== 0) return undefined;
+  const args = [...options, 'check-attr', '-z', ...names, '--', ...paths];
+  const result = await runGit(cwd, env, args);
+  if (result?.code !== 0) return undefined;
   // パス、属性名、値の3つ組が、指定した順に並ぶ。
-  const values = fields.filter((_, index) => index % 3 === 2);
+  const values = result.fields.filter((_, index) => index % 3 === 2);
   return paths.map((_, index) => values.slice(index * names.length, (index + 1) * names.length));
 }
 
@@ -90,17 +125,24 @@ async function haveAttributes(
   return found?.every((values) => values.every((value, index) => accepted[index]?.includes(value)));
 }
 
-/** 改行変換から外す行のうち、足してよいもの。利用者が text や eol を決めている場所は、その指定を残すので含まない。 */
+/**
+ * 改行変換から外す行のうち、足してよいもの。利用者が text や eol を決めている場所は、その指定を残すので含まない。
+ * Git で確かめられなければ、決めているかもしれないので、どれも足さない。
+ */
 export async function applicableByteSettings(
   cwd: string,
   env: Environment,
 ): Promise<readonly Setting[]> {
-  const found = await readAttributes(cwd, env, ['text', 'eol'], ARTIFACTS);
+  // 足した行は全員で共有するので、実行した人だけの設定では変えない。
+  const shared = ['-c', 'core.attributesFile='];
+  const found = await readAttributes(cwd, env, ['text', 'eol'], ARTIFACTS, shared);
+  if (!found) return [];
   const isUndecided = ([text, eol]: readonly string[]) =>
     // auto は「Git に任せる」指定。unset は、足す行と同じ指定。
     text === 'auto' || text === 'unset' || (text === 'unspecified' && eol === 'unspecified');
-  const settings = BYTE_SETTINGS.map(({ setting }) => setting);
-  return found ? settings.filter((_, index) => isUndecided(found[index]!)) : settings;
+  return found.flatMap((values, index) =>
+    isUndecided(values) ? [BYTE_SETTINGS[index]!.setting] : [],
+  );
 }
 
 function judge(effective: boolean | undefined): GitSettingState {
@@ -125,7 +167,7 @@ export async function inspectGitSettings(cwd: string, env: Environment): Promise
     }),
   ]);
   const isLocalOnly =
-    tracked.code === 0 && ignored
+    tracked?.code === 0 && ignored
       ? ignored.length === LOCAL_FILES.length && tracked.fields.length === 0
       : undefined;
   return {

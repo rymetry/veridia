@@ -24,6 +24,13 @@ test.skipIf(onWindows)('an error other than absence is not taken for absence', a
   await expect(ops.attributes(join(root, 'file/inner'))).rejects.toMatchObject({ code: 'ENOTDIR' });
 });
 
+test('the attributes of a file are its mode and owner, and an absent file has none', async () => {
+  const root = await workspaceWith({ file: 'x' });
+  const { mode, uid, gid } = await stat(join(root, 'file'));
+  expect(await ops.attributes(join(root, 'file'))).toEqual({ mode: mode & 0o777, uid, gid });
+  expect(await ops.attributes(join(root, 'absent'))).toBeUndefined();
+});
+
 test('making a directory tells who made it', async () => {
   const root = await emptyWorkspace();
   expect(await ops.makeDirectory(join(root, 'made'))).toBe(true);

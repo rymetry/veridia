@@ -22,15 +22,20 @@ export async function put(root: string, files: Files): Promise<void> {
   }
 }
 
-/** 作業場所のすべて。ファイルは中身、ディレクトリは null。残骸や余計なディレクトリを見逃さないため。 */
+/** .git を除く、作業場所のすべて。ファイルは中身、ディレクトリは null。残骸や余計なディレクトリを見逃さないため。 */
 export async function everything(root: string): Promise<Record<string, string | null>> {
   const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const paths = entries.map((entry) => {
+    const absolute = join(entry.parentPath, entry.name);
+    return { entry, absolute, path: absolute.slice(root.length + 1).replaceAll('\\', '/') };
+  });
   const found = await Promise.all(
-    entries.map(async (entry) => {
-      const absolute = join(entry.parentPath, entry.name);
-      const path = absolute.slice(root.length + 1).replaceAll('\\', '/');
-      return [path, entry.isDirectory() ? null : await readFile(absolute, 'utf8')] as const;
-    }),
+    paths
+      .filter(({ path }) => path.split('/')[0] !== '.git')
+      .map(
+        async ({ entry, absolute, path }) =>
+          [path, entry.isDirectory() ? null : await readFile(absolute, 'utf8')] as const,
+      ),
   );
   return Object.fromEntries(found.sort(([one], [other]) => (one < other ? -1 : 1)));
 }

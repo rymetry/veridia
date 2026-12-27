@@ -419,6 +419,23 @@ test('a file that already has the wanted content must still have it at the end',
   expect(await everything(root)).toEqual({ qa: null, 'qa/features': null, [b]: 'old b' });
 });
 
+test('a file that had the wanted content, and is turned back meanwhile, stops the write', async () => {
+  const { root, store } = await storeWith((directory) => ({
+    writeNew: atCall(1, nodeFileOps.writeNew, () => writeFile(join(directory, a), 'old a')),
+  }));
+  const writes = [
+    { before: await store.read(a), bytes: bytes('new a') },
+    { before: await store.read(b), bytes: bytes('new b') },
+  ];
+  await writeFile(join(root, a), 'new a');
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    message: `${a} が処理中に変更されました。`,
+    details: { path: a, applied: [], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual(UNTOUCHED);
+});
+
 test('an edit between two replacements is kept, and the first replacement is reported', async () => {
   const { root, store } = await storeWith((directory) => ({
     rename: atCall(1, nodeFileOps.rename, () => writeFile(join(directory, b), 'edited')),
@@ -530,7 +547,7 @@ test.each<[string, () => Partial<FileOps>, string[], Files]>([
   const error = await store.apply({ writes }).catch((reason: unknown) => reason);
   expect(error).toMatchObject({
     code: 'WRITE_FAILED',
-    message: '変更を書き込めませんでした。',
+    message: expect.stringMatching(/^変更を書き込めませんでした（(ENOSPC|EPERM|EACCES)）。$/),
     details: { applied, leftovers: [] },
     cause: { message: expect.stringMatching(/^(ENOSPC|EPERM|EACCES)$/) },
   });

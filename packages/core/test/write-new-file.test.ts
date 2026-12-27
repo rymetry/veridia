@@ -14,16 +14,25 @@ const content = Buffer.from('content');
 const attributes = { mode: 0o600, uid: 11, gid: 22 };
 let calls: unknown[][];
 
-/** 指示を記録するだけのファイル。faults に書いた操作は失敗する。 */
-function fakeFile(owner: { uid: number; gid: number }, faults: Record<string, Error> = {}): void {
+/** 指示を記録するだけのファイル。faults に書いた操作は、その回数だけ失敗する。 */
+function fakeFile(
+  owner: { uid: number; gid: number },
+  faults: Readonly<Record<string, readonly Error[]>> = {},
+): void {
+  const remaining = new Map(Object.entries(faults).map(([name, errors]) => [name, [...errors]]));
   calls = [];
+  let running = 0;
   const record =
     (name: string, result?: unknown) =>
     async (...args: unknown[]) => {
-      // 終わりを待たずに先へ進むと、記録の順番が変わるか、記録が残らない。
+      // 前の指示の終わりを待たずに先へ進んだことも、記録に残す。
+      if (running > 0) calls.push(['overlap', name]);
+      running += 1;
       await new Promise((resolve) => setImmediate(resolve));
+      running -= 1;
       calls.push([name, ...args]);
-      if (faults[name]) throw faults[name];
+      const fault = remaining.get(name)?.shift();
+      if (fault) throw fault;
       return result;
     };
   const handle = {
@@ -82,18 +91,27 @@ test.each([
   },
 );
 
-test('without the right to change the owner, the file is still written', async () => {
-  fakeFile({ uid: 0, gid: 0 }, { chown: failure('EPERM') });
-  await nodeFileOps.writeNew('new', content, attributes);
-  expect(calls.map(([name]) => name)).toEqual([
-    'open',
-    'chown',
-    'chmod',
-    'writeFile',
-    'sync',
-    'close',
-  ]);
-});
+test.each([
+  ['EPERM', []],
+  ['EINVAL', []],
+  ['EPERM', [failure('EPERM')]],
+  ['EINVAL', [failure('EINVAL')]],
+])(
+  'when the owner cannot be changed (%s), the group is still tried, and the file is written',
+  async (code, second) => {
+    fakeFile({ uid: 33, gid: 44 }, { chown: [failure(code), ...second] });
+    await nodeFileOps.writeNew('new', content, attributes);
+    expect(calls).toEqual([
+      ['open', 'new', 'wx', 0o600],
+      ['chown', 11, 22],
+      ['chown', 33, 22],
+      ['chmod', 0o600],
+      ['writeFile', content],
+      ['sync'],
+      ['close'],
+    ]);
+  },
+);
 
 test.each([
   ['chown', 'EIO', ['open', 'chown', 'close']],
@@ -102,7 +120,7 @@ test.each([
   ['sync', 'EIO', ['open', 'chown', 'chmod', 'writeFile', 'sync', 'close']],
 ])('a failure of %s is reported, and the file is closed', async (name, code, expected) => {
   const error = failure(code);
-  fakeFile({ uid: 0, gid: 0 }, { [name]: error });
+  fakeFile({ uid: 0, gid: 0 }, { [name]: [error] });
   await expect(nodeFileOps.writeNew('new', content, attributes)).rejects.toBe(error);
   expect(calls.map(([call]) => call)).toEqual(expected);
 });

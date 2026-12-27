@@ -8,7 +8,7 @@ import {
   PROJECT_FILE,
 } from './layout.ts';
 import { managedPath, type ManagedPath } from './managed-path.ts';
-import { OperationError } from './operation-error.ts';
+import { interrupted } from './operation-error.ts';
 import { planInitialization, type InitialState } from './plan-initialization.ts';
 
 export type InitializedFile = {
@@ -37,21 +37,16 @@ export async function initializeWorkspace(
   for (const directory of ARTIFACT_DIRECTORIES) await store.list(directory);
 
   const settled = await store.apply(first);
-  const applied = await store.apply(rest, ARTIFACT_DIRECTORIES).catch((error: unknown) => {
-    if (!(error instanceof OperationError)) throw error;
+  const applied = await store.apply(rest, ARTIFACT_DIRECTORIES).catch((cause: unknown) => {
     // 1段目で書いたものも、適用済みとして報告する。
-    const applied = [...settled, ...(error.details.applied ?? [])];
-    throw new OperationError(
-      error.code,
-      error.message,
-      { ...error.details, applied },
-      { cause: error },
-    );
+    throw interrupted(cause, settled, []);
   });
 
   const written = [...settled, ...applied];
+  // 同時に動いた別の処理が先に作ったファイルも、あるべきものとして報告する。
+  const planned = rest.writes.map(({ before }) => before.path);
   return Object.values(state)
-    .filter(({ path, bytes }) => bytes !== undefined || written.includes(path))
+    .filter(({ path }) => planned.includes(path))
     .map(({ path, bytes }) => {
       if (!written.includes(path)) return { path, status: 'unchanged' };
       return { path, status: bytes === undefined ? 'created' : 'updated' };

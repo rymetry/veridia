@@ -50,11 +50,19 @@ async function unless<T>(
   }
 }
 
-/** root で動かしたときに、利用者のファイルを root のものに変えない。所有者を変える権限がなければ、実行した人のものになる。 */
+/** 変えられたら true。権限がないときと、名前空間に対応する利用者がいないとき（EINVAL）は false。 */
+function changeOwner(handle: FileHandle, uid: number, gid: number): Promise<boolean> {
+  return unless(['EPERM', 'EINVAL'], false, async () => {
+    await handle.chown(uid, gid);
+    return true;
+  });
+}
+
+/** root で動かしたときに、利用者のファイルを root のものに変えない。所有者を変えられなければ、共有できるようにグループだけでも保つ。 */
 async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<void> {
   const own = await handle.stat();
-  if (own.uid !== uid || own.gid !== gid)
-    await unless(['EPERM'], undefined, () => handle.chown(uid, gid));
+  if (own.uid === uid && own.gid === gid) return;
+  if (!(await changeOwner(handle, uid, gid))) await changeOwner(handle, own.uid, gid);
 }
 
 export const nodeFileOps: FileOps = {

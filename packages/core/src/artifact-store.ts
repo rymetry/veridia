@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { nodeFileOps, type FileOps } from './file-ops.ts';
 import { TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
-import { OperationError } from './operation-error.ts';
+import { interrupted, OperationError } from './operation-error.ts';
 
 /** 読んだときの内容。bytes がなければ、そのファイルはなかった。 */
 export type FileSnapshot = { readonly path: ManagedPath; readonly bytes: Uint8Array | undefined };
@@ -219,7 +219,11 @@ export async function createArtifactStore(
           await ops.writeNew(temporary, change.bytes, attributes);
         }
         await assertBasis(basis);
-        for (const change of writes) await needsWrite(change);
+        for (const change of writes) {
+          // 目的の内容だったはずのファイルが元に戻っていたら、書く用意がない。
+          const isStaged = staged.some((entry) => entry.change === change);
+          if ((await needsWrite(change)) && !isStaged) throw conflict(change.before.path);
+        }
         for (const entry of staged) {
           if (await replace(entry)) applied.push(entry.change.before.path);
           else await ops.remove(entry.temporary);
@@ -235,13 +239,7 @@ export async function createArtifactStore(
         for (const path of created.reverse().map((directory) => join(root, directory))) {
           await ops.removeEmptyDirectory(path).catch(() => leftovers.push(path));
         }
-        const known = cause instanceof OperationError ? cause : undefined;
-        throw new OperationError(
-          known?.code ?? 'WRITE_FAILED',
-          known?.message ?? '変更を書き込めませんでした。',
-          { ...known?.details, applied, leftovers },
-          { cause },
-        );
+        throw interrupted(cause, applied, leftovers);
       }
     },
   };

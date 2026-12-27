@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { nodeFileOps } from '../src/file-ops.ts';
 import { initializeWorkspace, managedPath, openArtifactReader } from '../src/index.ts';
-import { git, gitEnvironment } from './git.ts';
+import { git, gitEnvironment, repositoryWith } from './git.ts';
 import { emptyWorkspace, everything, put, workspaceWith } from './workspace.ts';
 
 const PROJECT = 'schemaVersion: 1\n';
@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 test('an empty workspace gets every directory and setting, and a second run changes nothing', async () => {
-  const root = await emptyWorkspace();
+  const root = await repositoryWith({});
   expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'created' })));
   expect(await everything(root)).toEqual(INITIALIZED);
   expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'unchanged' })));
@@ -65,7 +65,7 @@ test('what the user wrote is kept, and only missing lines are added', async () =
     'qa/features/coupon.yaml': 'id: coupon\n',
     'README.md': 'mine\n',
   };
-  const root = await workspaceWith(mine);
+  const root = await repositoryWith(mine);
   const result = await initialize(root);
   expect(result).toEqual([
     { path: '.gitignore', status: 'updated' },
@@ -111,8 +111,7 @@ test.each([
 });
 
 test('when the user chose every line ending, no file is made for it, and none is reported', async () => {
-  const root = await workspaceWith({ '.gitattributes': '* text eol=lf\n' });
-  git(root, 'init', '-q');
+  const root = await repositoryWith({ '.gitattributes': '* text eol=lf\n' });
   const result = await initialize(root);
   expect(result.map(({ path }) => path)).toEqual([
     '.gitignore',
@@ -120,6 +119,27 @@ test('when the user chose every line ending, no file is made for it, and none is
     'qa/project.yaml',
   ]);
   expect(await everything(join(root, 'qa'))).not.toHaveProperty('.gitattributes');
+});
+
+test('line endings that the user chose are kept, also when Git could not be asked at first', async () => {
+  const root = await workspaceWith({ '.gitattributes': '*.md text eol=lf\n' });
+  const report = [
+    { path: '.gitignore', status: 'created' },
+    { path: '.gitattributes', status: 'updated' },
+    { path: 'qa/project.yaml', status: 'created' },
+  ];
+  expect(await initialize(root)).toEqual(report);
+  git(root, 'init', '-q');
+  expect(await initialize(root)).toEqual([
+    { path: '.gitignore', status: 'unchanged' },
+    { path: '.gitattributes', status: 'unchanged' },
+    { path: 'qa/.gitattributes', status: 'created' },
+    { path: 'qa/project.yaml', status: 'unchanged' },
+  ]);
+  const paths = ['qa/exploratory/a.md', 'qa/features/a.yaml'];
+  expect(git(root, 'check-attr', 'text', '--', ...paths)).toBe(
+    `${paths[0]}: text: set\n${paths[1]}: text: unset\n`,
+  );
 });
 
 test.each(['.gitignore', '.gitattributes', 'qa/.gitattributes'])(
@@ -166,7 +186,7 @@ function afterFirstStep(action: () => Promise<unknown>): void {
 }
 
 test.each(FILES)('a file that disappears halfway stops the run: %s', async (path) => {
-  const root = await emptyWorkspace();
+  const root = await repositoryWith({});
   await initialize(root);
   await rm(join(root, '.gitignore'));
   afterFirstStep(() => rm(join(root, path)));
@@ -190,7 +210,7 @@ test('an edit made halfway is kept, and no directory is made', async () => {
 });
 
 test('a failure in the second step reports the files of both steps, and leaves no directories', async () => {
-  const root = await emptyWorkspace();
+  const root = await repositoryWith({});
   const rename = nodeFileOps.rename;
   vi.spyOn(nodeFileOps, 'wait').mockResolvedValue();
   vi.spyOn(nodeFileOps, 'rename').mockImplementation(async (from, to) => {
@@ -200,7 +220,7 @@ test('a failure in the second step reports the files of both steps, and leaves n
   const error = await initialize(root).catch((reason: unknown) => reason);
   expect(error).toMatchObject({
     code: 'WRITE_FAILED',
-    message: '変更を書き込めませんでした。',
+    message: '変更を書き込めませんでした（EPERM）。',
     details: { applied: ['.gitignore', '.gitattributes'], leftovers: [] },
     cause: { cause: { message: 'EPERM' } },
   });
@@ -210,13 +230,31 @@ test('a failure in the second step reports the files of both steps, and leaves n
   expect(await everything(root)).toEqual(INITIALIZED);
 });
 
-test('an unexpected error in the second step is passed on as it is', async () => {
+test('a read error at the start of the second step reports what the first step wrote', async () => {
   const root = await emptyWorkspace();
-  const error = new Error('broken disk');
+  const cause = new Error('EIO');
   afterFirstStep(async () => {
-    vi.spyOn(nodeFileOps, 'kind').mockRejectedValue(error);
+    vi.spyOn(nodeFileOps, 'read').mockRejectedValue(cause);
   });
-  await expect(initialize(root)).rejects.toBe(error);
+  const error = await initialize(root).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({
+    code: 'WRITE_FAILED',
+    message: '変更を書き込めませんでした（EIO）。',
+    details: { applied: ['.gitignore'], leftovers: [] },
+  });
+  expect(error).toHaveProperty('cause', cause);
+});
+
+test('a file that another run makes halfway is reported as it is', async () => {
+  const root = await repositoryWith({});
+  afterFirstStep(() => writeFile(join(root, '.gitattributes'), ATTRIBUTES));
+  expect(await initialize(root)).toEqual([
+    { path: '.gitignore', status: 'created' },
+    { path: '.gitattributes', status: 'unchanged' },
+    { path: 'qa/.gitattributes', status: 'created' },
+    { path: 'qa/project.yaml', status: 'created' },
+  ]);
+  expect(await everything(root)).toEqual(INITIALIZED);
 });
 
 test('a temporary file that a killed process leaves does not show up, and the next run succeeds', async () => {
@@ -244,10 +282,11 @@ test('a temporary file that a killed process leaves does not show up, and the ne
   );
 });
 
-test('two runs at the same time both succeed', async () => {
+test('two runs at the same time both succeed, and both report every file', async () => {
   for (let round = 0; round < 20; round += 1) {
-    const root = await workspaceWith({ '.gitignore': 'mine\n' });
-    await Promise.all([initialize(root), initialize(root)]);
+    const root = await repositoryWith({ '.gitignore': 'mine\n' });
+    const reports = await Promise.all([initialize(root), initialize(root)]);
+    expect(reports.map((files) => files.map(({ path }) => path))).toEqual([FILES, FILES]);
     expect(await everything(root)).toEqual({ ...INITIALIZED, '.gitignore': `${IGNORE}mine\n` });
   }
 });
@@ -257,8 +296,7 @@ test('two runs at the same time both succeed', async () => {
 test.each(['', '* text=auto\n'])(
   'artifacts keep their bytes in a clone that converts line endings: %j',
   async (attributes) => {
-    const root = await workspaceWith({ '.gitattributes': attributes });
-    git(root, 'init', '-q');
+    const root = await repositoryWith({ '.gitattributes': attributes });
     await initialize(root);
     const artifacts = {
       'qa/features/lf.yaml': 'a: 1\nb: 2\n',
@@ -280,11 +318,10 @@ test.each(['', '* text=auto\n'])(
 );
 
 test('a file of the user under qa keeps the line endings the user chose', async () => {
-  const root = await workspaceWith({
+  const root = await repositoryWith({
     '.gitattributes': 'qa/docs/*.txt text eol=crlf\n',
     'qa/docs/manual.txt': 'a\r\nb\r\n',
   });
-  git(root, 'init', '-q');
   git(root, 'add', '-A');
   git(root, 'commit', '-qm', 'before');
   await initialize(root);

@@ -24,3 +24,23 @@ export class OperationError extends Error {
     this.details = details;
   }
 }
+
+/** 書き込みの途中で止まったことを、それまでに書いたものと一緒に伝える。 */
+export function interrupted(
+  cause: unknown,
+  applied: readonly string[],
+  leftovers: readonly string[],
+): OperationError {
+  const known = cause instanceof OperationError ? cause : undefined;
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return new OperationError(
+    known?.code ?? 'WRITE_FAILED',
+    known?.message ?? `変更を書き込めませんでした（${reason}）。`,
+    {
+      ...known?.details,
+      applied: [...applied, ...(known?.details.applied ?? [])],
+      leftovers: [...leftovers, ...(known?.details.leftovers ?? [])],
+    },
+    { cause },
+  );
+}
