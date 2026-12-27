@@ -9,9 +9,9 @@ permissions:
   contents: read
 
 # Actions はコミットの SHA で固定する。更新は Dependabot(.github/dependabot.yml)が提案する。
+# 手順を条件で飛ばさず、ジョブを分ける。条件の書き誤りで、検査が黙って抜けるのを防ぐ。
 jobs:
-  # このジョブ名は、setup-repo.sh がブランチ保護の必須チェックに指定している。
-  check:
+  safety:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,3 +31,87 @@ jobs:
       # .agents/skills/ の写しが、インストール済みのパッケージに同梱されたスキルと同じであること。
       # Dependabot の更新 PR では自動で写し直される。手元で直すときは --check を外して実行する。
       - run: bash .github/scripts/sync-skills.sh --check
+
+  # 22.13.0 は、利用者の環境として保証する最も古い Node。
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['22.13.0', '24']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+
+  static:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+
+  # mutator は Node 24 以上でしか動かない。
+  mutation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # 判定は常に全体で行う。前回から変わっていない変異は、結果を使い回す。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mutator
+          key: mutation-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutation-${{ runner.os }}-
+      - run: pnpm mutation
+
+  # このジョブ名は、setup-repo.sh がブランチ保護の必須チェックに指定している。
+  # 失敗・キャンセル・スキップのどれか1つでもあれば失敗にする。
+  check:
+    if: always()
+    needs: [safety, test, static, mutation]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$RESULTS" = 'success success success success'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
