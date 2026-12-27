@@ -53,10 +53,16 @@ function send(stream: Writable, text: string): Promise<boolean> {
   return new Promise((resolve) => {
     const failed = () => resolve(false);
     stream.on('error', failed);
-    stream.write(`${text}\n`, (error) => {
-      // 失敗のときは外さない。error イベントはこのコールバックの後に届く。
-      if (!error) stream.off('error', failed);
-      resolve(!error);
-    });
+    try {
+      stream.write(`${text}\n`, (error) => {
+        // 失敗のときは外さない。error イベントはこのコールバックの後に届く。
+        if (!error) stream.off('error', failed);
+        resolve(!error);
+      });
+    } catch {
+      // 書き込みがその場で例外を投げる出力先。理由を伝える先がないので、終了コードだけで知らせる。
+      stream.off('error', failed);
+      resolve(false);
+    }
   });
 }

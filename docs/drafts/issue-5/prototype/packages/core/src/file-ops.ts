@@ -10,7 +10,7 @@ export interface FileOps {
   names(directory: string): Promise<string[]>;
   /** 自分が作ったら true。 */
   makeDirectory(path: string): Promise<boolean>;
-  /** 中身があれば残す。 */
+  /** 中身があれば残す。すでになくてもよい。 */
   removeEmptyDirectory(path: string): Promise<void>;
   /** 属性がなければ umask に任せる。 */
   writeNew(path: string, bytes: Uint8Array, attributes: Attributes | undefined): Promise<void>;
@@ -52,8 +52,7 @@ export const nodeFileOps: FileOps = {
     try {
       await rmdir(path);
     } catch (error) {
-      // 別の処理が中に書いたか、すでに消した場合。Windows は中身があると EPERM や EBUSY を返すことがある。
-      if (!(error instanceof Error && 'code' in error)) throw error;
+      if (!(error instanceof Error && 'code' in error && ['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(String(error.code)))) throw error;
     }
   },
   async writeNew(path, bytes, attributes) {

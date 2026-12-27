@@ -14,7 +14,7 @@ async function workspace(ops: Partial<FileOps> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'store-'));
   await mkdir(join(root, 'qa/features'), {recursive: true});
   await writeFile(join(root, a), 'old a'); await writeFile(join(root, b), 'old b');
-  return {root, store: await createArtifactStore(root, {...nodeFileOps, ...ops}, ['tier1']), text: (path: string) => readFile(join(root, path), 'utf8')};
+  return {root, store: await createArtifactStore(root, {...nodeFileOps, ...ops}, (path) => path.startsWith('qa/')), text: (path: string) => readFile(join(root, path), 'utf8')};
 }
 const half: FileOps['writeNew'] = async (path, content, attributes) => { await nodeFileOps.writeNew(path, content.subarray(0, 1), attributes); throw new Error('ENOSPC'); };
 let calls = 0;
@@ -60,7 +60,7 @@ test('missing parent directories are created, and links are refused', async () =
 });
 test('a file added to a listed directory stops the write', async () => {
   const {root, store} = await workspace();
-  const [basis, before] = [[await store.list(managedPath('qa/features'))], await store.read(c)];
+  const [basis, before] = [[await store.list('qa/features')], await store.read(c)];
   await writeFile(join(root, 'qa/features/new.yaml'), '');
   await expect(store.apply({basis, writes: [{before, bytes: bytes('approved')}]})).rejects.toMatchObject({code: 'WORKSPACE_CONFLICT', details: {path: 'qa/features'}});
 });
@@ -75,32 +75,40 @@ test('programming mistakes are refused before writing', async () => {
   await expect(store.apply({writes: [{before, bytes: bytes('1')}, {before, bytes: bytes('2')}]})).rejects.toThrow('重複');
   await expect(store.apply({writes: [{before, bytes: bytes('1')}, {before: await store.read(managedPath('qa/features/A.yaml')), bytes: bytes('2')}]})).rejects.toThrow();
   expect(await text(a)).toBe('old a');
-  const derived = await openArtifactStore(root, 'tier2');
-  await expect(derived.apply({writes: [{before, bytes: bytes('1')}]})).rejects.toThrow('書いてよい場所ではありません');
-  for (const path of ['.gitignore', 'qa/.gitattributes', 'qa/generated/briefs/a.brief.md']) await expect(store.apply({writes: [{before: await store.read(managedPath(path)), bytes: bytes('1')}]})).rejects.toThrow('書いてよい場所ではありません');
-  expect(await readdir(root)).toEqual(['qa']);
+  const emitting = await openArtifactStore(root, ['qa/generated/briefs', 'qa/generated/specs']);
+  for (const path of [a, '.gitignore', 'qa/.gitattributes', 'qa/project.yaml', 'qa/generated/proofs/a.proof.json']) await expect(emitting.apply({writes: [{before: await store.read(managedPath(path)), bytes: bytes('1')}]})).rejects.toThrow('書いてよい場所ではありません');
+  expect([await readdir(root), await readdir(join(root, 'qa'))]).toEqual([['qa'], ['features']]);
+  await emitting.apply({writes: [{before: await store.read(managedPath('qa/generated/briefs/a.brief.md')), bytes: bytes('1')}]});
+  expect(await text('qa/generated/briefs/a.brief.md')).toBe('1');
 });
-test.each(['qa/../x', '../x', '.git/config', 'qa/', 'qa', 'qa/features/NUL.yaml', 'qa/features/con', 'qa/com1.d/x.yaml', 'qa/features/a.', 'qa/features/請求.yaml'])('a path that is outside or cannot exist on every OS is refused: %s', (path) => {
+test.each(['qa/features/../../x', '../x', '.git/config', 'qa/', 'qa', 'qa/features', 'qa/features/', 'qa/notes.txt', 'qa/other/a.yaml', 'qa/features/sub/a.yaml', 'qa/features/.hidden', 'qa/features/NUL.yaml', 'qa/features/con', 'qa/features/a.', 'qa/features/請求.yaml'])('a path that is not an artifact file or cannot exist on every OS is refused: %s', (path) => {
   expect(() => managedPath(path)).toThrow('管理対象のパスではありません');
 });
 test('list reports what it cannot use, and a change there is a change of the listing', async () => {
-  const {root, store} = await workspace(); const directory = managedPath('qa/features');
+  const {root, store} = await workspace(); const directory = 'qa/features';
   await writeFile(join(root, 'qa/features/.DS_Store'), ''); expect(await store.list(directory)).toEqual({path: directory, files: [a, b], unexpected: []});
-  expect((await store.list(managedPath('qa/defects'))).files).toEqual([]);
+  expect((await store.list('qa/defects')).files).toEqual([]);
   const basis = [await store.list(directory)];
   await writeFile(join(root, 'qa/features/請求.yaml'), ''); await mkdir(join(root, 'qa/features/img'));
   expect(await store.list(directory)).toEqual({path: directory, files: [a, b], unexpected: ['qa/features/img', 'qa/features/請求.yaml']});
   await expect(store.apply({basis, writes: [{before: await store.read(c), bytes: bytes('x')}]})).rejects.toMatchObject({code: 'WORKSPACE_CONFLICT'});
 });
-test('a file that already has the wanted content is not a conflict', async () => {
-  const {root, store, text} = await workspace(); const before = await store.read(a);
-  await writeFile(join(root, a), 'new'); await store.apply({writes: [{before, bytes: bytes('new')}]});
-  expect(await text(a)).toBe('new'); expect(await readdir(join(root, 'qa/features'))).toEqual(['a.yaml', 'b.yaml']);
+test.skipIf(process.platform === 'win32').each(['before', 'while'])('a file that already has the wanted content is success, and is not touched: %s the write', async (when) => {
+  let root = ''; const theirs = async () => { await writeFile(join(root, a), 'new'); await chmod(join(root, a), 0o600); };
+  const w = await workspace({writeNew: async (...args) => { await nodeFileOps.writeNew(...args); if (when === 'while') await theirs(); }}); root = w.root;
+  const before = await w.store.read(a); if (when === 'before') await theirs();
+  expect(await w.store.apply({writes: [{before, bytes: bytes('new')}, {before: await w.store.read(b), bytes: bytes('new b')}]})).toEqual([b]);
+  expect((await stat(join(root, a))).mode & 0o777).toBe(0o600); expect(await readdir(join(root, 'qa/features'))).toEqual(['a.yaml', 'b.yaml']);
 });
 test('a failed write removes the directories it made, and only the empty ones', async () => {
   const {root, store} = await workspace({rename: async () => { await writeFile(join(root, 'qa/decisions/theirs'), ''); throw new Error('EPERM'); }});
-  await expect(store.apply({writes: [{before: await store.read(managedPath('qa/generated2/x/y.json')), bytes: bytes('1')}, {before: await store.read(c), bytes: bytes('1')}]})).rejects.toMatchObject({code: 'WRITE_FAILED'});
+  await expect(store.apply({writes: [{before: await store.read(managedPath('qa/generated/proofs/y.proof.json')), bytes: bytes('1')}, {before: await store.read(c), bytes: bytes('1')}]})).rejects.toMatchObject({code: 'WRITE_FAILED'});
   expect(await readdir(join(root, 'qa'))).toEqual(['decisions', 'features']); expect(await readdir(join(root, 'qa/decisions'))).toEqual(['theirs']);
+});
+test('a directory that cannot be removed is reported, and does not hide the cause', async () => {
+  const {root, store} = await workspace({rename: async () => { throw new Error('ENOSPC'); }, removeEmptyDirectory: async () => { throw new Error('EACCES'); }});
+  await expect(store.apply({writes: [{before: await store.read(c), bytes: bytes('1')}]})).rejects.toMatchObject({code: 'WRITE_FAILED', cause: {message: 'ENOSPC'}, details: {applied: [], leftovers: [expect.stringMatching(/decisions$/)]}});
+  expect(await readdir(join(root, 'qa'))).toEqual(['decisions', 'features']);
 });
 test.skipIf(process.getuid?.() !== 0)('root keeps the owner of a file', async () => {
   const {root, store} = await workspace(); await chown(join(root, a), 65534, 65534);
@@ -119,5 +127,5 @@ test('a process killed just before the rename leaves the old file', async () => 
   expect(child.stderr).toBe(''); expect(child.status).not.toBe(0);
   expect(await text(a)).toBe('old a');
   expect((await readdir(join(root, 'qa/features'))).filter((name) => name.startsWith('.veridia-tmp-'))).toHaveLength(1);
-  expect((await (await openArtifactReader(root)).list(managedPath('qa/features'))).files).toEqual([a, b]);
+  expect((await (await openArtifactReader(root)).list('qa/features')).files).toEqual([a, b]);
 });

@@ -1,17 +1,17 @@
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {nodeFileOps, type FileOps} from './file-ops.ts';
-import {TEMPORARY_PREFIX} from './layout.ts';
-import {areaOf, isManagedPath, type Area, type ManagedPath} from './managed-path.ts';
+import {TEMPORARY_PREFIX, type ArtifactDirectory} from './layout.ts';
+import {directoryOf, isManagedPath, type ManagedPath} from './managed-path.ts';
 import {OperationError} from './operation-error.ts';
 
 /** 読んだときの内容。bytes がなければ、そのファイルはなかった。 */
 export type FileSnapshot = {readonly path: ManagedPath; readonly bytes: Uint8Array | undefined};
 /** 一覧を取ったときの内容。unexpected は、名前や種類が規則に合わないもの。 */
-export type DirectorySnapshot = {readonly path: ManagedPath; readonly files: readonly ManagedPath[]; readonly unexpected: readonly string[]};
+export type DirectorySnapshot = {readonly path: ArtifactDirectory; readonly files: readonly ManagedPath[]; readonly unexpected: readonly string[]};
 export type Snapshot = FileSnapshot | DirectorySnapshot;
 export type ChangeSet = {
-  /** before は、読んだときの内容。今の内容と違えば書かない。 */
+  /** before は、読んだときの内容。今の内容が before でも bytes でもなければ、何も書かない。 */
   readonly writes: readonly {readonly before: FileSnapshot; readonly bytes: Uint8Array}[];
   /** 書かないが、変わっていたら書き込みをやめたいもの。 */
   readonly basis?: readonly Snapshot[];
@@ -19,25 +19,27 @@ export type ChangeSet = {
 /** 読むだけの入口。検査はこの型だけを受け取る。作業ツリーのほかに、コミットの内容も同じ形で読めるようにするため。 */
 export interface ArtifactReader {
   read(path: ManagedPath): Promise<FileSnapshot>;
-  list(directory: ManagedPath): Promise<DirectorySnapshot>;
+  list(directory: ArtifactDirectory): Promise<DirectorySnapshot>;
 }
 export interface ArtifactStore extends ArtifactReader {
-  apply(changeSet: ChangeSet): Promise<void>;
+  /** 置き換えたファイルを返す。すでに bytes と同じ内容だったものは、触らないので含まない。 */
+  apply(changeSet: ChangeSet): Promise<readonly ManagedPath[]>;
 }
 interface InitialStore extends ArtifactStore {
-  apply(changeSet: ChangeSet, directories?: readonly ManagedPath[]): Promise<void>;
+  apply(changeSet: ChangeSet, directories?: readonly ArtifactDirectory[]): Promise<readonly ManagedPath[]>;
 }
 
-export const openArtifactReader = (cwd: string): Promise<ArtifactReader> => createArtifactStore(cwd, nodeFileOps, []);
-/** 書けるのは area の中だけ。人間の正本を書くコマンドと、導出物を書くコマンドを取り違えない。 */
-export const openArtifactStore = (cwd: string, area: 'tier1' | 'tier2'): Promise<ArtifactStore> => createArtifactStore(cwd, nodeFileOps, [area]);
+export const openArtifactReader = (cwd: string): Promise<ArtifactReader> => createArtifactStore(cwd, nodeFileOps, () => false);
+/** 書けるのは directories の直下のファイルだけ。開いてよいのは、コマンドを起動する側だけ（Lint で検査する）。 */
+export const openArtifactStore = (cwd: string, directories: readonly ArtifactDirectory[]): Promise<ArtifactStore> =>
+  createArtifactStore(cwd, nodeFileOps, (path) => directories.some((directory) => directory === directoryOf(path)));
 /** 初期化だけが使う。core の外には公開しない。 */
-export const openInitialStore = (cwd: string): Promise<InitialStore> => createArtifactStore(cwd, nodeFileOps, ['git', 'tier1']);
+export const openInitialStore = (cwd: string): Promise<InitialStore> => createArtifactStore(cwd, nodeFileOps, (path) => directoryOf(path) === undefined);
 
 const same = (one: Uint8Array | undefined, other: Uint8Array | undefined) => (one === undefined || other === undefined ? one === other : Buffer.from(one).equals(other));
 const entries = ({files, unexpected}: DirectorySnapshot) => [...files, '', ...unexpected].join('\n');
 
-export async function createArtifactStore(cwd: string, ops: FileOps, areas: readonly Area[]): Promise<InitialStore> {
+export async function createArtifactStore(cwd: string, ops: FileOps, writable: (path: ManagedPath) => boolean): Promise<InitialStore> {
   const root = await ops.resolve(cwd);
 
   async function expectKind(path: string, wanted: 'file' | 'directory'): Promise<'absent' | 'present'> {
@@ -54,7 +56,7 @@ export async function createArtifactStore(cwd: string, ops: FileOps, areas: read
   async function read(path: ManagedPath): Promise<FileSnapshot> {
     return {path, bytes: (await expectKind(path, 'file')) === 'absent' ? undefined : await ops.read(join(root, path))};
   }
-  async function list(directory: ManagedPath): Promise<DirectorySnapshot> {
+  async function list(directory: ArtifactDirectory): Promise<DirectorySnapshot> {
     if ((await expectKind(directory, 'directory')) === 'absent') return {path: directory, files: [], unexpected: []};
     const files: ManagedPath[] = [];
     const unexpected: string[] = [];
@@ -75,16 +77,19 @@ export async function createArtifactStore(cwd: string, ops: FileOps, areas: read
       }
     }
   }
-  /** wanted と同じ内容にすでになっていれば、目的は果たされているので衝突ではない。 */
-  async function assertUnchanged(snapshot: Snapshot, wanted?: Uint8Array): Promise<void> {
-    const {path} = snapshot;
-    if ('files' in snapshot) {
-      if (entries(await list(path)) === entries(snapshot)) return;
-    } else {
-      const {bytes} = await read(path);
-      if (same(bytes, snapshot.bytes) || (wanted !== undefined && same(bytes, wanted))) return;
+  const conflict = (path: string) => new OperationError('WORKSPACE_CONFLICT', `${path} が処理中に変更されました。`, {path});
+  async function assertBasis(basis: readonly Snapshot[]): Promise<void> {
+    for (const snapshot of basis) {
+      const unchanged = 'files' in snapshot ? entries(await list(snapshot.path)) === entries(snapshot) : same((await read(snapshot.path)).bytes, snapshot.bytes);
+      if (!unchanged) throw conflict(snapshot.path);
     }
-    throw new OperationError('WORKSPACE_CONFLICT', `${path} が処理中に変更されました。`, {path});
+  }
+  /** 置き換えが要るか。すでに目的の内容なら、誰が書いたものでも触らない。権限も含めて残す。 */
+  async function needsWrite({before, bytes}: ChangeSet['writes'][number]): Promise<boolean> {
+    const current = (await read(before.path)).bytes;
+    if (same(current, bytes)) return false;
+    if (same(current, before.bytes)) return true;
+    throw conflict(before.path);
   }
 
   return {
@@ -92,35 +97,44 @@ export async function createArtifactStore(cwd: string, ops: FileOps, areas: read
     list,
     async apply({writes, basis = []}, directories = []) {
       for (const {before: {path}} of writes) {
-        if (!areas.some((area) => area === areaOf(path))) throw new Error(`${path} は、このコマンドが書いてよい場所ではありません。`);
+        if (!writable(path)) throw new Error(`${path} は、このコマンドが書いてよい場所ではありません。`);
       }
       // Windows と macOS は大文字と小文字を区別しない。
       if (new Set(writes.map(({before}) => before.path.toLowerCase())).size !== writes.length) throw new Error('同じファイルへの書き込みが重複しています。');
-      const planned = writes.map(({before, bytes}) => ({before, bytes, target: join(root, before.path), temporary: join(root, before.path, '..', `${TEMPORARY_PREFIX}${randomUUID()}`)}));
-      const assertAllUnchanged = async () => {
-        for (const snapshot of basis) await assertUnchanged(snapshot);
-        for (const {before, bytes} of planned) await assertUnchanged(before, bytes);
-      };
-      await assertAllUnchanged();
+      await assertBasis(basis);
+      const staged: {write: ChangeSet['writes'][number]; target: string; temporary: string}[] = [];
+      for (const write of writes) {
+        const target = join(root, write.before.path);
+        if (await needsWrite(write)) staged.push({write, target, temporary: join(target, '..', `${TEMPORARY_PREFIX}${randomUUID()}`)});
+      }
       for (const directory of directories) await expectKind(directory, 'directory');
 
-      const applied: string[] = [];
+      const applied: ManagedPath[] = [];
       const created: string[] = [];
       try {
-        const parents = writes.map(({before}) => before.path.split('/').slice(0, -1).join('/')).filter(Boolean);
+        const parents = staged.map(({write}) => write.before.path.split('/').slice(0, -1).join('/')).filter(Boolean);
         for (const directory of [...directories, ...parents]) await makeDirectories(directory, created);
-        for (const {bytes, target, temporary} of planned) await ops.writeNew(temporary, bytes, (await ops.kind(target)).attributes);
-        await assertAllUnchanged();
-        for (const {before, bytes, target, temporary} of planned) {
-          await assertUnchanged(before, bytes);
-          await ops.rename(temporary, target);
-          applied.push(before.path);
+        for (const {write, target, temporary} of staged) await ops.writeNew(temporary, write.bytes, (await ops.kind(target)).attributes);
+        await assertBasis(basis);
+        for (const write of writes) await needsWrite(write);
+        for (const {write, target, temporary} of staged) {
+          if (await needsWrite(write)) {
+            await ops.rename(temporary, target);
+            applied.push(write.before.path);
+          } else {
+            await ops.remove(temporary);
+          }
         }
+        return applied;
       } catch (cause) {
-        const removals = await Promise.allSettled(planned.map(({temporary}) => ops.remove(temporary)));
-        const leftovers = planned.filter((_, index) => removals[index]?.status === 'rejected').map(({temporary}) => temporary);
+        const leftovers: string[] = [];
+        const attempt = async (path: string, remove: (path: string) => Promise<void>) => {
+          // 後始末の失敗で、元のエラーを隠さない。残りの後始末も止めない。
+          await remove(path).catch(() => leftovers.push(path));
+        };
+        for (const {temporary} of staged) await attempt(temporary, ops.remove);
         // 自分が作った空のディレクトリだけを、深いほうから消す。
-        for (const directory of created.reverse()) await ops.removeEmptyDirectory(join(root, directory));
+        for (const directory of created.reverse()) await attempt(join(root, directory), ops.removeEmptyDirectory);
         const [code, message, details] = cause instanceof OperationError ? [cause.code, cause.message, cause.details] as const : ['WRITE_FAILED', '変更を書き込めませんでした。', {}] as const;
         throw new OperationError(code, message, {...details, applied, leftovers}, {cause});
       }

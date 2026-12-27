@@ -2,7 +2,7 @@
 
 2026年12月27日 · @Rym
 
-**案B「変更の計画を作り、まとめて適用する」を、2回のレビューの指摘で直した形で採用する。** 直した設計は試作で動かし、49件のテストが Linux の Node 22.13.0 と 24 で通った。Windows と GitHub Actions ではまだ動かしていない。
+**案B「変更の計画を作り、まとめて適用する」を採用する。** 3回のレビューの指摘で直し、最後の Codex の判定は「指摘を直せば実装してよい」（確信度90%）だった。その指摘も反映し、試作の67件のテストが Linux の Node 22.13.0 と 24 で通った。Windows と GitHub Actions ではまだ動かしていない。
 
 ## 形の比較
 
@@ -11,70 +11,98 @@
 | 観点 | 案A: `write(path, bytes)` | 案C: 1ファイルずつ、読んだ内容と比べて書く | **案B: 比べてから、まとめて適用する** | 案D: ロックだけ |
 | --- | --- | --- | --- | --- |
 | `init` の実行中に利用者が編集した | 編集を消す | 止まる | 止まる | 編集を消す |
-| 2つ目の生成物で容量不足になった（#17） | 1つ目だけ新しくなる | 1つ目だけ新しくなる | どちらも元のまま | 1つ目だけ新しくなる |
-| `decide` の実行中に根拠の仕様が変わった（#9） | 古い根拠の承認を書く | 古い根拠の承認を書く | ほとんどの時点で止まる | 古い根拠の承認を書く |
-| 長い `prove` の間、別の機能の作業ができる（#12） | できる | できる | できる | 待たされる |
-| 仕組みの量（ストアの行数） | 最も少ない | 72行 | 94行 | 案A にロックが加わる |
+| 2つ目の生成物を書く途中で容量不足になった（#17） | 1つ目だけ新しくなる | 1つ目だけ新しくなる | どちらも元のまま | 1つ目だけ新しくなる |
+| 2つ目の置き換え（リネーム）が失敗した | 1つ目だけ新しくなる | 1つ目だけ新しくなる | 1つ目だけ新しくなる | 1つ目だけ新しくなる |
+| 判断の根拠が実行中に変わった（#9・#17） | コマンドごとに確認を作る | コマンドごとに確認を作る | `basis` に渡せば共通の処理が確認する | 編集は防げない |
+| 仕組みの量 | 最も少ない | 少ない | 案C より1段多い | 案A にロックが加わる |
 
-**案B を選ぶ理由は2つある。**
+案B を選ぶ理由は4つある。
 
-- 案C の動きを含む。`writes` だけを渡せば案C と同じで、根拠の確認（`basis`）が要るコマンドだけがそれを足す。
-- 承認の誤りに対して守りが1つ多い。判断した内容と違う内容のハッシュを記録する実装ミスを入れると、案C では67回中24回、古い承認が有効と判定された。案B では、根拠の渡し忘れというもう1つのミスが重ならない限り0回だった。
+1. 複数の生成物を書くとき（#17）、準備中の失敗で一部だけ新しくなることがない。
+2. 判断の根拠の確認（#9・#17）を、コマンドごとに作らず1か所にまとめられる。
+3. 確認が要らないコマンドは `basis` を省ける。長い `prove`（#12）の間も、別の機能の作業を妨げない。
+4. 読み取りだけの入口を分けられるので、同じ検査がコミットの内容も読める（#11）。
 
-**差は決定的ではない。** 古い承認は、どの形でも #9 の `inputHashes` による `stale` の判定で見つかる。案C から案B へ後で移っても、仮に作ったコマンドの本体は書き直さずに済んだ。案C で足りるという意見もレビューにあった。
+**差は決定的ではない。** 案C でも要求は満たせる。古い承認は、どの形でも #9 の `inputHashes` で見つかる。案B は1ファイルだけなら案C と同じ動きなので、案C の利点を失わずに上の4つを足せる。
 
 ## 書き込みの形
 
-書くファイルには、読んだときの内容を添える。今の内容と違えば、何も書かない。
+書くファイルには、読んだときの内容を添える。今の内容がそれと違えば、何も書かない。
 
 ```ts
 type FileSnapshot      = { path: ManagedPath; bytes: Uint8Array | undefined }  // undefined は「なかった」
-type DirectorySnapshot = { path: ManagedPath; files: readonly ManagedPath[]; unexpected: readonly string[] }
+type DirectorySnapshot = { path: ArtifactDirectory; files: readonly ManagedPath[]; unexpected: readonly string[] }
 type ChangeSet = {
   writes: readonly { before: FileSnapshot; bytes: Uint8Array }[]
   basis?: readonly (FileSnapshot | DirectorySnapshot)[]   // 書かないが、変わっていたらやめたいもの
 }
 interface ArtifactReader {
-  read(path): Promise<FileSnapshot>
-  list(directory): Promise<DirectorySnapshot>
+  read(path: ManagedPath): Promise<FileSnapshot>
+  list(directory: ArtifactDirectory): Promise<DirectorySnapshot>
 }
-interface ArtifactStore extends ArtifactReader { apply(changeSet): Promise<void> }
+interface ArtifactStore extends ArtifactReader {
+  apply(changeSet: ChangeSet): Promise<readonly ManagedPath[]>   // 実際に置き換えたファイル
+}
 
-openArtifactReader(cwd): Promise<ArtifactReader>                    // check, status
-openArtifactStore(cwd, 'tier1' | 'tier2'): Promise<ArtifactStore>   // answer, decide は tier1、prove, emit は tier2
-initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設定に書けるのはこれだけ
+openArtifactReader(cwd): Promise<ArtifactReader>
+openArtifactStore(cwd, directories: readonly ArtifactDirectory[]): Promise<ArtifactStore>
+initializeWorkspace(cwd, env, projectFile): Promise<readonly InitializedFile[]>
 ```
 
-`apply` の手順は次のとおり。
+`apply` は、書くファイルごとに今の内容を見て3つに分ける。
+
+| 今の内容 | 扱い |
+| --- | --- |
+| 書こうとした内容とすでに同じ | 成功。ファイルに触らず、権限もそのまま残す |
+| 読んだときの内容と同じ | 置き換える |
+| どちらでもない | 衝突。何も書かない |
+
+手順は次のとおり。
 
 1. 書いてよい場所の外と、書き込み先の重複（大文字と小文字の違いだけのものも含む）を拒否する。
-2. `writes` の `before` と `basis` が、今の内容と同じことを確かめる。
+2. `basis` が読んだときと同じことを確かめ、`writes` を上の3つに分ける。
 3. 足りないディレクトリを、親も含めて作る。clone 直後は空のディレクトリがないため、書く側が作る。
-4. すべての一時ファイルを、それぞれの書き込み先と同じディレクトリに書き終える。
+4. 置き換えるものだけ、一時ファイルをそれぞれの書き込み先と同じディレクトリに書き終える。
 5. 2 をもう一度確かめる。
-6. 1ファイルごとに、`before` をもう一度確かめてからリネームする。
-7. 失敗したら、一時ファイルと、自分が作った空のディレクトリを消す。元のエラーを保ち、置き換え済みの `applied` と消せなかった `leftovers` を返す。
+6. 1ファイルごとに、直前にもう一度分けてからリネームする。すでに目的の内容になっていれば、一時ファイルを消すだけにする。
+7. 失敗したら、一時ファイルと、自分が作った空のディレクトリを消す。元のエラーを保ち、置き換え済みの `applied` と、消せなかった `leftovers` を返す。
 
 ほかに決めておくこと。
 
-- **同じ内容なら衝突にしない**: 今の内容が、書こうとした内容とすでに同じなら成功とする。同じ `init` を2つ同時に動かしても、両方が成功する。
 - **根の解決**: ワークスペースのパスは、開くときに一度だけ解決する。途中のディレクトリがリンクなら拒否する。
-- **書いてよい場所**: 人間の正本（`tier1`）、導出物（`tier2`）、Git 設定に分ける。`emit` が正本を書き換える間違いは、実行時に止まる。
-- **名前**: 英数字と `.`・`_`・`-` だけを許す。Windows で作れない `NUL` や末尾の `.` も拒否する。
-- **一覧**: `.` で始まる名前は無視する。規則に合わない名前やサブディレクトリは `unexpected` に入れて返す。1件の変な名前で `check` 全体が止まるのを防ぎ、`check` は診断として報告する。
-- **権限**: 既存ファイルの権限を保つ。一時ファイルは、中身を書く前に権限を絞る。root で動かしたときは所有者も保つ。新しいファイルは umask に従う。
+- **読み書きできるファイル**: `ManagedPath` は、`qa/project.yaml`、Git の設定3ファイル、9つの成果物ディレクトリの直下のファイルだけを表す。`qa/runs/` などは、使うチケットで表に足す。
+- **名前**: 英数字で始め、`.`・`_`・`-` を許す。Windows で作れない `NUL` や末尾の `.` は拒否する。拡張子と中身の規則は、それぞれのスキーマを作るチケットで決める。
+- **一覧**: `.` で始まる名前は無視する。規則に合わない名前やサブディレクトリは `unexpected` に入れて返す。
+- **権限**: 置き換えるときは既存ファイルの権限を保ち、中身を書く前に一時ファイルの権限を絞る。root で動かしたときは所有者も保つ。新しいファイルは umask に従う。
 - **障害注入**: ファイル操作の差し替え口 `FileOps` は core の内部に置き、公開しない。
 
-### `basis` が保証すること
+### コマンドごとの書いてよい場所
+
+コマンド本体はストアを開かない。`runCli` が、コマンドの登録表に書かれた場所だけに書けるストアを開いて渡す。
+
+| コマンド | 書いてよい場所 |
+| --- | --- |
+| `check`・`status` | なし（`ArtifactReader` を渡す） |
+| `answer` | `qa/questions` |
+| `decide` | `qa/decisions` |
+| `prove` | `qa/generated/proofs` |
+| `emit` | `qa/generated/briefs`・`qa/generated/specs` |
+| `init` | Git の設定3ファイル、`qa/project.yaml`、標準ディレクトリの作成 |
+
+`openArtifactStore` を読み込めるのは `run-cli.ts` だけ、`initializeWorkspace` は `init-command.ts` だけにし、ESLint で検査する。#5 で作るのは `init` の行と検査で、ほかの行は各チケットが足す。
+
+### `basis` の使い方
 
 **`basis` は処理中の変更を早く見つける仕組みで、承認が新しいことの証明ではない。** 最後の確認とリネームの間には短い隙間が残る。承認が今の仕様に合うかは、#9 の `inputHashes` で使うたびに判定する。
 
 後続のコマンドは次の決まりで作る。
 
-- 判断をすべて終えてから `apply` を呼ぶ。拒否するときは `apply` を呼ばないので、副作用がない。
-- ハッシュは、判断に使った `FileSnapshot` から計算する。読み直した内容からは計算しない。
+- 判断をすべて終えてから `apply` を呼ぶ。拒否するときは `apply` も、SQLite のキャッシュの同期も行わない。
+- 判断、ハッシュ、`basis` には、同じ `FileSnapshot` を使う。途中で読み直すと、古い判断に新しいハッシュが付き、どの検査でも見つからない。
 - `decide` は、根拠にした一覧とファイルの内容をすべて `basis` に入れる。一覧だけだと、質問の所属の変更を見落とす。
+- `emit` は、決裁の一覧と内容、質問、機能ファイル、証明を `basis` に入れる。途中で承認が差し戻されても機能ファイルは変わらず、`inputHashes` では分からない。
 - `prove` は `basis` を渡さない。長い検算の結果を、別の機能の変更で捨てないためである。結果が古くなったかは `inputHashes` で分かる。
+- `unexpected` があるとき、`check` は診断として報告する。`decide` の承認と `emit` は、読めない質問を見落とすおそれがあるので拒否する。`answer` と差し戻しは続けられる。
 - 検査の処理は `ArtifactReader` だけを受け取る。#11 では、同じ処理がコミットの内容も読む。
 
 ## パッケージの境界
@@ -88,14 +116,14 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 | `core` | schema, formal | `node:path`, `node:crypto`。`node:fs/promises` は `file-ops.ts` だけ、`node:child_process` は `git-settings.ts` だけ |
 | `cli` | schema, formal, core | `node:util`, `node:stream` |
 
-- **import の検査**は dependency-cruiser の許可規則で行う。型だけの import、相対パス、`export *`、`createRequire`、`Worker`、`fork` なども、表にないので拒否される。
+- **import の検査**は dependency-cruiser の許可規則で行う。型だけの import、`export *`、`createRequire`、`Worker`、`fork` なども、表にないので拒否される。別のパッケージを相対パスで読み込むことは ESLint で拒否する。
 - **`file-ops.ts` を使えるのは `artifact-store.ts` だけ**にする。これで、安全な書き込みを通らない経路がなくなる。
-- **拡張子は `.ts` だけ**を許す。`.mts` は Lint と変異テストの対象から漏れたため。
+- **拡張子は `.ts` だけ**を許し、ほかは ESLint で拒否する。`.mts` は Lint と変異テストの対象から漏れたため。
 - **宣言だけの変数や型を禁止する**（`declare const process` など）。`no-undef` をすり抜けて `process.exit()` を呼べたため。
 - **グローバルも許可表**にする（ESLint の `no-undef`）。許すのは `Buffer` だけで、`fetch`・`process`・`performance` は拒否される。`process` と実時計は `bin.ts` と `main.ts` だけが使える。
 - **言語組み込みの実時計と乱数**（引数なしの `new Date()`、`Date.now()`、`Math.random()`）、変数を使った `import()`、`.agents`・`.claude`・`.codex` を含む文字列も拒否する。
 - **内部パッケージはビルドしない。** `exports` は `./src/index.ts` を直接指す。変異がパッケージをまたいで効く。
-- **TypeScript は 6.0 系**に固定する。typescript-eslint 8.77 が最新の 7.1 に対応していない。
+- **TypeScript は 6.0 系**に固定し、`strict` を有効にする。パッケージ管理は `pnpm@10.8.0` に固定する。typescript-eslint 8.77 が最新の 7.1 に対応していない。
 - 境界テストは、違反コードを一時ディレクトリに置き、実際の設定が拒否することを確かめる。`package.json` の依存も同じ表と突き合わせる。
 
 ## CLI と終了コード
@@ -109,9 +137,9 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 | 2 | 使い方の誤り | `ok: false`, `error: {code, message, details}` |
 | 3 | 実行できなかった（書き込み失敗、衝突、想定外の例外、出力先の失敗） | 同上。出力先が壊れているときは何も出さない |
 
-- 出力先の失敗も必ず3にする。Node の異常終了は1なので、放置すると CI が「検査が否」と読み違える。
+- 出力先の失敗も、その場で例外を投げる場合を含めて必ず3にする。Node の異常終了は1なので、放置すると CI が「検査が否」と読み違える。
 - `bin.ts` は `await main(process)` の1行だけ。`main` が最後の受け皿になり、作業ディレクトリが消えている場合も3を返す。
-- 引数の解析は標準の `parseArgs` を使う。バンドルは試作で約18KB、上限は600,000バイト。
+- 引数の解析は標準の `parseArgs` を使う。バンドルは試作で約20KB、上限は600,000バイト。
 
 ## `init` と Git 設定
 
@@ -119,8 +147,8 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 
 - `qa/` の下に `features`・`exploratory`・`questions`・`defects`・`incompleteness`・`decisions`
 - `qa/generated/` の下に `proofs`・`briefs`・`specs`
-- `qa/project.yaml`（`schemaVersion: 1` だけ。すでにあれば中身を見ずに残す）
-- `.gitignore` の4行、`.gitattributes` の1行、`qa/.gitattributes` の1行
+- `qa/project.yaml`（`schemaVersion: 1` だけ。すでにあれば、中身を検査せずそのまま残す）
+- `.gitignore` の4行、`.gitattributes` の1行、`qa/.gitattributes` の10行
 
 ```gitignore
 /.veridia/**
@@ -132,25 +160,42 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 ```gitattributes
 # .gitattributes
 /qa/generated/** linguist-generated=true
-# qa/.gitattributes
-* -text
+
+# qa/.gitattributes（project.yaml と9つの成果物ディレクトリに1行ずつ）
+/project.yaml -text
+/features/** -text
+/generated/briefs/** -text
 ```
 
-> ⚠️ **Issue #5 にない追加**: `qa/.gitattributes` の `* -text` は、Git の改行変換から `qa/` を外す。これがないと、Windows で一般的な `core.autocrlf=true` の clone でファイルの中身が変わり、誰も編集していないのに承認と生成物のハッシュが合わなくなる。#9・#11・#17 が Windows で成り立つために要る。
+> ⚠️ **Issue #5 にない追加**: `qa/.gitattributes` は、Git の改行変換から成果物を外す。これがないと、Windows で一般的な `core.autocrlf=true` の clone でファイルの中身が変わり、誰も編集していないのに承認と生成物のハッシュが合わなくなる。#9 は生ファイルの SHA-256 を使うと決めているので、変換を止める側で対処する。
 
 - **先頭に足す。** Git は後の行を優先するので、利用者の指定がそのまま勝つ。末尾に足すと、利用者の例外を打ち消す。
-- **`* -text` だけは `qa/` の中に置く。** ルートに置くと、利用者の `* text=auto` に打ち消される。
+- **改行の設定だけは `qa/` の中に置く。** ルートに置くと、利用者の `* text=auto` に打ち消される。
+- **利用者が改行を決めている場所には足さない。** 書く前に `git check-attr` で調べ、`text` や `eol` が明示されていれば、その行を省いて警告する。`text=auto` は「Git に任せる」指定なので、足す対象にする。`qa/` にある成果物以外のファイルには影響しない。
 - **ディレクトリではなく中のファイルを無視する。** `/.veridia/` や `/.veridia/*` では、利用者が入れ子のファイルを例外にしていた場合に効かなくなる。
-- **同じ目的の行がすでにあれば足さない。** `/.veridia/` や、先頭の `/` がない `qa/generated/** linguist-generated=true` など、決まった書き方だけを見分ける。
+- **同じ目的の行がすでにあれば足さない。** `/.veridia/` や `qa/generated/** linguist-generated` など、決まった書き方だけを見分ける。
 - **既存の内容はバイト列のまま残す。** BOM があればその直後に足し、改行は1行目に合わせる。UTF-16 など、行を足すと壊れる内容なら書かずに止まる。
 - **リンクの `.gitignore` は拒否する。** Git が読まないので、書いても効かない。
-- **`.gitignore` だけを先に書き終える。** その後で強制終了しても、一時ファイルが Git に見えない。`.gitignore` 自身を書く間に限り、1つ見えることがある。
 
-利用者の指定が設定を打ち消していると、書いただけでは効かない。`init` は最後に Git で確かめ、`effective`・`overridden`・`unverified`（Git がない、リポジトリの外）で報告する。後の2つは警告を出す。
+### 2段階で書く
 
-- SQLite の本体・WAL・SHM、証明・ブリーフ・シナリオ表、正本の例をそれぞれ調べる。
-- `.veridia/` のファイルがすでに Git に追跡されている場合も `overridden` にする。
-- 調べるのは代表的なパスだけなので、すべてのパスで効くことの証明ではない。
+1. `.gitignore` だけを書き終える。その後で強制終了しても、一時ファイルが Git に見えない。`.gitignore` 自身を書く間に限り、1つ見えることがある。
+2. ディレクトリを作り、残りのファイルを書く。変更が要らないファイルと、1段目で書いた `.gitignore` も `writes` に入れる。処理中に消されたり変えられたりしたら止まる。
+
+途中で失敗したら、1段目で書いたものも `applied` として報告する。2段目で作った空のディレクトリは消す。
+
+### 効いているかの確認
+
+利用者の指定が設定を打ち消していると、書いただけでは効かない。`init` は最後に Git で確かめ、項目ごとに `effective`・`overridden`・`unverified`（Git がない、リポジトリの外）で報告する。後の2つは警告を出す。
+
+| 項目 | 調べること |
+| --- | --- |
+| `localFilesIgnored` | SQLite の本体・WAL・SHM と一時ファイルが無視される。`.veridia/` が追跡されていない |
+| `artifactsIncluded` | 成果物と、Git の設定ファイル自身が無視されていない |
+| `generatedCollapsed` | 生成物3種が PR で折りたたまれる |
+| `bytesPreserved` | 成果物の中身を変える属性（`text`・`ident`・`filter`・`working-tree-encoding`）が効いていない |
+
+調べるのは代表的なパスだけなので、すべてのパスで効くことの証明ではない。
 
 > ⚠️ **確認したいこと**: 打ち消されていた場合、この設計では利用者の指定を残し、警告を出して終了コード0にする。Issue #5 には定めがない。失敗（3）にしたい場合は、判定を1か所変えるだけで済む。
 
@@ -164,7 +209,7 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 | `mutation` | Ubuntu・Windows × Node 24 | ビルドしてから変異テストと報告の検査 |
 | `check` | Ubuntu | `if: always()` で動き、上の4つがすべて `success` のときだけ成功 |
 
-手順ごとの `if` は使わず、ジョブを分ける。条件の書き誤りで黙って飛ばされるのを防ぐ。
+手順ごとの `if` は使わず、ジョブを分ける。条件の書き誤りで黙って飛ばされるのを防ぐ。Actions はすべてコミット SHA で固定する。
 
 ### 変異テストの判定
 
@@ -175,7 +220,9 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 - `counts` に `Killed`・`CompileError`・`Ignored` 以外が1件でもあれば失敗にする。子プロセス由来の `Survived` も止まる。全体が0件のときも失敗にする。
 - 変異テストでは Vitest の `testTimeout` と `hookTimeout` を0にする。既定のままだと、時間切れが `Killed` に数えられる。0にすると `Timeout` になり、上の規則で止まる。
 - mutator の `arid` を `false` にする。既定のままだと、`log.append(…)` や `graph.trace(…)` の中の変異が「ログ専用」とみなされ、検査されずに `Ignored` になる。
-- 等価な変異や、時間切れ・未処理の例外でしか検出できない変異は、理由つきの無効化コメントで `Ignored` にする。`Ignored` は1件ずつ理由を調べ、理由のないものは失敗にする。
+- 等価な変異や、時間切れ・未処理の例外でしか検出できない変異は、理由つきの無効化コメントで `Ignored` にする。`Ignored` は1件ずつ理由を調べる。理由を書かないコメントには `disabled` とだけ付くので、これは失敗にする。
+- `Killed` でも、`TypeError` などの組み込みの例外だけで落ちた変異は失敗にする。Issue #4 が「ランタイム例外による偶発的検出」を完了の根拠にしないと決めているため。mutator の報告には落ちた理由が残らないので、変異テスト用の Vitest の設定で記録する。2ファイルで試し、`Killed` の17件すべてで理由を取れた。
+- キャッシュは、ソース・テスト・設定・依存・Node のどれかが変わった分を捨てる。何が変わると捨てられるかを、実装時にテストを1つ消して確かめる。
 
 ### テストの決まり
 
@@ -183,14 +230,16 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 - 子プロセスで `.ts` を動かすときは `--experimental-strip-types` を付ける。Node 22.13.0 では既定で無効になっている。
 - 障害注入では、書き込み途中の失敗、リネーム失敗、2件目のリネーム失敗、削除の失敗、リネーム直前の強制終了を確かめる。一時ファイルが書き込み先と同じディレクトリにあることも確かめる。
 - Git 設定は、ファイルの中身だけでなく実際の Git の判定で確かめる。改行変換は、`core.autocrlf=true` の実際の clone で確かめる。
+- `init` の1段目と2段目の間での編集、削除、容量不足も確かめる。
 
 ## 守らない範囲と未確認のこと
 
 **守らないと決めたこと**
 
 - 複数ファイルを1つの原子操作にすること。途中で失敗したら、どのファイルも旧内容か新内容のどちらかで、再実行すると続きから完了する。
-- 2つのプロセスが同じ瞬間に同じファイルを書くこと。開始時刻をそろえた実験では、30回中25回で両方が成功を返し、片方の内容が消えた。人の操作では起きにくい。#9 は決裁を1件ごとに別のファイルにして、上書きを避ける。必要になれば、書き込む間だけのロックを `apply` の中に足せる。コマンドの変更は要らない。
+- 2つのプロセスが同じ瞬間に同じファイルを書くこと。開始時刻をそろえた実験では、30回中25回で両方が成功を返し、片方の内容が消えた。人の操作では起きにくい。困るとすれば決裁記録なので、ファイル名に決裁ごとの識別子を付けるかを #9 で決める。必要になれば、書き込む間だけのロックを `apply` の中に足せる。コマンドの変更は要らない。
 - 強制終了で残った一時ファイルの自動削除。一覧には現れず、Git にも初回の `.gitignore` を書く間を除いて現れない。実行中の別プロセスのものを消す危険のほうが大きい。
+- BOM も ASCII の文字も改行も含まない UTF-16 の `.gitignore` を見分けること。UTF-8 でない内容をすべて拒否すると、Shift_JIS のコメントがある正しいファイルまで止めてしまう。
 - 検査を欺くために書かれたコードと、検査と書き込みの間にリンクを差し替える攻撃。
 
 **まだ確かめていないこと**
@@ -198,6 +247,9 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 - Windows での動作。リネーム、ジャンクション、変異テストは、PR の CI で初めて動く。
 - GitHub Actions での `check` の集約と、変異テストのキャッシュの受け渡し。
 - 後続チケットのコマンド。#6〜#17 のファイルを扱う部分だけを仮に作り、書き直しが要らないことを確かめた。
+- 3回目の指摘への直し。再現した誤りが止まることをテストで確かめたが、第三者の再レビューは受けていない。実装の PR で Codex の最終レビューを通す。
+
+**試作になく、実装で作るもの**: 境界テスト、`package.json` の依存と許可表の照合、変異テストの報告の検査、CI の定義。
 
 ## レビューの指摘と対応
 
@@ -242,13 +294,13 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 
 | 指摘 | 見つけた側 | 対応 |
 | --- | --- | --- |
-| Git の改行変換で承認と生成物のハッシュが変わる | 両方 | `qa/.gitattributes` に `* -text` |
+| Git の改行変換で承認と生成物のハッシュが変わる | 両方 | `qa/.gitattributes` を追加（3回目で対象を絞った） |
 | 初回の `init` を強制終了すると、一時ファイルが3つ Git に見える | 両方 | `.gitignore` を先に書き終える |
 | 変な名前が1件あると `check` と `decide` が止まる | 両方 | 一覧が `unexpected` として返す |
 | 別の機能の質問が増えただけで、長い `prove` の結果を捨てる | interrogate | `prove` は `basis` を渡さない |
 | 変異テストが、ログとみなした変異を検査せずに通す | interrogate | `arid` を `false` にし、`Ignored` の理由を調べる |
 | `declare const process` で `process.exit()` を呼べる | interrogate | 宣言だけの変数や型を禁止 |
-| 同じ内容を書く2つの処理の片方が失敗する | interrogate | すでに同じ内容なら成功 |
+| 同じ内容を書く2つの処理の片方が失敗する | interrogate | すでに同じ内容なら成功（3回目で改善） |
 | root で動かすと所有者が変わる | interrogate | 所有者を保つ |
 | UTF-16 の `.gitignore` を壊す | interrogate | 書かずに止まる |
 | Git で確かめられなかったことが文字の出力に出ない | interrogate | 警告を出す |
@@ -261,7 +313,31 @@ initializeWorkspace(cwd, projectFile): Promise<InitializedFile[]>   // Git 設�
 | 同じ目的の設定があっても行を足す | Codex | 決まった書き方を見分ける |
 | 止まった出力先に書くと、2回目以降が終わらない・受け手がたまる | Codex | 書けない出力先は書かずに3を返す |
 
-後続チケットで足すもの（案B の書き込みの入口は変わらない）:
+### 3回目（更新した設計書）
+
+Codex（同じモデルと推論レベル、1回）が、設計書と試作を照らして調べた。P0 はなく、先に直すべき P1 が4件あった。P1 はすべて直す前の試作で再現し、直した試作で起きないことを確かめた。
+
+| 重さ | 指摘 | 対応 |
+| --- | --- | --- |
+| P1 | すでに同じ内容のファイルも置き換え、権限を変える | 3つに分け、同じ内容なら触らない |
+| P1 | `qa/.gitattributes` が、利用者の改行の指定を黙って無効にする | 対象を成果物だけに絞り、明示の指定があれば省いて警告 |
+| P1 | どのコマンドからも、書く場所を自由に選べる | `runCli` がコマンドごとの場所だけに書けるストアを渡す |
+| P1 | `init` の2段の間の削除を見落とし、失敗の報告も欠ける | 変更しないファイルも確かめ、1段目の結果を引き継ぐ |
+| P2 | 設定ファイル自身や一時ファイルが打ち消されても `effective` と出る | 確認する項目に追加 |
+| P2 | `emit` の途中で承認が差し戻されても書く | `basis` に入れるものを決めた |
+| P2 | 例外で偶然落ちた変異も `Killed` になる | 落ちた理由を記録し、組み込みの例外だけなら失敗 |
+| P2 | 消せなかったディレクトリを報告しない | `leftovers` に含める |
+| P2 | その場で例外を投げる出力先で、`runCli` が例外を返す | 3を返す |
+| P2 | `linguist-generated` だけの書き方を打ち消しと報告する | 同じ設定として認める |
+| P2 | 比較表が案B に有利で、根拠の弱い数字がある | 表と理由を書き直し、数字を消した |
+| P3 | `.mts` の検査が試作にない、読めない質問の扱いや CI の固定が書かれていない | 検査を追加し、設計書に明記 |
+
+却下したのは2件。
+
+- UTF-8 でない `.gitignore` をすべて拒否する（P2）。Shift_JIS のコメントがある正しいファイルまで止まる。
+- 読み取り権限のない `qa/project.yaml` でも成功にする（P3）。読めないファイルを正常と報告するより、止まるほうが安全。
+
+### 後続チケットで足すもの
 
 | チケット | 足すもの |
 | --- | --- |
