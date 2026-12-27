@@ -279,21 +279,21 @@ test.each<[string, string, object]>([
 );
 
 test('a replacement that fails for a moment is tried again, a little later each time', async () => {
-  const waits: number[] = [];
-  let failures = 2;
+  const steps: (string | number)[] = [];
   const { root, store } = await storeWith(() => ({
     rename: async (from, to) => {
-      failures -= 1;
-      if (failures >= 0) throw new Error('EPERM');
+      steps.push('rename');
+      if (steps.length < 5) throw new Error('EPERM');
       await nodeFileOps.rename(from, to);
     },
     wait: async (milliseconds) => {
-      waits.push(milliseconds);
+      await nodeFileOps.wait(1);
+      steps.push(milliseconds);
     },
   }));
   const writes = [{ before: await store.read(a), bytes: bytes('new a') }];
   expect(await store.apply({ writes })).toEqual([a]);
-  expect(waits).toEqual([10, 20]);
+  expect(steps).toEqual(['rename', 10, 'rename', 20, 'rename']);
   expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a' });
 });
 
