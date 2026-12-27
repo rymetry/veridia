@@ -142,34 +142,63 @@ test('the settings of the person who runs it count, wherever they are', async ()
   }
 });
 
-test.each(['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'])(
+test.each([
+  ['GIT_DIR', '.'],
+  ['GIT_COMMON_DIR', '.'],
+  ['GIT_WORK_TREE', '.'],
+  ['GIT_INDEX_FILE', 'broken'],
+  ['GIT_OBJECT_DIRECTORY', 'absent'],
+])(
   'another repository that a hook left in the environment is not asked: %s',
-  async (name) => {
-    const other = await workspaceWith({ index: 'broken' });
-    const value = name === 'GIT_INDEX_FILE' ? join(other, 'index') : other;
-    const env = { ...gitEnvironment(), [name]: value };
+  async (name, path) => {
+    const other = await workspaceWith({ broken: 'broken' });
+    const env = { ...gitEnvironment(), [name]: join(other, path) };
     expect(await inspectGitSettings(await effectiveRepositoryWith(''), env)).toEqual(EFFECTIVE);
   },
 );
 
+test.each([
+  ['GIT_LITERAL_PATHSPECS', '1'],
+  ['GIT_ATTR_SOURCE', 'HEAD'],
+])('how the caller of a hook runs Git does not matter: %s', async (name, value) => {
+  const root = await effectiveRepositoryWith('');
+  git(root, 'commit', '-qm', 'empty', '--allow-empty');
+  const env = { ...gitEnvironment(), [name]: value };
+  expect(await inspectGitSettings(root, env)).toEqual(EFFECTIVE);
+});
+
+/** 起動はできるが、何を聞いても 1 を返す git を置く。 */
+async function putBrokenGit(directory: string): Promise<void> {
+  if (process.platform === 'win32') {
+    const { SystemRoot } = gitEnvironment();
+    await copyFile(join(SystemRoot!, 'System32/whoami.exe'), join(directory, 'git.exe'));
+  } else {
+    await writeFile(join(directory, 'git'), '#!/bin/sh\nexit 1\n');
+    await chmod(join(directory, 'git'), 0o755);
+  }
+}
+
 test('a program in the workspace is never run in the place of Git', async () => {
   const root = await effectiveRepositoryWith('');
-  const { PATH, SystemRoot, ...env } = gitEnvironment();
-  if (process.platform === 'win32') {
-    await copyFile(join(SystemRoot!, 'System32/whoami.exe'), join(root, 'git.exe'));
-  } else {
-    await writeFile(join(root, 'git'), '#!/bin/sh\nexit 128\n');
-    await chmod(join(root, 'git'), 0o755);
-  }
+  await putBrokenGit(root);
+  const { PATH, ...env } = gitEnvironment();
   const withRelative = ['.', '', PATH].join(delimiter);
   // PWD は、シェルが作業ディレクトリを入れる変数。
-  const variables = { PWD: root, ...env, SystemRoot, PATH: withRelative };
+  const variables = { PWD: root, ...env, PATH: withRelative };
   expect(await inspectGitSettings(root, variables)).toEqual(EFFECTIVE);
 });
 
-test('Git is found in a later directory, and by the name that Windows gives the variable', async () => {
+test('a Git that does not work is not taken for an answer', async () => {
+  const directory = await emptyWorkspace();
+  await putBrokenGit(directory);
+  const env = { ...gitEnvironment(), PATH: directory };
+  expect(await inspectGitSettings(await effectiveRepositoryWith(''), env)).toEqual(UNVERIFIED);
+});
+
+test('Git is found behind entries that do not have it, and by the name that Windows gives the variable', async () => {
   const { PATH, ...env } = gitEnvironment();
-  const Path = [await emptyWorkspace(), PATH].join(delimiter);
+  const other = await workspaceWith({ file: 'not a directory' });
+  const Path = [other, join(other, 'file'), join(other, 'absent'), PATH].join(delimiter);
   const root = await effectiveRepositoryWith('');
   expect(await inspectGitSettings(root, { ...env, Path })).toEqual(EFFECTIVE);
 });
@@ -208,7 +237,16 @@ async function linesFor(root: string): Promise<readonly string[]> {
   return (await applicableByteSettings(root, gitEnvironment())).flatMap(({ lines }) => lines);
 }
 
-test.each(['', '* text=auto', '* text=auto eol=lf', '* -text', '*.txt text', '*.yaml diff=yaml'])(
+test.each([
+  '',
+  '* text=auto',
+  '* text=auto eol=lf',
+  '* -text',
+  '*.txt text',
+  '*.yaml diff=yaml',
+  '* -crlf',
+  '* text=auto crlf',
+])(
   'line ending conversion is turned off for every artifact when the user left it to Git: %j',
   async (attributes) => {
     const root = await repositoryWith({ '.gitattributes': `${attributes}\n` });
@@ -221,6 +259,9 @@ test.each([
   '*.md eol=lf',
   '*.md text=auto\nqa/**/*.md text eol=crlf',
   '*.md text=input',
+  '*.md crlf',
+  '*.md crlf=input',
+  '*.md text -crlf',
 ])('line endings that the user chose are left alone: %j', async (attributes) => {
   const root = await repositoryWith({ '.gitattributes': `${attributes}\n` });
   const chosen = [

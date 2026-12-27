@@ -39,11 +39,10 @@ const LOCAL_FILES = [
   ),
 ];
 
-/**
- * 別のリポジトリを指す変数。Hook から呼ばれると残っていることがある。
- * GIT_ で始まるほかの変数は、利用者がふだん使う Git の設定なので、そのまま渡す。
- */
-const REPOSITORY_VARIABLES = ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
+/** Hook から呼ばれると、別のリポジトリや呼び出し元の動作を指す変数が残っている。利用者の設定を表すものだけを使う。 */
+function isInherited(name: string): boolean {
+  return !name.startsWith('GIT_') || name.startsWith('GIT_CONFIG');
+}
 
 /** code は終了コード。起動できなければ、理由を表す文字列。 */
 type GitResult = { readonly code: unknown; readonly fields: readonly string[] };
@@ -72,16 +71,15 @@ async function runGit(
   args: readonly string[],
 ): Promise<GitResult | undefined> {
   const variables = Object.entries(env);
-  const clean = Object.fromEntries(
-    variables.filter(([name]) => !REPOSITORY_VARIABLES.includes(name)),
-  );
+  const clean = Object.fromEntries(variables.filter(([name]) => isInherited(name)));
   // Windows では Path と書かれていることがある。
   const searchPath = variables
     .filter(([name]) => name.toUpperCase() === 'PATH')
     .flatMap(([, value]) => String(value).split(delimiter));
   for (const directory of searchPath.filter((entry) => isAbsolute(entry))) {
-    const result = await execute(join(directory, 'git'), cwd, clean, args);
-    if (typeof result.code !== 'string') return result;
+    // ディレクトリでない項目などは、起動する前に例外になる。
+    const result = await execute(join(directory, 'git'), cwd, clean, args).catch(() => undefined);
+    if (result && typeof result.code !== 'string') return result;
   }
   return undefined;
 }
@@ -134,12 +132,20 @@ export async function applicableByteSettings(
   env: Environment,
 ): Promise<readonly Setting[]> {
   // 足した行は全員で共有するので、実行した人だけの設定では変えない。
+  // .git/info/attributes だけは、読ませない方法が Git にない。そこに指定があれば、足さずに警告することになる。
   const shared = ['-c', 'core.attributesFile='];
-  const found = await readAttributes(cwd, env, ['text', 'eol'], ARTIFACTS, shared);
+  const found = await readAttributes(cwd, env, ['text', 'eol', 'crlf'], ARTIFACTS, shared);
   if (!found) return [];
-  const isUndecided = ([text, eol]: readonly string[]) =>
+  const isUndecided = ([text, eol, crlf]: readonly string[]) => {
+    // crlf は text の古い名前で、text がないときだけ効く。
+    const conversion = text === 'unspecified' ? crlf : text;
     // auto は「Git に任せる」指定。unset は、足す行と同じ指定。
-    text === 'auto' || text === 'unset' || (text === 'unspecified' && eol === 'unspecified');
+    return (
+      conversion === 'auto' ||
+      conversion === 'unset' ||
+      (conversion === 'unspecified' && eol === 'unspecified')
+    );
+  };
   return found.flatMap((values, index) =>
     isUndecided(values) ? [BYTE_SETTINGS[index]!.setting] : [],
   );
@@ -166,13 +172,13 @@ export async function inspectGitSettings(cwd: string, env: Environment): Promise
       'working-tree-encoding': off,
     }),
   ]);
-  const isLocalOnly =
-    tracked?.code === 0 && ignored
-      ? ignored.length === LOCAL_FILES.length && tracked.fields.length === 0
-      : undefined;
+  // 動かない git も 1 を返すことがある。1 を「該当なし」と読んでよいのは、ほかの問い合わせに答えられたときだけ。
+  const answers = tracked?.code === 0 ? tracked.fields : undefined;
   return {
-    localFilesIgnored: judge(isLocalOnly),
-    artifactsIncluded: judge(excluded && excluded.length === 0),
+    localFilesIgnored: judge(
+      answers && ignored && ignored.length === LOCAL_FILES.length && answers.length === 0,
+    ),
+    artifactsIncluded: judge(answers && excluded && excluded.length === 0),
     generatedCollapsed: judge(collapsed),
     bytesPreserved: judge(preserved),
   };
