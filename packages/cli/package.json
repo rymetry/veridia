@@ -1,0 +1,17 @@
+{
+  "name": "@veridia/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "veridia": "./dist/veridia.mjs"
+  },
+  "dependencies": {
+    "@veridia/schema": "workspace:*",
+    "@veridia/formal": "workspace:*",
+    "@veridia/core": "workspace:*"
+  }
+}
