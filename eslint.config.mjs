@@ -50,6 +50,11 @@ const restrictOpeners = (allowed) => ({
     {
       patterns: [
         {
+          // .js と書いても .ts のファイルが読み込まれ、下の検査をすり抜ける。
+          regex: '^\\.(?!.*\\.ts$)',
+          message: '相対パスは、実際のファイル名のとおり .ts まで書く。',
+        },
+        {
           regex: '^@veridia/core$|/(index|artifact-store|initialize-workspace)\\.ts$',
           importNames: OPENERS.filter((opener) => !allowed.includes(opener)),
           message: '書き込みの入口は、決まったファイルだけが開く。',
@@ -83,26 +88,6 @@ export default tseslint.config(
     files: [file],
     rules: restrictOpeners(openers),
   })),
-  // 検査の対象は .ts だけで、変異テストは、テストと型宣言に使われる名前のファイルを黙って除く。
-  {
-    files: [
-      'packages/*/src/**/*.{mts,cts,tsx,js,mjs,cjs,jsx}',
-      'packages/*/src/**/*.{test,spec}.*',
-      'packages/*/src/**/*.d.ts',
-      'packages/*/src/**/__tests__/**/*.ts',
-    ],
-    extends: [tseslint.configs.base],
-    linterOptions: { noInlineConfig: true },
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'Program',
-          message: '検査から漏れる名前なので、拡張子は .ts にし、test・spec・d を付けない。',
-        },
-      ],
-    },
-  },
   // process と実時計に触れてよいのは、起動口の2ファイルだけ。
   {
     files: ['packages/cli/src/{bin,main}.ts'],

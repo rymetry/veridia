@@ -5,6 +5,12 @@
  * @property {Readonly<Record<string, readonly string[]>>} [files] 特定のファイルだけが読み込んでよい Node 標準モジュール。
  */
 
+/**
+ * ソースとして置いてよいファイル。.mts や *.spec.ts、. で始まる名前、node_modules/ の中などは、
+ * Lint か変異テストが黙って対象から外すので、名前の形で拒否する。
+ */
+export const SOURCE_FILE = /^([a-z0-9-]+\/)*[a-z0-9-]+\.ts$/;
+
 /** @type {Readonly<Record<string, PackageRule>>} パッケージごとの許可表。ここにない読み込みは、すべて拒否する。 */
 export const PACKAGE_RULES = {
   schema: { packages: [], modules: [] },

@@ -10,11 +10,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { expect, test } from 'vitest';
-import { PACKAGE_RULES } from '../package-rules.mjs';
+import { PACKAGE_RULES, SOURCE_FILE } from '../package-rules.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const packages = Object.keys(PACKAGE_RULES);
@@ -206,22 +206,37 @@ test.each([
   expect(new Set(await lint('packages/cli/src/probe.ts', code))).toContain(rule);
 });
 
-test('a source file that the checks do not cover is rejected', async () => {
-  const names = [
-    ...['mts', 'cts', 'tsx', 'js', 'mjs', 'cjs', 'jsx'].map((extension) => `probe.${extension}`),
-    // 変異テストが、テストや型宣言とみなして黙って除く名前。
-    'scenario.spec.ts',
-    'scenario.test.ts',
-    'scenario.spec.parser.ts',
-    'types.d.ts',
-    '__tests__/probe.ts',
-    'inner/__tests__/inner/probe.ts',
-  ];
-  const results = await Promise.all(
-    names.map((name) => lint(`packages/core/src/${name}`, 'export {};')),
-  );
-  expect(results).toEqual(names.map(() => ['no-restricted-syntax']));
+test('every source file has a name that the checks cover', () => {
+  const files = packages.flatMap((name) => {
+    const source = join(repository, 'packages', name, 'src');
+    return readdirSync(source, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(source, join(entry.parentPath, entry.name)).replaceAll('\\', '/'));
+  });
+  expect(files).toContain('artifact-store.ts');
+  expect(files.filter((path) => !SOURCE_FILE.test(path))).toEqual([]);
 });
+
+test.each([
+  ...['mts', 'cts', 'tsx', 'js', 'mjs', 'cjs', 'jsx', 'd.ts'].map((name) => `probe.${name}`),
+  'scenario.spec.ts',
+  'scenario.test.ts',
+  '__tests__/probe.ts',
+  'inner/__tests__/probe.ts',
+  'parser.spec.v2/probe.ts',
+  '.probe.ts',
+  '.inner/probe.ts',
+  'node_modules/probe.ts',
+])('a name that a check would leave out is refused: %s', (path) => {
+  expect(SOURCE_FILE.test(path)).toBe(false);
+});
+
+test.each(['probe.ts', 'inner/probe-2.ts', 'inner/deeper/probe.ts'])(
+  'an ordinary name is accepted: %s',
+  (path) => {
+    expect(SOURCE_FILE.test(path)).toBe(true);
+  },
+);
 
 test('what the rules allow is accepted', async () => {
   const cases = [
@@ -272,6 +287,7 @@ test.each([
 test('a file of core cannot reach the store through the public entry or a namespace', async () => {
   const codes = [
     "export { openArtifactStore } from './index.ts';",
+    "export { openInitialStore } from './artifact-store.js';",
     "import * as store from './artifact-store.ts';\nstore;",
     "export * from './artifact-store.ts';",
   ];
