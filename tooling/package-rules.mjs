@@ -12,7 +12,10 @@ export const PACKAGE_RULES = {
   core: {
     packages: ['schema', 'formal'],
     modules: ['node:crypto', 'node:path'],
-    files: { 'file-ops.ts': ['node:fs/promises'], 'git-settings.ts': ['node:child_process'] },
+    files: {
+      'file-ops.ts': ['node:fs/promises', 'node:timers/promises'],
+      'git-settings.ts': ['node:child_process'],
+    },
   },
   cli: { packages: ['schema', 'formal', 'core'], modules: ['node:stream', 'node:util'] },
 };

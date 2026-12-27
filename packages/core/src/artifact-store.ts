@@ -57,6 +57,15 @@ export function openInitialStore(cwd: string): Promise<InitialStore> {
   return createArtifactStore(cwd, nodeFileOps, (path) => directoryOf(path) === undefined);
 }
 
+type Staged = {
+  readonly change: FileChange;
+  readonly target: string;
+  readonly temporary: string;
+};
+
+/** 置き換えに失敗したとき、次に試すまでの時間（ミリ秒）。 */
+const RETRY_DELAYS = [10, 20, 40, 80, 160, 320];
+
 function isSame(one: Uint8Array | undefined, other: Uint8Array | undefined): boolean {
   if (one === undefined || other === undefined) return one === other;
   return Buffer.from(one).equals(other);
@@ -141,16 +150,21 @@ export async function createArtifactStore(
   }
 
   /**
-   * 置き換えたら true。失敗しても、別の処理が同じ内容に置き換え終えていれば false。
-   * Windows では、同じファイルを同時に置き換えると片方が失敗する。
+   * 置き換えたら true。すでに目的の内容なら false。
+   * Windows では、ほかのプロセスが読んでいるだけでも失敗するので、少し待ってやり直す。待つ間の編集を消さないよう、毎回確かめ直す。
    */
-  async function replace(change: FileChange, temporary: string, target: string): Promise<boolean> {
+  async function replace(
+    staged: Staged,
+    [delay, ...later]: readonly number[] = RETRY_DELAYS,
+  ): Promise<boolean> {
+    if (!(await needsWrite(staged.change))) return false;
     try {
-      await ops.rename(temporary, target);
+      await ops.rename(staged.temporary, staged.target);
       return true;
     } catch (error) {
-      if (await needsWrite(change)) throw error;
-      return false;
+      if (delay === undefined) throw error;
+      await ops.wait(delay);
+      return replace(staged, later);
     }
   }
 
@@ -182,7 +196,7 @@ export async function createArtifactStore(
 
       // mutator-disable-next-line MissingAwait: 待たない誤りは、未処理の例外としてしか現れない。
       await assertBasis(basis);
-      const staged: { change: FileChange; target: string; temporary: string }[] = [];
+      const staged: Staged[] = [];
       for (const change of writes) {
         const target = join(root, change.before.path);
         const temporary = join(dirname(target), `${TEMPORARY_PREFIX}${randomUUID()}`);
@@ -206,12 +220,9 @@ export async function createArtifactStore(
         }
         await assertBasis(basis);
         for (const change of writes) await needsWrite(change);
-        for (const { change, target, temporary } of staged) {
-          if ((await needsWrite(change)) && (await replace(change, temporary, target))) {
-            applied.push(change.before.path);
-          } else {
-            await ops.remove(temporary);
-          }
+        for (const entry of staged) {
+          if (await replace(entry)) applied.push(entry.change.before.path);
+          else await ops.remove(entry.temporary);
         }
         return applied;
       } catch (cause) {

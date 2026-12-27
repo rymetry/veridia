@@ -10,6 +10,7 @@ import {
   rmdir,
   type FileHandle,
 } from 'node:fs/promises';
+import { setTimeout } from 'node:timers/promises';
 
 export type EntryKind = 'absent' | 'file' | 'directory' | 'other';
 /** 置き換えるときに引き継ぐ属性。 */
@@ -31,6 +32,7 @@ export interface FileOps {
   writeNew(path: string, bytes: Uint8Array, attributes: Attributes | undefined): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   remove(path: string): Promise<void>;
+  wait(milliseconds: number): Promise<void>;
 }
 
 /** 想定した種類のエラーなら fallback を返し、ほかは呼び出し元へ伝える。 */
@@ -94,4 +96,5 @@ export const nodeFileOps: FileOps = {
   },
   rename: (from, to) => rename(from, to),
   remove: (path) => rm(path, { force: true }),
+  wait: (milliseconds) => setTimeout(milliseconds),
 };

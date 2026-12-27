@@ -1,7 +1,7 @@
 import { chmod, mkdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
-import { createArtifactStore, openInitialStore } from '../src/artifact-store.ts';
+import { createArtifactStore, openInitialStore, type InitialStore } from '../src/artifact-store.ts';
 import { nodeFileOps, type FileOps } from '../src/file-ops.ts';
 import { managedPath, openArtifactReader, openArtifactStore } from '../src/index.ts';
 import { emptyWorkspace, everything, put, workspaceWith, type Files } from './workspace.ts';
@@ -16,11 +16,32 @@ const bytes = (text: string) => Buffer.from(text);
 const INITIAL: Files = { [a]: 'old a', [b]: 'old b' };
 const UNTOUCHED = { qa: null, 'qa/features': null, ...INITIAL };
 
-/** ファイル操作の一部を差し替えたストア。差し替える側は、作業場所のパスを受け取る。 */
-async function storeWith(fault: (root: string) => Partial<FileOps> = () => ({}), files = INITIAL) {
+/**
+ * ファイル操作の一部を差し替えたストア。差し替える側は、作業場所のパスを受け取る。
+ * apply が終わったときに、まだ終わっていない操作が残っていれば失敗させる。後始末を待たない誤りは、たまたま間に合うことがある。
+ */
+async function storeWith(
+  fault: (root: string) => Partial<FileOps> = () => ({}),
+  files = INITIAL,
+): Promise<{ root: string; store: InitialStore }> {
   const root = await workspaceWith(files);
-  const ops = { ...nodeFileOps, ...fault(root) };
-  return { root, store: await createArtifactStore(root, ops, () => true) };
+  let running = 0;
+  const track =
+    (operation: (...args: unknown[]) => Promise<unknown>) =>
+    async (...args: unknown[]) => {
+      running += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+      return operation(...args).finally(() => {
+        running -= 1;
+      });
+    };
+  const ops = Object.entries({ ...nodeFileOps, wait: async () => {}, ...fault(root) }).map(
+    ([name, operation]) => [name, track(operation as (...args: unknown[]) => Promise<unknown>)],
+  );
+  const store = await createArtifactStore(root, Object.fromEntries(ops), () => true);
+  const apply: InitialStore['apply'] = (...args) =>
+    store.apply(...args).finally(() => expect(running).toBe(0));
+  return { root, store: { ...store, apply } };
 }
 
 /** 何回目の呼び出しだけ、先に action を行う。 */
@@ -213,8 +234,8 @@ test.each(['before the write', 'while temporary files are written'])(
     }));
     await chmod(join(root, a), 0o644);
     const writes = [
-      { before: await store.read(a), bytes: bytes('new a') },
       { before: await store.read(b), bytes: bytes('new b') },
+      { before: await store.read(a), bytes: bytes('new a') },
     ];
     if (moment === 'before the write') await theirs(root);
     expect(await store.apply({ writes })).toEqual([b]);
@@ -256,6 +277,41 @@ test.each<[string, string, object]>([
     expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: theirs, [b]: second });
   },
 );
+
+test('a replacement that fails for a moment is tried again, a little later each time', async () => {
+  const waits: number[] = [];
+  let failures = 2;
+  const { root, store } = await storeWith(() => ({
+    rename: async (from, to) => {
+      failures -= 1;
+      if (failures >= 0) throw new Error('EPERM');
+      await nodeFileOps.rename(from, to);
+    },
+    wait: async (milliseconds) => {
+      waits.push(milliseconds);
+    },
+  }));
+  const writes = [{ before: await store.read(a), bytes: bytes('new a') }];
+  expect(await store.apply({ writes })).toEqual([a]);
+  expect(waits).toEqual([10, 20]);
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a' });
+});
+
+test('a replacement that keeps failing is given up after less than a second', async () => {
+  const waits: number[] = [];
+  const { store } = await storeWith(() => ({
+    rename: failWith('EPERM'),
+    wait: async (milliseconds) => {
+      waits.push(milliseconds);
+    },
+  }));
+  const writes = [{ before: await store.read(a), bytes: bytes('new a') }];
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WRITE_FAILED',
+    cause: { code: 'EPERM' },
+  });
+  expect(waits).toEqual([10, 20, 40, 80, 160, 320]);
+});
 
 // 書いてよい場所
 
@@ -450,7 +506,12 @@ test.each<[string, () => Partial<FileOps>, string[], Files]>([
   ['the first replacement', () => ({ rename: failWith('EPERM') }), [], {}],
   [
     'the second replacement',
-    () => ({ rename: atCall(2, nodeFileOps.rename, failWith('EPERM')) }),
+    () => ({
+      rename: async (from, to) => {
+        if (to.endsWith('.proof.json')) throw new Error('EPERM');
+        await nodeFileOps.rename(from, to);
+      },
+    }),
     [a],
     { [a]: 'new a' },
   ],

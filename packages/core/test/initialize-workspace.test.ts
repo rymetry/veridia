@@ -192,10 +192,11 @@ test('an edit made halfway is kept, and no directory is made', async () => {
 test('a failure in the second step reports the files of both steps, and leaves no directories', async () => {
   const root = await emptyWorkspace();
   const rename = nodeFileOps.rename;
-  vi.spyOn(nodeFileOps, 'rename')
-    .mockImplementationOnce(rename)
-    .mockImplementationOnce(rename)
-    .mockRejectedValueOnce(new Error('EPERM'));
+  vi.spyOn(nodeFileOps, 'wait').mockResolvedValue();
+  vi.spyOn(nodeFileOps, 'rename').mockImplementation(async (from, to) => {
+    if (to === join(root, 'qa/.gitattributes')) throw new Error('EPERM');
+    await rename(from, to);
+  });
   const error = await initialize(root).catch((reason: unknown) => reason);
   expect(error).toMatchObject({
     code: 'WRITE_FAILED',
