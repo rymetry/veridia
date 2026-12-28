@@ -84,6 +84,15 @@ test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeErro
   },
 );
 
+test.each(['', 'expected 1 to be 2', 'TypeError: x is not a function'])(
+  'a detection whose reason is not the name of an error is a problem: %j',
+  (name) => {
+    expect(findProblems(reportOf(killed), [record([name])])).toEqual(
+      problem('テストが落ちた理由の記録がありません。'),
+    );
+  },
+);
+
 test('a detection without a record of the reason is a problem', () => {
   const unrelated = [
     record(['AssertionError'], { mutant: 'm2' }),

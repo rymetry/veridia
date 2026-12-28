@@ -44,7 +44,10 @@ const OPENERS_BY_FILE = {
   'packages/cli/src/run-cli.ts': ['openArtifactStore'],
   'packages/cli/src/init-command.ts': ['initializeWorkspace'],
 };
-const restrictOpeners = (allowed) => ({
+const PUBLIC_ENTRY = '^@veridia/core$';
+/** core の中から見た、入口のあるファイル。src の直下にあるものだけを指す。 */
+const OWN_ENTRIES = '^(\\.\\.?/)+(index|artifact-store|initialize-workspace)\\.ts$';
+const restrictOpeners = (allowed, entries = PUBLIC_ENTRY) => ({
   'no-restricted-imports': [
     'error',
     {
@@ -55,7 +58,7 @@ const restrictOpeners = (allowed) => ({
           message: '相対パスは、実際のファイル名のとおり .ts まで書く。',
         },
         {
-          regex: '^@veridia/core$|/(index|artifact-store|initialize-workspace)\\.ts$',
+          regex: entries,
           importNames: OPENERS.filter((opener) => !allowed.includes(opener)),
           message: '書き込みの入口は、決まったファイルだけが開く。',
         },
@@ -84,9 +87,13 @@ export default tseslint.config(
       ...restrictOpeners([]),
     },
   },
+  {
+    files: ['packages/core/src/**/*.ts'],
+    rules: restrictOpeners([], `${PUBLIC_ENTRY}|${OWN_ENTRIES}`),
+  },
   ...Object.entries(OPENERS_BY_FILE).map(([file, openers]) => ({
     files: [file],
-    rules: restrictOpeners(openers),
+    rules: restrictOpeners(openers, `${PUBLIC_ENTRY}|${OWN_ENTRIES}`),
   })),
   // process と実時計に触れてよいのは、起動口の2ファイルだけ。
   {

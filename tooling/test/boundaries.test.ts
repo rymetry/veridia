@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -23,11 +24,18 @@ const eslint = new ESLint({ cwd: repository });
 /** 違反したルール名。文法エラーで落ちたものを違反と取り違えないよう、ルール名のないものは理由を返す。 */
 async function lint(path: string, code: string): Promise<(string | null)[]> {
   const [result] = await eslint.lintText(code, { filePath: join(repository, path) });
-  return result!.messages.map(({ ruleId, message }) => ruleId ?? message);
+  const { messages } = result!;
+  // 規則が警告に弱まっていると、違反があっても pnpm lint が成功する。
+  expect(messages.filter(({ ruleId, severity }) => ruleId && severity !== 2)).toEqual([]);
+  return messages.map(({ ruleId, message }) => ruleId ?? message);
 }
 
 test('every package is in the allow table, and declares exactly the packages it may import', () => {
-  expect(readdirSync(join(repository, 'packages')).sort()).toEqual([...packages].sort());
+  // 別のブランチが残した node_modules や、macOS が作る .DS_Store は、パッケージではない。
+  const existing = readdirSync(join(repository, 'packages')).filter((name) =>
+    existsSync(join(repository, 'packages', name, 'package.json')),
+  );
+  expect(existing.sort()).toEqual([...packages].sort());
   for (const [name, rule] of Object.entries(PACKAGE_RULES)) {
     const manifest = JSON.parse(
       readFileSync(join(repository, 'packages', name, 'package.json'), 'utf8'),
@@ -114,6 +122,7 @@ test('imports outside the allow table are rejected', () => {
     'schema/src/files.ts': "import 'node:fs';",
     'formal/src/process.ts': "import 'node:child_process';",
     'core/src/file-ops.ts': "import 'node:fs/promises';\nimport 'node:child_process';",
+    'core/src/files.ts': "import 'node:fs/promises';",
     'core/src/loader.ts': "import 'node:module';\nimport 'node:worker_threads';",
     'core/src/unprefixed.ts': "import 'fs';",
     'cli/src/files.ts': "import 'node:fs/promises';",
@@ -135,6 +144,7 @@ test('imports outside the allow table are rejected', () => {
     'not-in-allowed: packages/cli/src/relative-dynamic.ts -> packages/core/src/index.ts',
     'not-in-allowed: packages/cli/src/relative.ts -> packages/core/src/index.ts',
     'not-in-allowed: packages/core/src/file-ops.ts -> child_process',
+    'not-in-allowed: packages/core/src/files.ts -> fs/promises',
     'not-in-allowed: packages/core/src/loader.ts -> module',
     'not-in-allowed: packages/core/src/loader.ts -> worker_threads',
     'not-in-allowed: packages/core/src/unprefixed.ts -> fs',
@@ -215,11 +225,16 @@ test.each(packages)('the source of every package is checked: %s', async (name) =
   expect(await lint(`packages/${name}/src/probe.ts`, 'process.exit(1);')).toEqual(['no-undef']);
 });
 
+test.each(['bin', 'main'])('the entry point %s follows the other rules', async (name) => {
+  const code = 'export const load = (path: string) => import(path);';
+  expect(await lint(`packages/cli/src/${name}.ts`, code)).toEqual(['no-restricted-syntax']);
+});
+
 test('every source file has a name that the checks cover', () => {
   const files = packages.flatMap((name) => {
     const source = join(repository, 'packages', name, 'src');
     return readdirSync(source, { recursive: true, withFileTypes: true })
-      .filter((entry) => !entry.isDirectory())
+      .filter((entry) => !entry.isDirectory() && entry.name !== '.DS_Store')
       .map((entry) => relative(source, join(entry.parentPath, entry.name)).replaceAll('\\', '/'));
   });
   expect(files).toContain('artifact-store.ts');
@@ -256,6 +271,9 @@ test('what the rules allow is accepted', async () => {
     ['packages/core/src/inner/probe.ts', "import '../managed-path.ts';"],
     ['packages/core/src/probe.ts', "export const path = 'docs/my.agents/.claudette';"],
     ['packages/cli/src/main.ts', 'export const now = () => new Date();\nprocess.exitCode = 0;'],
+    ['packages/schema/src/index.ts', "export * from './feature/index.ts';"],
+    ['packages/cli/src/probe.ts', "import * as report from './report/index.ts';\nreport;"],
+    ['packages/core/src/probe.ts', "export * from './report/index.ts';"],
   ] as const;
   const results = await Promise.all(cases.map(([path, code]) => lint(path, code)));
   expect(results).toEqual(cases.map(() => []));
