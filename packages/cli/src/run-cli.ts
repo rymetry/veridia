@@ -48,7 +48,10 @@ export async function reportFailure(
 ): Promise<number> {
   const known = error instanceof OperationError;
   const code = known ? error.code : 'INTERNAL';
-  const message = error instanceof Error ? error.message : String(error);
+  // 文字列にできないものも投げられる。
+  const message =
+    attempt(() => String(error instanceof Error ? error.message : error)) ??
+    '理由を読み取れない例外が起きました。';
   const details: ErrorDetails = known ? error.details : {};
   const lines = [
     `${code}: ${message}`,

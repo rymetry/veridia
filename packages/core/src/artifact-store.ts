@@ -51,9 +51,9 @@ export function openArtifactStore(
   cwd: string,
   directories: readonly ArtifactDirectory[],
 ): Promise<ArtifactStore> {
-  return createArtifactStore(cwd, nodeFileOps, (path) =>
-    directories.some((directory) => directory === directoryOf(path)),
-  );
+  // 写しを取る。開いた後で呼び出し側が一覧を変えても、書ける場所は変わらない。
+  const writable = new Set<string | undefined>(directories);
+  return createArtifactStore(cwd, nodeFileOps, (path) => writable.has(directoryOf(path)));
 }
 
 /** 初期化だけが使う。core の外には公開しない。 */

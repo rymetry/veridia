@@ -3,7 +3,12 @@ import { dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
 import { createArtifactStore, openInitialStore, type InitialStore } from '../src/artifact-store.ts';
 import { nodeFileOps, type FileOps } from '../src/file-ops.ts';
-import { managedPath, openArtifactReader, openArtifactStore } from '../src/index.ts';
+import {
+  managedPath,
+  openArtifactReader,
+  openArtifactStore,
+  type ArtifactDirectory,
+} from '../src/index.ts';
 import { emptyWorkspace, everything, put, workspaceWith, type Files } from './workspace.ts';
 
 const onWindows = process.platform === 'win32';
@@ -446,6 +451,20 @@ test('a store writes only directly under the directories it was opened for', asy
     brief,
     spec,
   ]);
+});
+
+test('what is done to the list of directories afterwards does not change where a store writes', async () => {
+  const root = await workspaceWith(INITIAL);
+  const directories: ArtifactDirectory[] = ['qa/generated/briefs'];
+  const store = await openArtifactStore(root, directories);
+  directories[0] = 'qa/decisions';
+  const refused = { before: await store.read(decision), bytes: bytes('new') };
+  await expect(store.apply({ writes: [refused] })).rejects.toThrow(
+    `${decision} は、このコマンドが書いてよい場所ではありません。`,
+  );
+  const brief = managedPath('qa/generated/briefs/a.brief.md');
+  const allowed = { before: await store.read(brief), bytes: bytes('new') };
+  expect(await store.apply({ writes: [allowed] })).toEqual([brief]);
 });
 
 test('the store for the initialization writes settings, and never an artifact', async () => {

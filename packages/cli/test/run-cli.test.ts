@@ -268,11 +268,14 @@ test('a failure tells as text what was written before it, and what remains', asy
   });
 });
 
-test('something other than an error that is thrown is a failure too', async () => {
+test.each([
+  ['not an error', 'not an error'],
+  [Object.create(null), '理由を読み取れない例外が起きました。'],
+])('something other than an error that is thrown is a failure too: %o', async (thrown, message) => {
   const context = contextFor('here');
-  const cli = createCli([{ name: 'broken', run: () => Promise.reject('not an error') }]);
+  const cli = createCli([{ name: 'broken', run: () => Promise.reject(thrown) }]);
   expect(await cli(['broken'], context)).toBe(3);
-  expect(context.stderr.text).toBe('INTERNAL: not an error\n');
+  expect(context.stderr.text).toBe(`INTERNAL: ${message}\n`);
 });
 
 test('the usage names every command', async () => {
