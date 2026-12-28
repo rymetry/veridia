@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { nodeFileOps, type FileOps } from './file-ops.ts';
+import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
 import { TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
 import { interrupted, OperationError } from './operation-error.ts';
@@ -13,7 +13,10 @@ export type DirectorySnapshot = {
   readonly files: readonly ManagedPath[];
   readonly unexpected: readonly string[];
 };
-/** before は、読んだときの内容。今の内容が before でも bytes でもなければ、何も書かない。 */
+/**
+ * before は、読んだときの内容。今の内容が before でも bytes でもなければ、書き込みをやめる。
+ * 置き換えをやり直す間に変わったときは、先に書いたものが残る。エラーの applied に、その一覧が入る。
+ */
 export type FileChange = { readonly before: FileSnapshot; readonly bytes: Uint8Array };
 export type ChangeSet = {
   readonly writes: readonly FileChange[];
@@ -61,6 +64,8 @@ type Staged = {
   readonly change: FileChange;
   readonly target: string;
   readonly temporary: string;
+  /** 置き換える前のファイルの属性。ファイルがなければ undefined。 */
+  readonly attributes: Attributes | undefined;
 };
 
 /** 置き換えに失敗したとき、次に試すまでの時間（ミリ秒）。 */
@@ -144,7 +149,7 @@ export async function createArtifactStore(
   /** written は、この適用ですでに書いたファイル。 */
   async function assertBasis(
     basis: NonNullable<ChangeSet['basis']>,
-    written: readonly ManagedPath[] = [],
+    written: readonly ManagedPath[],
   ): Promise<void> {
     for (const snapshot of basis) {
       const unchanged =
@@ -164,16 +169,26 @@ export async function createArtifactStore(
     throw conflict(before.path);
   }
 
+  /** 用意したものとの置き換えが要るか。用意した後に変えられた権限は、置き換えると元に戻ってしまうので、書かずに止める。 */
+  async function needsReplacement({ change, target, attributes }: Staged): Promise<boolean> {
+    if (!(await needsWrite(change))) return false;
+    const current = await ops.attributes(target);
+    if (JSON.stringify(current) === JSON.stringify(attributes)) return true;
+    // 比べている間に、ほかの処理が目的の内容を書き終えたのなら、変更ではない。
+    if (await needsWrite(change)) throw conflict(change.before.path);
+    return false;
+  }
+
   /**
    * 置き換えたら true。すでに目的の内容なら false。
-   * Windows では、ほかのプロセスが読んでいるだけでも失敗するので、少し待ってやり直す。待つ間の編集を消したり、待つ間に変わった根拠のまま書いたりしないよう、毎回確かめ直す。
+   * Windows では、ほかのプロセスが読んでいるだけでも失敗するので、少し待ってやり直す。待つ間に何かが変わっていたら書かないよう、毎回すべてを確かめ直す。
    */
   async function replace(
     staged: Staged,
     assertUnchanged: () => Promise<void>,
     [delay, ...later]: readonly number[] = RETRY_DELAYS,
   ): Promise<boolean> {
-    if (!(await needsWrite(staged.change))) return false;
+    if (!(await needsReplacement(staged))) return false;
     try {
       await ops.rename(staged.temporary, staged.target);
       return true;
@@ -211,15 +226,27 @@ export async function createArtifactStore(
         throw new Error('同じファイルへの書き込みが重複しています。');
       }
 
-      await assertBasis(basis);
+      await assertBasis(basis, []);
       const staged: Staged[] = [];
       for (const change of writes) {
+        if (!(await needsWrite(change))) continue;
         const target = join(root, change.before.path);
         const temporary = join(dirname(target), `${TEMPORARY_PREFIX}${randomUUID()}`);
-        if (await needsWrite(change)) staged.push({ change, target, temporary });
+        staged.push({ change, target, temporary, attributes: await ops.attributes(target) });
       }
 
       const applied: ManagedPath[] = [];
+      const pending = new Map(staged.map((entry) => [entry.change, entry]));
+      const assertUnchanged = async () => {
+        await assertBasis(basis, applied);
+        for (const change of writes) {
+          const { path } = change.before;
+          const entry = pending.get(change);
+          if (entry) await needsReplacement(entry);
+          // 書き終えたものと、書く必要がなかったものは、目的の内容のままのはず。
+          else if (!isSame((await read(path)).bytes, change.bytes)) throw conflict(path);
+        }
+      };
       const temporaries: string[] = [];
       const created: string[] = [];
       try {
@@ -229,21 +256,15 @@ export async function createArtifactStore(
         for (const directory of [...directories, ...parents.filter(Boolean)]) {
           await makeDirectories(directory, created);
         }
-        for (const { change, target, temporary } of staged) {
-          const attributes = await ops.attributes(target);
+        for (const { change, temporary, attributes } of staged) {
           temporaries.push(temporary);
           await ops.writeNew(temporary, change.bytes, attributes);
         }
-        await assertBasis(basis);
-        for (const change of writes) {
-          // 目的の内容だったはずのファイルが元に戻っていたら、書く用意がない。
-          const isStaged = staged.some((entry) => entry.change === change);
-          if ((await needsWrite(change)) && !isStaged) throw conflict(change.before.path);
-        }
+        await assertUnchanged();
         for (const entry of staged) {
-          if (await replace(entry, () => assertBasis(basis, applied)))
-            applied.push(entry.change.before.path);
+          if (await replace(entry, assertUnchanged)) applied.push(entry.change.before.path);
           else await ops.remove(entry.temporary);
+          pending.delete(entry.change);
         }
         return applied;
       } catch (cause) {

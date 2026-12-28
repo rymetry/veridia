@@ -601,6 +601,106 @@ test('a change of the basis after the first of two files was written stops the s
   expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a', [c]: 'theirs' });
 });
 
+test.each<[string, (root: string) => Promise<void>, Files]>([
+  ['has the wanted content is deleted', (root) => rm(join(root, a)), { [b]: 'old b' }],
+  [
+    'has the wanted content is changed',
+    (root) => put(root, { [a]: 'theirs' }),
+    { [a]: 'theirs', [b]: 'old b' },
+  ],
+])('when a file that %s during a wait, the write stops', async (_, change, files) => {
+  const { root, store } = await storeWith((directory) => ({
+    rename: atCall(1, nodeFileOps.rename, failWith('EBUSY')),
+    wait: () => change(directory),
+  }));
+  const writes = [
+    { before: await store.read(a), bytes: bytes('old a') },
+    { before: await store.read(b), bytes: bytes('new b') },
+  ];
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: a, applied: [], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual({ qa: null, 'qa/features': null, ...files });
+});
+
+test.each<[string, (root: string) => Promise<void>, Files]>([
+  ['deleted', (root) => rm(join(root, a)), { [b]: 'old b' }],
+  ['changed', (root) => put(root, { [a]: 'theirs' }), { [a]: 'theirs', [b]: 'old b' }],
+  ['turned back', (root) => put(root, { [a]: 'old a' }), { [a]: 'old a', [b]: 'old b' }],
+])(
+  'when a file that was just written is %s during a wait, the write stops',
+  async (_, change, files) => {
+    const { root, store } = await storeWith((directory) => ({
+      rename: atCall(2, nodeFileOps.rename, failWith('EBUSY')),
+      wait: () => change(directory),
+    }));
+    const writes = [
+      { before: await store.read(a), bytes: bytes('new a') },
+      { before: await store.read(b), bytes: bytes('new b') },
+    ];
+    await expect(store.apply({ writes })).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      details: { path: a, applied: [a], leftovers: [] },
+    });
+    expect(await everything(root)).toEqual({ qa: null, 'qa/features': null, ...files });
+  },
+);
+
+test('a file that waits for its turn is checked too, while the one before it is tried again', async () => {
+  const { root, store } = await storeWith((directory) => ({
+    rename: atCall(1, nodeFileOps.rename, failWith('EBUSY')),
+    wait: () => writeFile(join(directory, b), 'theirs'),
+  }));
+  const writes = [
+    { before: await store.read(a), bytes: bytes('new a') },
+    { before: await store.read(b), bytes: bytes('new b') },
+  ];
+  await expect(store.apply({ writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: b, applied: [], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, [b]: 'theirs' });
+});
+
+test('a file that someone else makes while its permissions are compared is left as it is', async () => {
+  const { root, store } = await storeWith((directory) => ({
+    // 置き換える直前の比較。
+    attributes: atCall(3, nodeFileOps.attributes, () => put(directory, { [proof]: 'proof' })),
+  }));
+  const writes = [{ before: await store.read(proof), bytes: bytes('proof') }];
+  expect(await store.apply({ writes })).toEqual([]);
+  expect(await everything(root)).toEqual({
+    ...UNTOUCHED,
+    'qa/generated': null,
+    'qa/generated/proofs': null,
+    [proof]: 'proof',
+  });
+});
+
+test.skipIf(onWindows)('permissions that change meanwhile are not turned back', async () => {
+  for (const moment of ['while the file is prepared', 'until it is tried again']) {
+    const tighten = (directory: string) => chmod(join(directory, a), 0o600);
+    const { root, store } = await storeWith((directory) => ({
+      writeNew: async (...args) => {
+        await nodeFileOps.writeNew(...args);
+        if (moment === 'while the file is prepared') await tighten(directory);
+      },
+      rename: atCall(1, nodeFileOps.rename, failWith('EBUSY')),
+      wait: () => tighten(directory),
+    }));
+    await chmod(join(root, a), 0o644);
+    const writes = [{ before: await store.read(a), bytes: bytes('new a') }];
+    await expect(store.apply({ writes })).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message: `${a} が処理中に変更されました。`,
+      details: { path: a, applied: [], leftovers: [] },
+    });
+    expect((await stat(join(root, a))).mode & 0o777).toBe(0o600);
+    expect(await everything(root)).toEqual(UNTOUCHED);
+  }
+});
+
 test('an unchanged basis does not stop the write', async () => {
   const { root, store } = await storeWith();
   const basis = [await store.read(a), await store.read(proof), await store.list('qa/features')];
