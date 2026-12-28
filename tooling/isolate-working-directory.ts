@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,7 +11,7 @@ function findRepository(path: string): string | undefined {
 }
 
 const outside = tmpdir();
-const repository = findRepository(outside);
+const repository = findRepository(realpathSync.native(outside));
 if (repository) {
   throw new Error(
     `${repository} があるので、リポジトリの外での動作を確かめられません。一時ディレクトリ（TMPDIR など）を、リポジトリの外に変えてください。`,
