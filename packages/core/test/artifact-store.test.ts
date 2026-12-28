@@ -516,14 +516,14 @@ test('the store for the initialization writes settings, and never an artifact', 
 test('the nearest file or directory with a name is found from the workspace up', async () => {
   const top = await workspaceWith({
     'one/two/three/here': '',
-    'one/two/three/below/x': '',
-    'one/two/near/x': '',
+    'one/two/three/below/only-inside': '',
+    'one/two/near/only-inside': '',
     'one/near': '',
     'one/other/beside': '',
     far: '',
   });
   const store = await openInitialStore(join(top, 'one/two/three'));
-  const names = ['here', 'below', 'near', 'one', 'far', 'beside', 'x'];
+  const names = ['here', 'below', 'near', 'one', 'far', 'beside', 'only-inside'];
   expect(await Promise.all(names.map((name) => store.findUpward(name)))).toEqual([
     join(top, 'one/two/three/here'),
     join(top, 'one/two/three/below'),
