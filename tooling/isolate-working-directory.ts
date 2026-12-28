@@ -1,10 +1,22 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll } from 'vitest';
 
+function findRepository(path: string): string | undefined {
+  const repository = join(path, '.git');
+  if (existsSync(repository)) return repository;
+  return dirname(path) === path ? undefined : findRepository(dirname(path));
+}
+
 const outside = tmpdir();
+const repository = findRepository(outside);
+if (repository) {
+  throw new Error(
+    `${repository} があるので、リポジトリの外での動作を確かめられません。一時ディレクトリ（TMPDIR など）を、リポジトリの外に変えてください。`,
+  );
+}
 const directory = mkdtempSync(join(outside, 'test-run-'));
 
 function useTemporaryDirectory(path: string): void {

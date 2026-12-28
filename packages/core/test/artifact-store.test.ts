@@ -485,38 +485,46 @@ test('a list of directories with a gap does not open the settings', async () => 
   );
 });
 
-test('what is done to the changes afterwards does not change what is written', async () => {
-  const files = { ...INITIAL, 'qa/features/a b.yaml': '' };
-  const { root, store } = await storeWith(undefined, files);
-  // 共有メモリは、値ごと写しても、元と同じ場所を指すことがある。
-  const shared = (text: string) => {
-    const content = new Uint8Array(new SharedArrayBuffer(text.length));
-    content.set(bytes(text));
-    return content;
-  };
-  const before = { path: a, bytes: shared('old a') };
-  const guard = { path: b, bytes: shared('old b') };
-  const listed = { files: [a, b], unexpected: ['qa/features/a b.yaml'] };
-  const other = { before: await store.read(decision), bytes: bytes('other') };
-  const change = { before, bytes: shared('new a') };
-  const writes = [change];
-  const basis: (FileSnapshot | DirectorySnapshot)[] = [guard, { path: 'qa/features', ...listed }];
-  const directories: ArtifactDirectory[] = ['qa/questions'];
-  const applying = store.apply({ writes, basis }, directories);
-  for (const content of [before.bytes, change.bytes, guard.bytes]) content.fill(0);
-  Object.assign(change, other);
-  for (const names of Object.values(listed)) names.pop();
-  writes.push(change);
-  basis.push({ path: b, bytes: undefined });
-  directories.push('qa/defects');
-  expect(await applying).toEqual([a]);
-  expect(await everything(root)).toEqual({
-    ...UNTOUCHED,
-    ...files,
-    [a]: 'new a',
-    'qa/questions': null,
-  });
-});
+test.each([
+  ['a buffer', bytes],
+  // 値ごと写しても、元と同じ場所を指すことがある。
+  [
+    'shared memory',
+    (text: string) => {
+      const content = new Uint8Array(new SharedArrayBuffer(text.length));
+      content.set(bytes(text));
+      return content;
+    },
+  ],
+])(
+  'what is done to the changes afterwards does not change what is written: %s',
+  async (_, hold) => {
+    const files = { ...INITIAL, 'qa/features/a b.yaml': '' };
+    const { root, store } = await storeWith(undefined, files);
+    const before = { path: a, bytes: hold('old a') };
+    const guard = { path: b, bytes: hold('old b') };
+    const listed = { files: [a, b], unexpected: ['qa/features/a b.yaml'] };
+    const other = { before: await store.read(decision), bytes: bytes('other') };
+    const change = { before, bytes: hold('new a') };
+    const writes = [change];
+    const basis: (FileSnapshot | DirectorySnapshot)[] = [guard, { path: 'qa/features', ...listed }];
+    const directories: ArtifactDirectory[] = ['qa/questions'];
+    const applying = store.apply({ writes, basis }, directories);
+    for (const content of [before.bytes, change.bytes, guard.bytes]) content.fill(0);
+    Object.assign(change, other);
+    for (const names of Object.values(listed)) names.pop();
+    writes.push(change);
+    basis.push({ path: b, bytes: undefined });
+    directories.push('qa/defects');
+    expect(await applying).toEqual([a]);
+    expect(await everything(root)).toEqual({
+      ...UNTOUCHED,
+      ...files,
+      [a]: 'new a',
+      'qa/questions': null,
+    });
+  },
+);
 
 test('changes whose parts are computed are checked and written like any other', async () => {
   const { root, store } = await storeWith();
