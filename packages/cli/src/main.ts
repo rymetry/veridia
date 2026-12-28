@@ -1,5 +1,4 @@
 import type { CliContext } from './command.ts';
-import { completeOutput } from './complete-output.ts';
 import { EXIT_FAILURE, reportFailure, runCli } from './run-cli.ts';
 
 type Host = Pick<typeof process, 'argv' | 'cwd' | 'env' | 'stdin' | 'stdout' | 'stderr'> & {
@@ -12,7 +11,7 @@ export async function main(host: Host): Promise<void> {
   let outputs: Pick<CliContext, 'stdout' | 'stderr'> | undefined;
   try {
     // process の入出力は、読み出したときに開かれる。
-    outputs = { stdout: completeOutput(host.stdout), stderr: completeOutput(host.stderr) };
+    outputs = { stdout: host.stdout, stderr: host.stderr };
     const { env, stdin } = host;
     const context = { cwd: host.cwd(), now: () => new Date(), env, stdin, ...outputs };
     host.exitCode = await runCli(argv, context);

@@ -87,17 +87,23 @@ test.skipIf(process.platform === 'win32')(
   },
 );
 
+const direct = [
+  '--experimental-strip-types',
+  fileURLToPath(new URL('./run-directly.ts', import.meta.url)),
+];
 test.skipIf(process.platform === 'win32').each([
-  ['stdout', 'printf %01000d 0; "$1" "$2" init --json', '>'],
-  ['stderr', 'printf %01000d 0 >&2; "$1" "$2" unknown', '2>'],
+  ['the bundle, stdout', [bundle], 'printf %01000d 0; "$@" init --json', '>'],
+  ['the bundle, stderr', [bundle], 'printf %01000d 0 >&2; "$@" unknown', '2>'],
+  ['runCli, stdout', direct, 'printf %01000d 0; "$@" init --json', '>'],
+  ['runCli, stderr', direct, 'printf %01000d 0 >&2; "$@" unknown', '2>'],
 ])(
-  'the bundle exits with 3 when only a part of its report fits into the file: %s',
-  async (_, commands, redirection) => {
+  'a report of which only a part fits into the file is a failure: %s',
+  async (_, program, commands, redirection) => {
     const cwd = await emptyWorkspace();
     // 1つのファイルの大きさを1024バイトまでにする。容量が足りないディスクと同じく、入る分だけが書かれる。
     // 先に1000バイトを書いた出力先を、そのまま引き継がせる。追記で開き直すと、macOS では途中まで書かれる状態にならない。
     const script = `ulimit -f 1; { ${commands}; } ${redirection} output; echo "$?"`;
-    const { stdout } = spawnSync('bash', ['-c', script, 'bash', process.execPath, bundle], {
+    const { stdout } = spawnSync('bash', ['-c', script, 'bash', process.execPath, ...program], {
       cwd,
       env,
       encoding: 'utf8',

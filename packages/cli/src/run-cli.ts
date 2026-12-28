@@ -2,6 +2,7 @@ import { finished, type Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { OperationError, type ErrorDetails } from '@veridia/core';
 import type { CliContext, Command } from './command.ts';
+import { completeOutput } from './complete-output.ts';
 import { initCommand } from './init-command.ts';
 
 const EXIT_USAGE = 2;
@@ -91,20 +92,21 @@ function watch(stream: Writable, onClose: () => void): () => void {
 async function send(stream: Writable, text: string): Promise<boolean> {
   // 前の失敗で止まった出力先は、書いてもコールバックを呼ばないことがある。
   if (!stream.writable) return false;
+  const output = completeOutput(stream);
   const written = Promise.withResolvers<boolean>();
   // 書いている途中で破棄された出力先も、コールバックを呼ばない。
-  const stopWatching = watch(stream, () => written.resolve(false));
+  const stopWatching = watch(output, () => written.resolve(false));
   let isWritten = false;
   try {
     // mutator-disable-next-line ArrowFunction: 書き終えたことを伝えない誤りは、ほとんどのテストを止め、時間切れとしてしか現れない。
-    stream.write(`${text}\n`, (error) => written.resolve(!error));
+    output.write(`${text}\n`, (error) => written.resolve(!error));
     isWritten = await written.promise;
   } catch {
     // その場で例外を投げる出力先もある。書けなかったものとして扱う。
   }
   // 書けなかった理由は、伝える先がないので、終了コードだけで知らせる。
   // 例外を投げた出力先は、書けるように見えたまま止まっている。閉じて、次の実行を待たせない。
-  if (!isWritten) stream.destroy();
+  if (!isWritten) output.destroy();
   stopWatching();
   return isWritten;
 }

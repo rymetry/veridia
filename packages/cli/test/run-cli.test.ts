@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -437,6 +438,15 @@ test('a file that cannot be opened as the output is a failure', async () => {
   const cwd = await emptyWorkspace();
   const absent = createWriteStream(join(cwd, 'absent/report.json'));
   expect(await runCli(['init', '--json'], { ...contextFor(cwd), stdout: absent })).toBe(3);
+});
+
+test('a file stream of the caller writes the report where the caller wants it', async () => {
+  const path = join(await emptyWorkspace(), 'report');
+  await writeFile(path, 'head');
+  const stream = createWriteStream(path, { flags: 'r+', start: 4 });
+  await once(stream, 'open');
+  expect(await runCli(['unknown'], { ...contextFor('here'), stderr: stream })).toBe(2);
+  expect(await readFile(path, 'utf8')).toBe(`headUSAGE: ${USAGE}\n`);
 });
 
 test.each([['init'], ['unknown']])('outputs that work keep no listener: %s', async (command) => {
