@@ -38,13 +38,17 @@ function errorsOf(mutant: Mutant, records: readonly KillRecord[]): KillRecord['e
 
 /** 組み込みの例外だけで落ちた変異。ほかのテストが、期待と比べて検出するかもしれない。 */
 export function findAccidentalKills(
-  mutants: readonly Mutant[],
+  report: MutationReport,
   records: readonly KillRecord[],
-): readonly Mutant[] {
-  return mutants.filter((mutant) => {
-    const errors = errorsOf(mutant, records);
-    return mutant.status === 'Killed' && errors.length > 0 && errors.every(isAccidental);
-  });
+): readonly { readonly file: string; readonly id: string }[] {
+  return Object.entries(report.files).flatMap(([file, { mutants }]) =>
+    mutants
+      .filter((mutant) => {
+        const errors = errorsOf(mutant, records);
+        return mutant.status === 'Killed' && errors.length > 0 && errors.every(isAccidental);
+      })
+      .map(({ id }) => ({ file, id })),
+  );
 }
 
 function findProblem(mutant: Mutant, records: readonly KillRecord[]): string | undefined {
@@ -79,7 +83,7 @@ export function mutantsOf(report: MutationReport): readonly Mutant[] {
 export function replaceMutants(
   report: MutationReport,
   latest: MutationReport,
-  targets: readonly Mutant[],
+  targets: readonly { readonly id: string }[],
 ): MutationReport {
   const ids = new Set(targets.map(({ id }) => id));
   const results = new Map(mutantsOf(latest).map((mutant) => [mutant.id, mutant]));

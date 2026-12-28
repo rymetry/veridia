@@ -79,6 +79,7 @@ test.each([
 });
 
 const killed = mutant('Killed', { killedBy: ['x.test.ts#first', 'x.test.ts#second'] });
+const FOUND = { file: FILE, id: 'm1' };
 
 test.each([
   ['an assertion', [record(['AssertionError'])]],
@@ -93,7 +94,7 @@ test.each([
   ['an assertion about an accident', [record([['AssertionError', 'Error', 'TypeError']])]],
 ])('a mutant that %s detected is not a problem', (_, records) => {
   expect(findProblems(reportOf(killed), records)).toEqual([]);
-  expect(findAccidentalKills([killed], records)).toEqual([]);
+  expect(findAccidentalKills(reportOf(killed), records)).toEqual([]);
 });
 
 test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'])(
@@ -102,7 +103,7 @@ test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeErro
     expect(findProblems(reportOf(killed), [record([name])])).toEqual(
       problem(`組み込みの例外（${name}）で落ちただけです。`),
     );
-    expect(findAccidentalKills([killed], [record([name])])).toEqual([killed]);
+    expect(findAccidentalKills(reportOf(killed), [record([name])])).toEqual([FOUND]);
   },
 );
 
@@ -113,14 +114,14 @@ test('a built-in error counts as one, also when the code wrapped it', () => {
       '組み込みの例外（Error の原因は Error の原因は TypeError, RangeError）で落ちただけです。',
     ),
   );
-  expect(findAccidentalKills([killed], wrapped)).toEqual([killed]);
+  expect(findAccidentalKills(reportOf(killed), wrapped)).toEqual([FOUND]);
 });
 
 test('only what a built-in error stopped is tried with the other tests', () => {
   const accident = record(['TypeError']);
-  expect(findAccidentalKills([{ ...killed, status: 'Survived' }], [accident])).toEqual([]);
-  expect(findAccidentalKills([killed], [])).toEqual([]);
-  expect(findAccidentalKills([killed], [record([''])])).toEqual([]);
+  expect(findAccidentalKills(reportOf({ ...killed, status: 'Survived' }), [accident])).toEqual([]);
+  expect(findAccidentalKills(reportOf(killed), [])).toEqual([]);
+  expect(findAccidentalKills(reportOf(killed), [record([''])])).toEqual([]);
 });
 
 test('only the mutants that were tried again get the new result', () => {

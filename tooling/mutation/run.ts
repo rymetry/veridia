@@ -40,10 +40,15 @@ function readRecords(): readonly KillRecord[] {
 
 let report = runMutator('.mutator/report', []);
 // 最初に落ちたテストが例外で止まっただけでも、ほかのテストは期待と比べて検出するかもしれない。残りのテストも動かして確かめる。
-const accidental = findAccidentalKills(mutantsOf(report), readRecords());
+const accidental = findAccidentalKills(report, readRecords());
 if (accidental.length > 0) {
-  const only = accidental.flatMap(({ id }) => ['--only', id]);
-  const complete = runMutator('.mutator/report-every-test', ['--kill-matrix', ...only]);
+  // --only だけで動かすと、全体のキャッシュが失われる。--include を付けると、別のキャッシュが使われる。
+  const files = [...new Set(accidental.map(({ file }) => file))];
+  const complete = runMutator('.mutator/report-every-test', [
+    '--kill-matrix',
+    ...files.flatMap((file) => ['--include', file]),
+    ...accidental.flatMap(({ id }) => ['--only', id]),
+  ]);
   report = replaceMutants(report, complete, accidental);
 }
 
