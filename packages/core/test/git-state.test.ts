@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readdir, symlink, writeFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { readdir, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { readGitState } from '../src/git-state.ts';
 import { git, gitEnvironment, readStandardNames, repositoryWith } from './git.ts';
@@ -287,19 +287,3 @@ test.each([
       'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',
   });
 });
-
-test.skipIf(process.platform === 'win32')(
-  'a place without a repository is told in any language',
-  async () => {
-    const directory = await emptyWorkspace();
-    const translated = `#!/bin/sh
-[ "$LC_ALL" = C ] && PATH="\${PATH#*:}" exec git "$@"
-echo 'fatal: git リポジトリではありません' >&2
-exit 128
-`;
-    await writeFile(join(directory, 'git'), translated, { mode: 0o755 });
-    const { PATH, ...env } = gitEnvironment();
-    const japanese = { ...env, LC_ALL: 'ja_JP.UTF-8', PATH: [directory, PATH].join(delimiter) };
-    expect(await readGitState(await emptyWorkspace(), japanese)).toBeUndefined();
-  },
-);

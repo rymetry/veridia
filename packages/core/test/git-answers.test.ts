@@ -1,11 +1,11 @@
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { inspectGitSettings, UNVERIFIED } from '../src/git-settings.ts';
+import { inspectGitSettings, LOCAL_FILES, UNVERIFIED } from '../src/git-settings.ts';
 import { readGitState } from '../src/git-state.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
-import { everything } from './workspace.ts';
+import { emptyWorkspace, everything } from './workspace.ts';
 
 type Failure = { readonly code: number | string } | null;
 type Answer = readonly [Failure, string];
@@ -16,13 +16,15 @@ const started: ChildProcess[] = vi.hoisted(() => []);
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
   type Done = (...answer: [...Answer, stderr: string]) => void;
-  const execFile = (file: string, args: readonly string[], options: object, done: Done) => {
+  type Options = { readonly env?: NodeJS.ProcessEnv };
+  const execFile = (file: string, args: readonly string[], options: Options, done: Done) => {
     const child = original.execFile(file, args, options, (error, stdout, stderr) => {
       const failure = error as Failure;
       // PATH のこの項目に Git がなければ、そのまま伝える。
       const isAbsent = typeof failure?.code === 'string';
       const answer = isAbsent ? ([failure, ''] as const) : alter(args, failure, String(stdout));
-      done(...answer, String(stderr));
+      // C を指定しなければ、利用者の言葉で理由を伝える Git。
+      done(...answer, options.env?.LC_ALL === 'C' ? String(stderr) : 'リポジトリではありません');
     });
     started.push(child);
     return child;
@@ -70,6 +72,33 @@ test.each<[string, (error: Failure, stdout: string) => Answer]>([
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
   expect(await inspect(root)).toEqual(UNVERIFIED);
   expect(await readGitState(root, gitEnvironment())).toBeUndefined();
+});
+
+test('a place without a repository is told, whatever language Git speaks to the user', async () => {
+  const env = { ...gitEnvironment(), LC_ALL: 'ja_JP.UTF-8' };
+  expect(await readGitState(await emptyWorkspace(), env)).toBeUndefined();
+});
+
+// Windows では、引用符を含む名前のディレクトリを作れない。
+test('a directory above whose name Git quotes is still told apart', async () => {
+  const answers = LOCAL_FILES.map((path) => {
+    const pattern = path.startsWith('.veridia/') ? '!*.sqlite*' : '*';
+    return `"a\\"b/.gitignore":12:${pattern}\t${path}\n`;
+  });
+  alter.mockImplementation((args, ...original) => {
+    if (args.includes('--show-prefix')) return [null, 'true\na"b/c/\n'];
+    return args.includes('-n') ? [null, answers.join('')] : original;
+  });
+  const { ignore } = (await readGitState(await repositoryWith({}), gitEnvironment())) ?? {};
+  expect(ignore?.map(({ lines }) => lines[0])).toEqual([
+    '/.veridia-tmp-*',
+    '/qa/**/.veridia-tmp-*',
+  ]);
+});
+
+test('at the top of the repository, no answer about the directories above is needed', async () => {
+  answerTo('-n', { code: 128 }, '');
+  expect((await readGitState(await repositoryWith({}), gitEnvironment()))?.ignore).toHaveLength(3);
 });
 
 // 入力を待つラッパーは、Windows では用意しにくい。
