@@ -90,6 +90,7 @@ test.each([
     [record(['TypeError']), record(['AssertionError'], { test: 'x.test.ts#second' })],
   ],
   ['an error of the code with a cause', [record([['Error', 'Error']])]],
+  ['an assertion that the code wrapped', [record([['Error', 'AssertionError']])]],
   // 例外を期待と比べた結果。
   ['an assertion about an accident', [record([['AssertionError', 'Error', 'TypeError']])]],
 ])('a mutant that %s detected is not a problem', (_, records) => {
@@ -97,19 +98,15 @@ test.each([
   expect(findAccidentalKills(reportOf(killed), records)).toEqual([]);
 });
 
-// Error は、コードが自分で投げるものと見分けられない。
-const BUILT_IN = Object.getOwnPropertyNames(globalThis).filter((name) => /^\w+Error$/.test(name));
-
-test('the built-in errors are found', () => {
-  expect(BUILT_IN).toEqual(expect.arrayContaining(['AggregateError', 'TypeError']));
-});
-
-test.each(BUILT_IN)('a mutant that only a built-in error stopped is a problem: %s', (name) => {
-  expect(findProblems(reportOf(killed), [record([name])])).toEqual(
-    problem(`組み込みの例外（${name}）で落ちただけです。`),
-  );
-  expect(findAccidentalKills(reportOf(killed), [record([name])])).toEqual([FOUND]);
-});
+test.each(['TypeError', 'AggregateError', 'DataCloneError'])(
+  'a mutant that only a built-in error stopped is a problem: %s',
+  (name) => {
+    expect(findProblems(reportOf(killed), [record([name])])).toEqual(
+      problem(`組み込みの例外（${name}）で落ちただけです。`),
+    );
+    expect(findAccidentalKills(reportOf(killed), [record([name])])).toEqual([FOUND]);
+  },
+);
 
 test('a built-in error counts as one, also when the code wrapped it', () => {
   const wrapped = [record([['Error', 'Error', 'TypeError'], 'RangeError'])];

@@ -13,21 +13,14 @@ export type MutationReport = {
   readonly files: Readonly<Record<string, { readonly mutants: readonly Mutant[] }>>;
 };
 
-/** 期待と比べる前に落ちたことを示す例外。誤りを検出したのではなく、偶然落ちただけかもしれない。 */
-const ACCIDENTAL_ERRORS = new Set([
-  'AggregateError',
-  'EvalError',
-  'RangeError',
-  'ReferenceError',
-  'SuppressedError',
-  'SyntaxError',
-  'TypeError',
-  'URIError',
-]);
+/** 期待と比べた結果か、コードが自分で投げたもの。ほかの例外は、誤りを検出したのではなく、偶然落ちただけかもしれない。 */
+const DELIBERATE_ERRORS = new Set(['AssertionError', 'Error']);
 
-/** 期待と比べて落ちたのでなければ、組み込みの例外が原因の失敗は、包まれていても偶然とみなす。 */
+/** 期待と比べて落ちたのでなければ、ほかの例外が原因の失敗は、包まれていても偶然とみなす。 */
 function isAccidental([name = '', ...causes]: readonly string[]): boolean {
-  return name !== 'AssertionError' && [name, ...causes].some((each) => ACCIDENTAL_ERRORS.has(each));
+  return (
+    name !== 'AssertionError' && [name, ...causes].some((each) => !DELIBERATE_ERRORS.has(each))
+  );
 }
 
 /** mutant を検出したテストの例外。名前を正しく記録できていないものは除く。 */
