@@ -15,9 +15,11 @@ export type MutationReport = {
 
 /** 期待と比べる前に落ちたことを示す例外。誤りを検出したのではなく、偶然落ちただけかもしれない。 */
 const ACCIDENTAL_ERRORS = new Set([
+  'AggregateError',
   'EvalError',
   'RangeError',
   'ReferenceError',
+  'SuppressedError',
   'SyntaxError',
   'TypeError',
   'URIError',

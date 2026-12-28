@@ -97,15 +97,19 @@ test.each([
   expect(findAccidentalKills(reportOf(killed), records)).toEqual([]);
 });
 
-test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'])(
-  'a mutant that only a built-in error stopped is a problem: %s',
-  (name) => {
-    expect(findProblems(reportOf(killed), [record([name])])).toEqual(
-      problem(`組み込みの例外（${name}）で落ちただけです。`),
-    );
-    expect(findAccidentalKills(reportOf(killed), [record([name])])).toEqual([FOUND]);
-  },
-);
+// Error は、コードが自分で投げるものと見分けられない。
+const BUILT_IN = Object.getOwnPropertyNames(globalThis).filter((name) => /^\w+Error$/.test(name));
+
+test('the built-in errors are found', () => {
+  expect(BUILT_IN).toEqual(expect.arrayContaining(['AggregateError', 'TypeError']));
+});
+
+test.each(BUILT_IN)('a mutant that only a built-in error stopped is a problem: %s', (name) => {
+  expect(findProblems(reportOf(killed), [record([name])])).toEqual(
+    problem(`組み込みの例外（${name}）で落ちただけです。`),
+  );
+  expect(findAccidentalKills(reportOf(killed), [record([name])])).toEqual([FOUND]);
+});
 
 test('a built-in error counts as one, also when the code wrapped it', () => {
   const wrapped = [record([['Error', 'Error', 'TypeError'], 'RangeError'])];
