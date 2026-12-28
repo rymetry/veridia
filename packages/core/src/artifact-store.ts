@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
 import { TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
@@ -95,6 +95,26 @@ export async function createArtifactStore(
 ): Promise<InitialStore> {
   const root = await ops.resolve(cwd);
 
+  /**
+   * 大文字と小文字を区別しない場所では、名前の書き方が違っても見つかる。
+   * そのまま書くと、区別する場所の clone では、標準の場所にないことになる。
+   */
+  async function assertSpelling(path: string): Promise<void> {
+    const parent = dirname(path);
+    const name = basename(path);
+    const names = await ops.names(join(root, parent));
+    if (names.includes(name)) return;
+    const other = names.find((entry) => entry.toLowerCase() === name.toLowerCase());
+    // 確かめている間に消えたものは、一覧にない。
+    if (other === undefined) return;
+    const actual = posix.join(parent, other);
+    throw new OperationError(
+      'WORKSPACE_CONFLICT',
+      `${actual} と ${path} は、大文字と小文字だけが違います。${path} に名前を変えてください。`,
+      { path: actual },
+    );
+  }
+
   /** あるかどうかを返す。途中のディレクトリも含めて、種類が違えば拒否する。リンクをたどって、ワークスペースの外を読み書きしないため。 */
   async function exists(path: string, wanted: 'file' | 'directory'): Promise<boolean> {
     const segments = path.split('/');
@@ -102,6 +122,7 @@ export async function createArtifactStore(
       const current = segments.slice(0, index + 1).join('/');
       const kind = await ops.kind(join(root, current));
       if (kind === 'absent') return false;
+      await assertSpelling(current);
       const expected = current === path ? wanted : 'directory';
       if (kind !== expected) {
         const name = expected === 'file' ? 'ファイル' : 'ディレクトリ';

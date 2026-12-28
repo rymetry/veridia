@@ -205,6 +205,33 @@ test.each([
   await expect(readFile(join(root, '.gitignore'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+test.each([
+  ['QA/README.md', 'QA', 'qa'],
+  ['QA/features/a.yaml', 'QA', 'qa'],
+  ['qa/Generated/Proofs/a.proof.json', 'qa/Generated', 'qa/generated'],
+  ['qa/Project.yaml', 'qa/Project.yaml', 'qa/project.yaml'],
+  ['.GITIGNORE', '.GITIGNORE', '.gitignore'],
+])(
+  'what differs from a standard name only in case is never changed: %s',
+  async (path, actual, name) => {
+    const root = await repositoryWith({ [path]: 'theirs\n' });
+    const before = await everything(root);
+    if ((await nodeFileOps.kind(join(root, name))) === 'absent') {
+      // 大文字と小文字を区別する場所では、別のものなので、並べて作る。
+      expect((await initialize(root)).map(({ status }) => status)).toEqual(
+        FILES.map(() => 'created'),
+      );
+      expect(await everything(root)).toEqual({ ...INITIALIZED, ...before });
+    } else {
+      await expect(initialize(root)).rejects.toMatchObject({
+        code: 'WORKSPACE_CONFLICT',
+        details: { path: actual },
+      });
+      expect(await everything(root)).toEqual(before);
+    }
+  },
+);
+
 // 1段目と2段目の間
 
 /** 1段目（.gitignore）の置き換えが終わった直後に action を行う。 */

@@ -127,6 +127,48 @@ test.skipIf(onWindows)('a linked file is refused', async () => {
   });
 });
 
+/** 大文字と小文字を区別しない場所では、otherwise で始まるパスにも、actual で始まるものが見つかる。 */
+function insensitive(root: string, actual: string, otherwise: string): Partial<FileOps> {
+  const [from, to] = [join(root, otherwise), join(root, actual)];
+  const locate = (path: string) => (path.startsWith(from) ? to + path.slice(from.length) : path);
+  return {
+    kind: (path) => nodeFileOps.kind(locate(path)),
+    read: (path) => nodeFileOps.read(locate(path)),
+    names: (path) => nodeFileOps.names(locate(path)),
+    attributes: (path) => nodeFileOps.attributes(locate(path)),
+  };
+}
+
+test.each([
+  ['QA/features/a.yaml', 'qa'],
+  ['qa/Features/a.yaml', 'qa/features'],
+  ['qa/features/A.yaml', 'qa/features/a.yaml'],
+])('a name that differs only in case is not taken for the standard one: %s', async (path, name) => {
+  const actual = path.slice(0, name.length);
+  const { root, store } = await storeWith((directory) => insensitive(directory, actual, name), {
+    [path]: 'theirs',
+  });
+  const before = await everything(root);
+  const conflict = {
+    code: 'WORKSPACE_CONFLICT',
+    message: `${actual} と ${name} は、大文字と小文字だけが違います。${name} に名前を変えてください。`,
+    details: { path: actual },
+  };
+  await expect(store.read(a)).rejects.toMatchObject(conflict);
+  const writes = [{ before: { path: a, bytes: undefined }, bytes: bytes('new a') }];
+  await expect(store.apply({ writes })).rejects.toMatchObject(conflict);
+  if (name !== a) await expect(store.list('qa/features')).rejects.toMatchObject(conflict);
+  expect(await everything(root)).toEqual(before);
+});
+
+test('a standard name is found next to one that differs only in case', async () => {
+  // 後から消えたものは、名前の一覧にはないことがある。
+  const { store } = await storeWith(() => ({
+    names: async (path) => ['QA', 'Features', ...(await nodeFileOps.names(path))],
+  }));
+  expect(await store.read(a)).toEqual({ path: a, bytes: bytes('old a') });
+});
+
 test('the workspace is resolved once, so a switched link does not move later reads and writes', async () => {
   const others: Files = { [a]: 'other a', 'qa/features/c.yaml': 'other c' };
   const [first, second, links] = [
@@ -178,7 +220,7 @@ test('a file that disappears during the listing is in neither part of it', async
   const { store } = await storeWith((root) => ({
     names: async (directory) => {
       const names = await nodeFileOps.names(directory);
-      await unlink(join(root, a));
+      if (directory.endsWith('features')) await unlink(join(root, a));
       return names;
     },
   }));
@@ -678,9 +720,10 @@ test('a file that someone else makes while its permissions are compared is left 
   });
 });
 
-test.skipIf(onWindows)('permissions that change meanwhile are not turned back', async () => {
+test('permissions that change meanwhile are not turned back', async () => {
   for (const moment of ['while the file is prepared', 'until it is tried again']) {
-    const tighten = (directory: string) => chmod(join(directory, a), 0o600);
+    // Windows にあるのは、書き込みを許すかどうかだけ。
+    const tighten = (directory: string) => chmod(join(directory, a), 0o444);
     const { root, store } = await storeWith((directory) => ({
       writeNew: async (...args) => {
         await nodeFileOps.writeNew(...args);
@@ -689,15 +732,15 @@ test.skipIf(onWindows)('permissions that change meanwhile are not turned back', 
       rename: atCall(1, nodeFileOps.rename, failWith('EBUSY')),
       wait: () => tighten(directory),
     }));
-    await chmod(join(root, a), 0o644);
     const writes = [{ before: await store.read(a), bytes: bytes('new a') }];
     await expect(store.apply({ writes })).rejects.toMatchObject({
       code: 'WORKSPACE_CONFLICT',
       message: `${a} が処理中に変更されました。`,
       details: { path: a, applied: [], leftovers: [] },
     });
-    expect((await stat(join(root, a))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(root, a))).mode & 0o777).toBe(0o444);
     expect(await everything(root)).toEqual(UNTOUCHED);
+    await chmod(join(root, a), 0o644);
   }
 });
 
