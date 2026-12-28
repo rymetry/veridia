@@ -1,0 +1,54 @@
+name: probe
+on:
+  push:
+    branches: [claude/project-thread-davqt6]
+permissions:
+  contents: read
+jobs:
+  stall:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - shell: bash
+        run: |
+          cat >> tooling/mutation/record-kill-reasons.ts <<'T'
+          import { afterAll, beforeEach } from 'vitest';
+          const trace = (event: string, name: string) => {
+            const { active } = (globalThis as { __mutator__?: { active: string | null } }).__mutator__ ?? {};
+            if (active) appendFileSync(process.env.TRACE!, `${new Date().toISOString()} ${process.pid} ${active} ${event} ${name}\n`);
+          };
+          trace('load', expect.getState().testPath ?? '');
+          beforeAll(({}, file) => trace('file', file.name));
+          beforeEach(({ task }) => trace('start', task.fullTestName));
+          afterEach(({ task }) => trace('end', `${task.result?.state} ${task.fullTestName}`));
+          afterAll(({}, file) => trace('done', file.name));
+          T
+          sed -i "s/^import { afterEach, beforeAll } from 'vitest';/import { afterEach, beforeAll, expect } from 'vitest';/" tooling/mutation/record-kill-reasons.ts
+          for i in 1 2 3; do
+            rm -rf .mutator; export TRACE="$RUNNER_TEMP/trace-$i.txt"; : > "$TRACE"
+            node node_modules/@mizchi/mutator/dist/cli.js --reporter text --reporter json --report-dir .mutator/report --include packages/core/src/managed-path.ts > log.txt 2>&1 || true
+            echo "=== $i"; grep -E "Timeout|re-ran|mutants:|Killed .*Compile|elapsed" log.txt | cut -c1-200
+            node -e '
+              const fs = require("fs");
+              const r = JSON.parse(fs.readFileSync(".mutator/report/mutation.json", "utf8"));
+              const t = Object.values(r.files).flatMap((f) => f.mutants).filter((m) => m.status === "Timeout");
+              const lines = fs.readFileSync(process.env.TRACE, "utf8").split("\n");
+              for (const m of t) { console.log("TIMEOUT", m.id, m.replacement); const own = lines.filter((l) => l.includes(` ${m.id} `)); console.log(own.slice(0, 3).join("\n")); console.log("..."); console.log(own.slice(-25).join("\n")); }
+            '
+          done
