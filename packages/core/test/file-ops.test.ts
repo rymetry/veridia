@@ -46,6 +46,12 @@ test('what is absent has no content and no names', async () => {
   expect(await ops.names(join(root, 'absent'))).toEqual([]);
 });
 
+test('what cannot be read is not taken for absent', async () => {
+  const root = await workspaceWith({ file: 'x', 'directory/inner': 'y' });
+  await expect(ops.read(join(root, 'directory'))).rejects.toMatchObject({ code: 'EISDIR' });
+  await expect(ops.names(join(root, 'file'))).rejects.toMatchObject({ code: 'ENOTDIR' });
+});
+
 test('making a directory tells who made it', async () => {
   const root = await emptyWorkspace();
   expect(await ops.makeDirectory(join(root, 'made'))).toBe(true);

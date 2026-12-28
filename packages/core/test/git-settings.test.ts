@@ -244,10 +244,11 @@ test('a program in the workspace is never run in the place of Git', async () => 
   expect(await inspectGitSettings(root, variables)).toEqual(EFFECTIVE);
 });
 
-test('a Git that does not work is not taken for an answer', async () => {
+test('the first Git is the one that is asked, and is not taken for an answer when it does not work', async () => {
   const directory = await emptyWorkspace();
   await putBrokenGit(directory);
-  const env = { ...gitEnvironment(), PATH: directory };
+  const { PATH, ...others } = gitEnvironment();
+  const env = { ...others, PATH: [directory, PATH].join(delimiter) };
   expect(await inspectGitSettings(await effectiveRepositoryWith(''), env)).toEqual(UNVERIFIED);
 });
 
@@ -269,7 +270,7 @@ test.skipIf(process.platform === 'win32')(
 
 test('Git is found behind entries that do not have it, and by the name that Windows gives the variable', async () => {
   const { PATH, ...env } = gitEnvironment();
-  const other = await workspaceWith({ file: 'not a directory' });
+  const other = await workspaceWith({ file: 'not a directory', 'git/inner': 'not a program' });
   const Path = [other, join(other, 'file'), join(other, 'absent'), PATH].join(delimiter);
   const root = await effectiveRepositoryWith('');
   expect(await inspectGitSettings(root, { ...env, Path })).toEqual(EFFECTIVE);

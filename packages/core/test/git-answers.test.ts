@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { applicableByteSettings } from '../src/git-settings.ts';
 import { inspectGitSettings } from '../src/index.ts';
@@ -8,16 +9,20 @@ type Answer = readonly [Failure, string];
 
 // 一部の問いにだけ失敗する Git。Windows では、そう動くプログラムを用意しにくいので、本物の答えを差し替える。
 const alter = vi.hoisted(() => vi.fn<(command: readonly string[], ...answer: Answer) => Answer>());
+const started: ChildProcess[] = vi.hoisted(() => []);
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
   type Done = (...answer: Answer) => void;
-  const execFile = (file: string, args: readonly string[], options: object, done: Done) =>
-    original.execFile(file, args, options, (error, stdout) => {
+  const execFile = (file: string, args: readonly string[], options: object, done: Done) => {
+    const child = original.execFile(file, args, options, (error, stdout) => {
       const failure = error as Failure;
       // PATH のこの項目に Git がなければ、そのまま伝える。
       const isAbsent = typeof failure?.code === 'string';
       done(...(isAbsent ? ([failure, ''] as const) : alter(args, failure, String(stdout))));
     });
+    started.push(child);
+    return child;
+  };
   return { ...original, execFile };
 });
 
@@ -59,6 +64,15 @@ test.each<[string, (error: Failure, stdout: string) => Answer]>([
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
   expect(await inspectGitSettings(root, gitEnvironment())).toEqual(UNVERIFIED);
   expect(await applicableByteSettings(root, gitEnvironment())).toEqual([]);
+});
+
+// 入力を待つラッパーは、Windows では用意しにくい。
+test('Git is told that it gets no input', async () => {
+  const root = await effectiveRepository();
+  started.length = 0;
+  await inspectGitSettings(root, gitEnvironment());
+  expect(started.length).toBeGreaterThan(0);
+  expect(started.filter(({ stdin }) => !stdin?.writableEnded)).toEqual([]);
 });
 
 test.each(['ls-files', 'check-ignore'])(

@@ -178,14 +178,23 @@ test('a file that disappears during the listing is in neither part of it', async
   const { store } = await storeWith((root) => ({
     names: async (directory) => {
       const names = await nodeFileOps.names(directory);
-      await unlink(join(root, b));
+      await unlink(join(root, a));
       return names;
     },
   }));
   expect(await store.list('qa/features')).toEqual({
     path: 'qa/features',
-    files: [a],
+    files: [b],
     unexpected: [],
+  });
+});
+
+test('a name that cannot be read as UTF-8 is reported, although no file is found under it', async () => {
+  const { store } = await storeWith(() => ({ names: async () => ['a.yaml', '\uFFFD.yaml'] }));
+  expect(await store.list('qa/features')).toEqual({
+    path: 'qa/features',
+    files: [a],
+    unexpected: ['qa/features/\uFFFD.yaml'],
   });
 });
 
@@ -522,16 +531,23 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
     'qa/features',
   ],
 ])('a decision is not written after a change of %s', async (_, change, path) => {
-  for (const moment of ['before', 'while', 'until the replacement is tried again']) {
-    let staged = 0;
+  for (const moment of ['before', 'while', 'until the third attempt to replace the file']) {
+    let [staged, attempts, waits] = [0, 0, 0];
     const { root, store } = await storeWith((directory) => ({
       writeNew: async (...args) => {
         staged += 1;
         if (moment === 'while') await change(directory);
         await nodeFileOps.writeNew(...args);
       },
-      rename: atCall(1, nodeFileOps.rename, failWith('EBUSY')),
-      wait: () => change(directory).then(() => {}),
+      rename: async (from, to) => {
+        attempts += 1;
+        if (attempts < 3) throw new Error('EBUSY');
+        await nodeFileOps.rename(from, to);
+      },
+      wait: async () => {
+        waits += 1;
+        if (waits === 2) await change(directory);
+      },
     }));
     const basis = [await store.read(a), await store.list('qa/features')];
     const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
@@ -546,17 +562,43 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
   }
 });
 
-test('a file that was just written does not count as a change when the next one is tried again', async () => {
-  const { store } = await storeWith(() => ({
+const c = managedPath('qa/features/c.yaml');
+
+test.each([
+  ['a new file', c],
+  ['a file it read', a],
+])(
+  '%s that was just written does not count as a change when the next one is tried again',
+  async (_, first) => {
+    const { root, store } = await storeWith(() => ({
+      rename: atCall(2, nodeFileOps.rename, failWith('EBUSY')),
+    }));
+    const [one, two] = [await store.read(first), await store.read(b)];
+    const basis = [await store.list('qa/features'), one, two];
+    const writes = [
+      { before: one, bytes: bytes('new 1') },
+      { before: two, bytes: bytes('new 2') },
+    ];
+    expect(await store.apply({ basis, writes })).toEqual([first, b]);
+    expect(await everything(root)).toEqual({ ...UNTOUCHED, [first]: 'new 1', [b]: 'new 2' });
+  },
+);
+
+test('a change of the basis after the first of two files was written stops the second', async () => {
+  const { root, store } = await storeWith((directory) => ({
     rename: atCall(2, nodeFileOps.rename, failWith('EBUSY')),
+    wait: () => put(directory, { [c]: 'theirs' }),
   }));
   const basis = [await store.list('qa/features')];
-  const [c, d] = [managedPath('qa/features/c.yaml'), managedPath('qa/features/d.yaml')];
   const writes = [
-    { before: await store.read(c), bytes: bytes('new c') },
-    { before: await store.read(d), bytes: bytes('new d') },
+    { before: await store.read(a), bytes: bytes('new a') },
+    { before: await store.read(b), bytes: bytes('new b') },
   ];
-  expect(await store.apply({ basis, writes })).toEqual([c, d]);
+  await expect(store.apply({ basis, writes })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: 'qa/features', applied: [a], leftovers: [] },
+  });
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a', [c]: 'theirs' });
 });
 
 test('an unchanged basis does not stop the write', async () => {

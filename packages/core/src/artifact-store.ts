@@ -17,7 +17,7 @@ export type DirectorySnapshot = {
 export type FileChange = { readonly before: FileSnapshot; readonly bytes: Uint8Array };
 export type ChangeSet = {
   readonly writes: readonly FileChange[];
-  /** 書かないが、変わっていたら書き込みをやめたいもの。 */
+  /** 判断の根拠。変わっていたら書き込みをやめる。一緒に書くファイルを含めてもよい。 */
   readonly basis?: readonly (FileSnapshot | DirectorySnapshot)[];
 };
 
@@ -71,7 +71,7 @@ function isSame(one: Uint8Array | undefined, other: Uint8Array | undefined): boo
   return Buffer.from(one).equals(other);
 }
 
-/** written のファイルは、増えていても違いとみなさない。 */
+/** written のファイルは比べない。 */
 function isSameListing(
   one: DirectorySnapshot,
   other: DirectorySnapshot,
@@ -124,11 +124,15 @@ export async function createArtifactStore(
     const names = await ops.names(join(root, directory));
     for (const name of names.filter((text) => !text.startsWith('.')).sort()) {
       const path = `${directory}/${name}`;
+      // UTF-8 でない名前は、そのままでは見つからない。消えたものと取り違えないよう、先に名前を確かめる。
+      if (!isManagedPath(path)) {
+        unexpected.push(path);
+        continue;
+      }
       const kind = await ops.kind(join(root, path));
-      // 名前を読んだ後に消えたもの。
-      if (kind === 'absent') continue;
-      if (isManagedPath(path) && kind === 'file') files.push(path);
-      else unexpected.push(path);
+      if (kind === 'file') files.push(path);
+      // 名前を読んだ後に消えたものは、どちらにも入れない。
+      else if (kind !== 'absent') unexpected.push(path);
     }
     return { path: directory, files, unexpected };
   }
@@ -146,7 +150,8 @@ export async function createArtifactStore(
       const unchanged =
         'files' in snapshot
           ? isSameListing(await list(snapshot.path), snapshot, written)
-          : isSame((await read(snapshot.path)).bytes, snapshot.bytes);
+          : written.includes(snapshot.path) ||
+            isSame((await read(snapshot.path)).bytes, snapshot.bytes);
       if (!unchanged) throw conflict(snapshot.path);
     }
   }
