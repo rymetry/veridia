@@ -456,11 +456,11 @@ test('a reader has no way to write', async () => {
 
 test('two writes to one file are refused, also when only the case differs', async () => {
   const { root, store } = await storeWith();
-  const upper = managedPath('qa/features/A.yaml');
-  for (const other of [a, upper]) {
+  const absent = { path: managedPath('qa/features/A.yaml'), bytes: undefined };
+  for (const other of [await store.read(a), absent]) {
     const writes = [
       { before: await store.read(a), bytes: bytes('1') },
-      { before: await store.read(other), bytes: bytes('2') },
+      { before: other, bytes: bytes('2') },
     ];
     await expect(store.apply({ writes })).rejects.toThrow(
       '同じファイルへの書き込みが重複しています。',
