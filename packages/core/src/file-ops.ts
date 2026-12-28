@@ -75,7 +75,12 @@ async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<
 export const nodeFileOps: FileOps = {
   resolve: (path) => realpath(path),
   leadsTo: (place, path) =>
-    unless(['ENOENT', 'ENOTDIR'], false, async () => (await realpath(path)) === place),
+    // place は開けている。開けない path が指すのは、ほかの場所。
+    unless(
+      ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'],
+      false,
+      async () => (await realpath(path)) === place,
+    ),
   kind: (path) =>
     unless<EntryKind>(['ENOENT'], 'absent', async () => {
       const stats = await lstat(path);

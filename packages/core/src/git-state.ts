@@ -123,10 +123,8 @@ export async function readGitState(
 
 // 上のディレクトリも、今と違う綴りで記録されていることがある。伝えるパスは、記録された名前のまま、最上位から書く。
 
-/** git restore と git rm は、パスを検索の式として読む。記号のある名前をそのまま渡すと、隣のディレクトリの未保存の編集まで消える。 */
-function commandFor(path: string): string {
-  return /[*?[]/.test(path) ? 'git --literal-pathspecs' : 'git';
-}
+/** 何も付けない git restore と git rm は、パスを検索の式として読む。記号のある名前だと、隣のディレクトリの未保存の編集まで消える。 */
+const LITERAL_GIT = 'git --literal-pathspecs';
 
 /**
  * 標準の名前と大文字・小文字だけが違う名前で記録されていれば、止める。
@@ -140,7 +138,7 @@ export function assertStandardNames(recorded: readonly RecordedFile[]): void {
       const [from, to] = [prefix + name, prefix + standard];
       throw new OperationError(
         'WORKSPACE_CONFLICT',
-        `Git が ${to} を ${from} という名前で記録しています。リポジトリの最上位で、git mv で ${from} を別の名前に変え、もう一度 git mv で ${to} に変えてください。手元にないときは、先に ${commandFor(from)} restore か git sparse-checkout add で戻してください。`,
+        `Git が ${to} を ${from} という名前で記録しています。リポジトリの最上位で、git mv で ${from} を別の名前に変え、もう一度 git mv で ${to} に変えてください。手元にないときは、先に ${LITERAL_GIT} restore か git sparse-checkout add で戻してください。`,
         { path: name },
       );
     }
@@ -155,10 +153,9 @@ export function assertNotRecorded(
   const found = recorded.find(({ path }) => isMissing(path));
   if (!found) return;
   const { tag, prefix, path } = found;
-  const command = commandFor(prefix + path);
   const advice = /s/i.test(tag)
-    ? `手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから ${command} restore で戻し、`
-    : `手元にありません。リポジトリの最上位で、${command} restore で戻すか、要らなければ ${command} rm で記録を消してから、`;
+    ? `手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから ${LITERAL_GIT} restore で戻し、`
+    : `手元にありません。リポジトリの最上位で、${LITERAL_GIT} restore で戻すか、要らなければ ${LITERAL_GIT} rm で記録を消してから、`;
   throw new OperationError(
     'WORKSPACE_CONFLICT',
     `${prefix}${path} は Git に記録されていますが、${advice}もう一度実行してください。`,

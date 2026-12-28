@@ -260,7 +260,7 @@ test.each([
     const before = await everything(root);
     await expect(start(root)).rejects.toMatchObject({
       code: 'WORKSPACE_CONFLICT',
-      message: `Git が ${standard} を ${recorded} という名前で記録しています。リポジトリの最上位で、git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。手元にないときは、先に git restore か git sparse-checkout add で戻してください。`,
+      message: `Git が ${standard} を ${recorded} という名前で記録しています。リポジトリの最上位で、git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。手元にないときは、先に git --literal-pathspecs restore か git sparse-checkout add で戻してください。`,
       details: { path: recorded },
     });
     expect(await everything(root)).toEqual(before);
@@ -307,7 +307,7 @@ test('a name in another case below a directory in another case is told from the 
   const before = await everything(root);
   await expect(start(join(root, 'app'))).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT',
-    message: `Git が App/qa を App/QA という名前で記録しています。リポジトリの最上位で、git mv で App/QA を別の名前に変え、もう一度 git mv で App/qa に変えてください。手元にないときは、先に git restore か git sparse-checkout add で戻してください。`,
+    message: `Git が App/qa を App/QA という名前で記録しています。リポジトリの最上位で、git mv で App/QA を別の名前に変え、もう一度 git mv で App/qa に変えてください。手元にないときは、先に git --literal-pathspecs restore か git sparse-checkout add で戻してください。`,
     details: { path: 'QA' },
   });
   expect(await everything(root)).toEqual(before);
@@ -344,9 +344,9 @@ async function committed(files: Files): Promise<string> {
   return root;
 }
 const DELETED =
-  '手元にありません。リポジトリの最上位で、git restore で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。';
+  '手元にありません。リポジトリの最上位で、git --literal-pathspecs restore で戻すか、要らなければ git --literal-pathspecs rm で記録を消してから、もう一度実行してください。';
 const LEFT_OUT =
-  '手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、もう一度実行してください。';
+  '手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git --literal-pathspecs restore で戻し、もう一度実行してください。';
 async function expectMissing(
   root: string,
   path: string,
@@ -473,15 +473,8 @@ test('the advice does not reach other directories when a name looks like a patte
   const root = await committed({ [`[ab]/${path}`]: 'recorded', [`a/${path}`]: 'recorded' });
   await rm(join(root, '[ab]', path));
   await writeFile(join(root, 'a', path), 'edited');
-  const restore = 'git --literal-pathspecs restore';
-  const remove = 'git --literal-pathspecs rm';
-  await expectMissing(
-    root,
-    path,
-    DELETED.replace('git restore', restore).replace('git rm', remove),
-    ['[ab]', '[ab]/'],
-  );
-  git(root, ...restore.split(' ').slice(1), '--', `[ab]/${path}`);
+  await expectMissing(root, path, DELETED, ['[ab]', '[ab]/']);
+  git(root, '--literal-pathspecs', 'restore', '--', `[ab]/${path}`);
   expect(await readFile(join(root, '[ab]', path), 'utf8')).toBe('recorded');
   expect(await readFile(join(root, 'a', path), 'utf8')).toBe('edited');
 });
