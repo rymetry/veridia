@@ -77,13 +77,17 @@ function parsePositionals(argv: readonly string[]): readonly string[] {
   }
 }
 
-/** 状態を読むだけで例外を投げる出力先は、書けないものとして扱う。 */
-function canWrite(stream: Writable): boolean {
+/** 状態を読むときや片付けるときに、例外を投げる出力先もある。 */
+function attempt<T>(action: () => T): T | undefined {
   try {
-    return stream.writable;
+    return action();
   } catch {
-    return false;
+    // 出力先の失敗は、書けたかどうかだけで伝える。
   }
+}
+
+function canWrite(stream: Writable): boolean {
+  return attempt(() => stream.writable) ?? false;
 }
 
 /** 出力先の失敗を受け取り、異常終了にしない。見張りをやめる関数を返す。 */
@@ -94,7 +98,7 @@ function watch(stream: Writable, onClose: () => void): () => void {
   return () => {
     // 閉じた出力先からは、後で error イベントが届くことがある。受け手がいないとプロセスが落ちるので、見張り続ける。
     // process.stdout は閉じても書ける状態に戻る。見張り続けると、実行のたびに受け手が溜まる。
-    if (canWrite(stream)) stopWatching();
+    if (canWrite(stream)) attempt(stopWatching);
   };
 }
 
@@ -118,7 +122,7 @@ async function send(stream: Writable, text: string): Promise<boolean> {
   }
   // 書けなかった理由は、伝える先がないので、終了コードだけで知らせる。
   // 例外を投げた出力先は、書けるように見えたまま止まっている。閉じて、次の実行を待たせない。
-  if (!isWritten) output.destroy();
+  if (!isWritten) attempt(() => output.destroy());
   stopWatching();
   return isWritten;
 }

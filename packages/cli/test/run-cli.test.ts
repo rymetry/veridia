@@ -289,6 +289,9 @@ test('the usage names every command', async () => {
 // 出力先の失敗
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+const gone = () => {
+  throw new Error('gone');
+};
 const REQUESTS = [['init', '--json'], ['init'], ['unknown', '--json'], ['unknown']];
 
 test('an output that says it cannot be written to is not written to', async () => {
@@ -358,13 +361,22 @@ test.each([
   },
 );
 
+test('an output that also throws while it is put away is a failure, never an exception', async () => {
+  const stream = Object.assign(new Writable(), { write: gone, destroy: gone });
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stream, stderr: stream };
+  expect(await runCli(['init'], context)).toBe(3);
+});
+
+test('an output whose listeners cannot be removed does not change the result', async () => {
+  const context = contextFor(await emptyWorkspace());
+  Object.assign(context.stdout, { removeListener: gone });
+  expect(await runCli(['init'], context)).toBe(0);
+});
+
 const listeners = (stream: Writable) => [
   stream.listenerCount('error'),
   stream.listenerCount('close'),
 ];
-const gone = () => {
-  throw new Error('gone');
-};
 
 test.each<[string, () => Writable]>([
   [
