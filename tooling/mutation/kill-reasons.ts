@@ -17,12 +17,19 @@ export function formatKillRecords(records: readonly KillRecord[]): string {
   return records.map((record) => `${JSON.stringify(record)}\n`).join('');
 }
 
+function parseLine(line: string): KillRecord {
+  try {
+    return JSON.parse(line);
+  } catch (cause) {
+    throw new Error('記録が途中で切れています。.mutator/ を消して、もう一度実行してください。', {
+      cause,
+    });
+  }
+}
+
 /** 同じ変異を同じテストで何度も試したときは、最後の記録だけを返す。 */
 export function parseKillRecords(text: string): readonly KillRecord[] {
-  const records = text
-    .split('\n')
-    .filter(Boolean)
-    .map((line): KillRecord => JSON.parse(line));
+  const records = text.split('\n').filter(Boolean).map(parseLine);
   return [
     ...new Map(records.map((record) => [`${record.mutant} ${record.test}`, record])).values(),
   ];

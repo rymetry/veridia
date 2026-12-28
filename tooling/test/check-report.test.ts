@@ -24,6 +24,8 @@ const record = (errors: string[], rest: Partial<KillRecord> = {}): KillRecord =>
   errors,
   ...rest,
 });
+const NO_RECORD =
+  'テストが落ちた理由の記録がありません（中断した結果が残っているときは、.mutator/ を消すと直ります）。';
 const problem = (text: string) => [`${FILE}:7 Block [m1] ${text} 置き換え: {}`];
 
 test('a report without mutants is a problem, because nothing was checked', () => {
@@ -57,7 +59,7 @@ test.each([
 ])('a mutant is excluded only with a reason: %j', (statusReason, accepted) => {
   const ignored = mutant('Ignored', statusReason === undefined ? {} : { statusReason });
   expect(findProblems(reportOf(ignored), [])).toEqual(
-    accepted ? [] : problem('除外の理由が書かれていません。'),
+    accepted ? [] : problem(`除外の理由が書かれていません（${statusReason ?? '記載なし'}）。`),
   );
 });
 
@@ -87,9 +89,7 @@ test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeErro
 test.each(['', 'expected 1 to be 2', 'TypeError: x is not a function'])(
   'a detection whose reason is not the name of an error is a problem: %j',
   (name) => {
-    expect(findProblems(reportOf(killed), [record([name])])).toEqual(
-      problem('テストが落ちた理由の記録がありません。'),
-    );
+    expect(findProblems(reportOf(killed), [record([name])])).toEqual(problem(NO_RECORD));
   },
 );
 
@@ -99,9 +99,7 @@ test('a detection without a record of the reason is a problem', () => {
     record(['AssertionError'], { test: 'x.test.ts#third' }),
     record([], {}),
   ];
-  expect(findProblems(reportOf(killed), unrelated)).toEqual(
-    problem('テストが落ちた理由の記録がありません。'),
-  );
+  expect(findProblems(reportOf(killed), unrelated)).toEqual(problem(NO_RECORD));
 });
 
 test('every problem of every file is reported on one line', () => {
@@ -127,4 +125,9 @@ test('of the records of one mutant and one test, the last one counts', () => {
   const records = parseKillRecords(formatKillRecords([old, otherTest, otherMutant, latest]));
   expect(records).toEqual([latest, otherTest, otherMutant]);
   expect(parseKillRecords('')).toEqual([]);
+});
+
+test('a record that was cut off tells how to go on', () => {
+  const text = formatKillRecords([record(['Error'])]);
+  expect(() => parseKillRecords(text.slice(0, -5))).toThrow('.mutator/ を消して');
 });

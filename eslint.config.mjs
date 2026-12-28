@@ -46,7 +46,7 @@ const OPENERS_BY_FILE = {
 };
 const PUBLIC_ENTRY = '^@veridia/core$';
 /** core の中から見た、入口のあるファイル。src の直下にあるものだけを指す。 */
-const OWN_ENTRIES = '^(\\.\\.?/)+(index|artifact-store|initialize-workspace)\\.ts$';
+const OWN_ENTRIES = '^(\\.\\.?/)+(src/)?(index|artifact-store|initialize-workspace)\\.ts$';
 const restrictOpeners = (allowed, entries = PUBLIC_ENTRY) => ({
   'no-restricted-imports': [
     'error',

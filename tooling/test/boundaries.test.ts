@@ -315,6 +315,7 @@ test('a file of core cannot reach the store through the public entry or a namesp
   const codes = [
     "export { openArtifactStore } from './index.ts';",
     "export { openInitialStore } from './artifact-store.js';",
+    "export { openInitialStore } from '../src/artifact-store.ts';",
     "import * as store from './artifact-store.ts';\nstore;",
     "export * from './artifact-store.ts';",
   ];
