@@ -268,14 +268,22 @@ test('a failure tells as text what was written before it, and what remains', asy
   });
 });
 
+const revoked = Proxy.revocable({}, {});
+revoked.revoke();
 test.each([
-  ['not an error', 'not an error'],
-  [Object.create(null), '理由を読み取れない例外が起きました。'],
-])('something other than an error that is thrown is a failure too: %o', async (thrown, message) => {
-  const context = contextFor('here');
+  ['a text', 'not an error', 'not an error'],
+  ['a value without a text', Object.create(null), '理由を読み取れない例外が起きました。'],
+  ['a value that cannot be looked at', revoked.proxy, '理由を読み取れない例外が起きました。'],
+])('%s that is thrown is a failure too', async (_, thrown, message) => {
+  const [text, json] = [contextFor('here'), contextFor('here')];
   const cli = createCli([{ name: 'broken', run: () => Promise.reject(thrown) }]);
-  expect(await cli(['broken'], context)).toBe(3);
-  expect(context.stderr.text).toBe(`INTERNAL: ${message}\n`);
+  expect([await cli(['broken'], text), await cli(['broken', '--json'], json)]).toEqual([3, 3]);
+  expect(text.stderr.text).toBe(`INTERNAL: ${message}\n`);
+  expect(parseLine(json.stdout.text)).toEqual({
+    ok: false,
+    command: 'broken',
+    error: { code: 'INTERNAL', message, details: {} },
+  });
 });
 
 test('the usage names every command', async () => {

@@ -40,28 +40,39 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
 
 export const runCli = createCli([{ name: 'init', run: initCommand }]);
 
+type Failure = { readonly code: string; readonly text: string };
+
 /** 失敗を伝えて、終了コードを返す。伝えられなければ、使い方の誤りでも EXIT_FAILURE にする。 */
 export async function reportFailure(
   error: unknown,
-  { json, command }: Request,
+  request: Request,
   { stdout, stderr }: Streams,
 ): Promise<number> {
+  // 種類を調べるだけで例外を投げるものや、文字列にできないものも投げられる。
+  const { code, text } =
+    attempt(() => describeFailure(error, request)) ??
+    describeFailure('理由を読み取れない例外が起きました。', request);
+  const sent = await send(request.json ? stdout : stderr, text);
+  return sent && code === 'USAGE' ? EXIT_USAGE : EXIT_FAILURE;
+}
+
+function describeFailure(error: unknown, { json, command }: Request): Failure {
   const known = error instanceof OperationError;
   const code = known ? error.code : 'INTERNAL';
-  // 文字列にできないものも投げられる。
-  const message =
-    attempt(() => String(error instanceof Error ? error.message : error)) ??
-    '理由を読み取れない例外が起きました。';
+  const message = String(error instanceof Error ? error.message : error);
   const details: ErrorDetails = known ? error.details : {};
+  if (json) {
+    return {
+      code,
+      text: JSON.stringify({ ok: false, command, error: { code, message, details } }),
+    };
+  }
   const lines = [
     `${code}: ${message}`,
     ...(details.applied ?? []).map((path) => `書き込み済み\t${path}`),
     ...(details.leftovers ?? []).map((path) => `消せずに残ったもの\t${path}`),
   ];
-  const sent = json
-    ? await send(stdout, JSON.stringify({ ok: false, command, error: { code, message, details } }))
-    : await send(stderr, lines.join('\n'));
-  return sent && code === 'USAGE' ? EXIT_USAGE : EXIT_FAILURE;
+  return { code, text: lines.join('\n') };
 }
 
 function selectCommand(commands: readonly NamedCommand[], argv: readonly string[]): NamedCommand {
