@@ -50,7 +50,7 @@ async function readPlace(cwd: string, env: Environment): Promise<Place | undefin
 }
 
 /** 何が記録されているか分からないまま書くと、記録された内容を失うことがある。 */
-export function unreadable(): OperationError {
+function unreadable(): OperationError {
   return new OperationError(
     'WORKSPACE_CONFLICT',
     'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',

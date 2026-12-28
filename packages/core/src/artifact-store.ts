@@ -35,8 +35,8 @@ export interface ArtifactStore extends ArtifactReader {
 }
 export interface InitialStore extends ArtifactStore {
   hasDirectory(path: string): Promise<boolean>;
-  /** ワークスペースか、その上のディレクトリに name があるか。種類は問わない。 */
-  isBelow(name: string): Promise<boolean>;
+  /** ワークスペースから上へ順に探して、最初に見つかった name の絶対パス。種類は問わない。 */
+  findUpward(name: string): Promise<string | undefined>;
   apply(
     changeSet: ChangeSet,
     directories?: readonly ArtifactDirectory[],
@@ -54,8 +54,11 @@ export function openArtifactStore(
   directories: readonly ArtifactDirectory[],
 ): Promise<ArtifactStore> {
   // 写しを取る。開いた後で呼び出し側が一覧を変えても、書ける場所は変わらない。
-  const writable = new Set<string | undefined>(directories);
-  return createArtifactStore(cwd, nodeFileOps, (path) => writable.has(directoryOf(path)));
+  const writable = new Set(directories);
+  return createArtifactStore(cwd, nodeFileOps, (path) => {
+    const directory = directoryOf(path);
+    return directory !== undefined && writable.has(directory);
+  });
 }
 
 /** 初期化だけが使う。core の外には公開しない。 */
@@ -234,15 +237,17 @@ export async function createArtifactStore(
     read,
     list,
     hasDirectory: (path) => exists(path, 'directory'),
-    async isBelow(name) {
+    async findUpward(name) {
       const { root: top } = parse(root);
       const steps = [top, ...relative(top, root).split(sep)];
-      const kinds = await Promise.all(
-        steps.map((_, depth) => ops.kind(join(...steps.slice(0, depth + 1), name))),
-      );
-      return kinds.some((kind) => kind !== 'absent');
+      const paths = steps.map((_, depth) => join(...steps.slice(0, depth + 1), name));
+      const kinds = await Promise.all(paths.map((path) => ops.kind(path)));
+      return paths.findLast((_, depth) => kinds[depth] !== 'absent');
     },
-    async apply({ writes, basis = [] }, directories = []) {
+    async apply(changeSet, initial = []) {
+      // 写しを取る。書き終える前に呼び出し側が変えても、確かめたとおりのものを書く。
+      const { writes, basis = [] } = structuredClone(changeSet);
+      const directories = [...initial];
       for (const { before } of writes) {
         if (!isWritable(before.path)) {
           throw new Error(`${before.path} は、このコマンドが書いてよい場所ではありません。`);

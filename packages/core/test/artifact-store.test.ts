@@ -467,6 +467,35 @@ test('what is done to the list of directories afterwards does not change where a
   expect(await store.apply({ writes: [allowed] })).toEqual([brief]);
 });
 
+test('a list of directories with a gap does not open the settings', async () => {
+  const root = await workspaceWith(INITIAL);
+  const directories = new Array<ArtifactDirectory>(2);
+  directories[1] = 'qa/features';
+  const store = await openArtifactStore(root, directories);
+  const project = managedPath('qa/project.yaml');
+  const refused = { before: await store.read(project), bytes: bytes('new') };
+  await expect(store.apply({ writes: [refused] })).rejects.toThrow(
+    `${project} は、このコマンドが書いてよい場所ではありません。`,
+  );
+});
+
+test('what is done to the changes afterwards does not change what is written', async () => {
+  const { root, store } = await storeWith();
+  const [before, guard] = [await store.read(a), await store.read(b)];
+  const other = { before: await store.read(decision), bytes: bytes('other') };
+  const change = { before, bytes: bytes('new a') };
+  const [writes, basis] = [[change], [guard]];
+  const directories: ArtifactDirectory[] = ['qa/questions'];
+  const applying = store.apply({ writes, basis }, directories);
+  for (const content of [before.bytes, change.bytes, guard.bytes]) content?.fill(0);
+  Object.assign(change, other);
+  writes.push(other);
+  basis.push({ path: b, bytes: undefined });
+  directories.push('qa/defects');
+  expect(await applying).toEqual([a]);
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a', 'qa/questions': null });
+});
+
 test('the store for the initialization writes settings, and never an artifact', async () => {
   const root = await workspaceWith(INITIAL);
   const store = await openInitialStore(root);
@@ -484,29 +513,36 @@ test('the store for the initialization writes settings, and never an artifact', 
   });
 });
 
-test('a name is found in the workspace and in every directory above it, whatever it is', async () => {
+test('the nearest file or directory with a name is found from the workspace up', async () => {
   const top = await workspaceWith({
-    'one/two/three/README.md': '',
     'one/two/three/here': '',
-    'one/two/near/x': '',
     'one/two/three/below/x': '',
+    'one/two/near/x': '',
+    'one/near': '',
     'one/other/beside': '',
     far: '',
   });
   const store = await openInitialStore(join(top, 'one/two/three'));
   const names = ['here', 'below', 'near', 'one', 'far', 'beside', 'x'];
-  const found = await Promise.all(names.map((name) => store.isBelow(name)));
-  expect(names.filter((_, index) => found[index])).toEqual(['here', 'below', 'near', 'one', 'far']);
+  expect(await Promise.all(names.map((name) => store.findUpward(name)))).toEqual([
+    join(top, 'one/two/three/here'),
+    join(top, 'one/two/three/below'),
+    join(top, 'one/two/near'),
+    join(top, 'one'),
+    join(top, 'far'),
+    undefined,
+    undefined,
+  ]);
 });
 
-test('the directories above are those of the place that a link leads to', async () => {
+test('the search goes up from the place that a link leads to', async () => {
   const top = await workspaceWith({ 'one/two/README.md': '', near: '' });
   const link = join(await workspaceWith({ beside: '' }), 'link');
   // Windows では、ジャンクションなら権限がなくても作れる。
   await symlink(join(top, 'one/two'), link, 'junction');
   const store = await openInitialStore(link);
-  expect(await store.isBelow('near')).toBe(true);
-  expect(await store.isBelow('beside')).toBe(false);
+  expect(await store.findUpward('near')).toBe(join(top, 'near'));
+  expect(await store.findUpward('beside')).toBeUndefined();
 });
 
 test('a reader has no way to write', async () => {

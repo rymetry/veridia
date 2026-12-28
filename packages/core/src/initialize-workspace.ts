@@ -10,7 +10,6 @@ import {
   assertStandardNames,
   assertVisible,
   readGitState,
-  unreadable,
 } from './git-state.ts';
 import {
   ARTIFACT_ATTRIBUTES_FILE,
@@ -22,7 +21,7 @@ import {
   STANDARD_DIRECTORIES,
 } from './layout.ts';
 import { managedPath, type ManagedPath } from './managed-path.ts';
-import { interrupted } from './operation-error.ts';
+import { interrupted, OperationError } from './operation-error.ts';
 import { planInitialization, type InitialState } from './plan-initialization.ts';
 
 export type InitializedFile = {
@@ -43,7 +42,14 @@ export async function initializeWorkspace(
   const store = await openInitialStore(cwd);
   const found = await readGitState(cwd, env);
   // worktree では、.git はファイルになる。
-  if (!found && (await store.isBelow('.git'))) throw unreadable();
+  const repository = found ? undefined : await store.findUpward('.git');
+  if (repository !== undefined) {
+    // 何が記録されているか分からないまま書くと、記録された内容を失うことがある。
+    throw new OperationError(
+      'WORKSPACE_CONFLICT',
+      `${repository} がありますが、Git に問い合わせられません。git status が動くようにしてから、もう一度実行してください。`,
+    );
+  }
   const { place, recorded = [], attributes } = found ?? {};
   if (place?.ignoresCase) assertStandardNames(recorded);
   const state: InitialState = {
