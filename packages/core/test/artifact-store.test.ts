@@ -135,6 +135,7 @@ function insensitive(root: string, actual: string, otherwise: string): Partial<F
     kind: (path) => nodeFileOps.kind(locate(path)),
     read: (path) => nodeFileOps.read(locate(path)),
     names: (path) => nodeFileOps.names(locate(path)),
+    actualName: (path) => nodeFileOps.actualName(locate(path)),
     attributes: (path) => nodeFileOps.attributes(locate(path)),
   };
 }
@@ -161,13 +162,15 @@ test.each([
   expect(await everything(root)).toEqual(before);
 });
 
-test('a standard name is found next to one that differs only in case', async () => {
-  // 後から消えたものは、名前の一覧にはないことがある。
-  const { store } = await storeWith(() => ({
-    names: async (path) => ['QA', 'Features', ...(await nodeFileOps.names(path))],
-  }));
-  expect(await store.read(a)).toEqual({ path: a, bytes: bytes('old a') });
-});
+test.each([undefined, 'b.yaml'])(
+  'what disappears or becomes a link while its name is checked does not differ in case: %s',
+  async (found) => {
+    const { store } = await storeWith((root) => ({
+      actualName: async (path) => (path === join(root, a) ? found : nodeFileOps.actualName(path)),
+    }));
+    expect(await store.read(a)).toEqual({ path: a, bytes: bytes('old a') });
+  },
+);
 
 test('the workspace is resolved once, so a switched link does not move later reads and writes', async () => {
   const others: Files = { [a]: 'other a', 'qa/features/c.yaml': 'other c' };

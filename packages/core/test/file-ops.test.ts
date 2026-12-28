@@ -38,6 +38,15 @@ test('the attributes of a file are its mode and owner, and an absent file has no
   expect(await ops.attributes(join(root, 'absent'))).toBeUndefined();
 });
 
+test('the actual name is the one on the disk, however the path is written', async () => {
+  const root = await workspaceWith({ 'Directory/File': 'x' });
+  expect(await ops.actualName(join(root, 'Directory'))).toBe('Directory');
+  expect(await ops.actualName(join(root, 'Directory/File'))).toBe('File');
+  // 大文字と小文字を区別する場所では、別の名前には何もない。
+  const isAbsent = (await ops.kind(join(root, 'directory'))) === 'absent';
+  expect(await ops.actualName(join(root, 'directory/file'))).toBe(isAbsent ? undefined : 'File');
+});
+
 test('what is absent has no content and no names', async () => {
   const root = await workspaceWith({ file: 'x' });
   expect(await ops.read(join(root, 'file'))).toEqual(Buffer.from('x'));

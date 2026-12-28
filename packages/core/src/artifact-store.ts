@@ -100,18 +100,15 @@ export async function createArtifactStore(
    * そのまま書くと、区別する場所の clone では、標準の場所にないことになる。
    */
   async function assertSpelling(path: string): Promise<void> {
-    const parent = dirname(path);
     const name = basename(path);
-    const names = await ops.names(join(root, parent));
-    if (names.includes(name)) return;
-    const other = names.find((entry) => entry.toLowerCase() === name.toLowerCase());
-    // 確かめている間に消えたものは、一覧にない。
-    if (other === undefined) return;
-    const actual = posix.join(parent, other);
+    const actual = await ops.actualName(join(root, path));
+    // 確かめている間に消えたり、リンクに変わったりしたものは、ここでは扱わない。
+    if (actual === name || actual?.toLowerCase() !== name.toLowerCase()) return;
+    const actualPath = posix.join(dirname(path), actual);
     throw new OperationError(
       'WORKSPACE_CONFLICT',
-      `${actual} と ${path} は、大文字と小文字だけが違います。${path} に名前を変えてください。`,
-      { path: actual },
+      `${actualPath} と ${path} は、大文字と小文字だけが違います。${path} に名前を変えてください。`,
+      { path: actualPath },
     );
   }
 
@@ -122,18 +119,16 @@ export async function createArtifactStore(
       const current = segments.slice(0, index + 1).join('/');
       const kind = await ops.kind(join(root, current));
       if (kind === 'absent') return false;
-      await assertSpelling(current);
       const expected = current === path ? wanted : 'directory';
       if (kind !== expected) {
         const name = expected === 'file' ? 'ファイル' : 'ディレクトリ';
         throw new OperationError(
           'WORKSPACE_CONFLICT',
           `${current} が通常の${name}ではありません。`,
-          {
-            path: current,
-          },
+          { path: current },
         );
       }
+      await assertSpelling(current);
     }
     return true;
   }

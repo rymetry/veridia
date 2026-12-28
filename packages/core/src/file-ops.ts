@@ -10,6 +10,7 @@ import {
   rmdir,
   type FileHandle,
 } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 export type EntryKind = 'absent' | 'file' | 'directory' | 'other';
@@ -20,6 +21,8 @@ export type Attributes = { readonly mode: number; readonly uid: number; readonly
 export interface FileOps {
   resolve(path: string): Promise<string>;
   kind(path: string): Promise<EntryKind>;
+  /** ディスク上の名前。大文字と小文字を区別しない場所では、path の書き方と違うことがある。なければ undefined。 */
+  actualName(path: string): Promise<string | undefined>;
   /** なければ undefined。 */
   attributes(path: string): Promise<Attributes | undefined>;
   /** なければ undefined。 */
@@ -75,6 +78,8 @@ export const nodeFileOps: FileOps = {
       if (stats.isFile()) return 'file';
       return stats.isDirectory() ? 'directory' : 'other';
     }),
+  actualName: (path) =>
+    unless<string | undefined>(['ENOENT'], undefined, async () => basename(await realpath(path))),
   attributes: (path) =>
     unless<Attributes | undefined>(['ENOENT'], undefined, async () => {
       const { mode, uid, gid } = await lstat(path);
