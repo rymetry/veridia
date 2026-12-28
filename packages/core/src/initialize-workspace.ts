@@ -42,7 +42,7 @@ export async function initializeWorkspace(
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
   const { place, recorded = [], ignore, attributes } = (await readGitState(cwd, env)) ?? {};
-  assertStandardNames(recorded);
+  if (place?.ignoresCase) assertStandardNames(recorded);
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),
     attributes: await store.read(managedPath(ATTRIBUTES_FILE)),

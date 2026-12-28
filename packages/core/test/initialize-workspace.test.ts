@@ -286,6 +286,7 @@ test('the way out that is told makes Git record the standard names', async () =>
 
 test.each([
   ['a Git that tells the cases apart', 'QA/README.md', 'qa/README.md', 'no'],
+  ['a Git that tells the cases apart', 'qa/Generated/x', 'qa/generated/x', 'no'],
   ['a name that only begins like a standard one', 'qa/Generated2/x', 'qa/Generated2/x', 'yes'],
   ['a file of the user', 'qa/README.md', 'qa/README.md', 'yes'],
 ])('%s does not stop the run', async (_, recorded, renamed, ignoreCase) => {
@@ -333,11 +334,15 @@ async function committed(files: Files): Promise<string> {
   git(root, 'commit', '-qm', 'files');
   return root;
 }
-async function expectMissing(root: string, path: string): Promise<void> {
+const DELETED =
+  '手元にありません。git restore で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。';
+const LEFT_OUT =
+  '手元に展開しない指定になっています。git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、もう一度実行してください。';
+async function expectMissing(root: string, path: string, reason: string): Promise<void> {
   const before = await everything(root);
   await expect(start(root)).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT',
-    message: `${path} は Git に記録されていますが、手元にありません。git restore や git sparse-checkout add で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。`,
+    message: `${path} は Git に記録されていますが、${reason}`,
     details: { path },
   });
   expect(await everything(root)).toEqual(before);
@@ -346,7 +351,7 @@ async function expectMissing(root: string, path: string): Promise<void> {
 test.each(FILES)('a recorded file that was deleted is not made again: %s', async (path) => {
   const root = await committed(OWN);
   await rm(join(root, path));
-  await expectMissing(root, path);
+  await expectMissing(root, path, DELETED);
   git(root, 'rm', '-q', '--cached', path);
   expect((await initialize(root)).find((file) => file.path === path)?.status).toBe('created');
 });
@@ -362,19 +367,34 @@ test.each([
   async (path, name) => {
     const root = await committed({ 'README.md': '', [path]: 'theirs' });
     await rm(join(root, name), { recursive: true });
-    await expectMissing(root, path);
+    await expectMissing(root, path, DELETED);
   },
 );
 
 test('what a sparse checkout leaves out is not made again, and is kept once it is there', async () => {
   const root = await committed({ ...OWN, 'src/a': '' });
   git(root, 'sparse-checkout', 'set', '--cone', 'src');
-  await expectMissing(root, 'qa/.gitattributes');
+  await expectMissing(root, 'qa/.gitattributes', LEFT_OUT);
   git(root, 'sparse-checkout', 'add', 'qa');
   await initialize(root);
   const after = await everything(root);
   expect(after['qa/project.yaml']).toBe(OWN['qa/project.yaml']);
   expect(after['qa/.gitattributes']).toBe(`${ARTIFACT_ATTRIBUTES}${OWN['qa/.gitattributes']}`);
+});
+
+test.each([
+  ['--assume-unchanged', DELETED],
+  ['--skip-worktree', LEFT_OUT],
+])('a file that is hidden from Git by hand can be brought back: %s', async (flag, reason) => {
+  const root = await committed(OWN);
+  git(root, 'update-index', flag, 'qa/project.yaml');
+  git(root, 'update-index', '--assume-unchanged', 'qa/project.yaml');
+  await rm(join(root, 'qa/project.yaml'));
+  await expectMissing(root, 'qa/project.yaml', reason);
+  if (reason === LEFT_OUT) git(root, 'update-index', '--no-skip-worktree', 'qa/project.yaml');
+  git(root, 'restore', 'qa/project.yaml');
+  await initialize(root);
+  expect((await everything(root))['qa/project.yaml']).toBe(OWN['qa/project.yaml']);
 });
 
 test('artifacts that are not there do not stop the run', async () => {

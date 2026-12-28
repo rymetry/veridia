@@ -175,6 +175,18 @@ test('a pattern above counts for a file that Git already tracks, and when it is 
   expect(await readIgnore()).toEqual([TEMPORARY, NESTED_TEMPORARY]);
 });
 
+test('of the patterns above, the last one that matches counts, checked out or not', async () => {
+  const files = { '.gitignore': '!*.sqlite*\n', 'a/.gitignore': '*.sqlite*\n' };
+  expect(await settingsBelow(files)).toEqual(EVERY_SETTING);
+  const root = await repositoryWith({ 'a/b/README.md': '', ...files });
+  git(root, 'add', '.');
+  git(root, 'commit', '-qm', 'files');
+  git(root, 'sparse-checkout', 'set', '--no-cone', '/.gitignore', '/a/b/');
+  expect(await readdir(join(root, 'a'))).toEqual(['b']);
+  const state = await readGitState(join(root, 'a/b'), gitEnvironment());
+  expect(linesIn(state?.ignore)).toEqual(EVERY_SETTING.ignore);
+});
+
 // Windows の Git は、つなぎ先のあるディレクトリ（ジャンクション）をリンクとみなさない。
 test.skipIf(process.platform === 'win32')(
   'a cache that is a link elsewhere does not hide what the user decided about attributes',

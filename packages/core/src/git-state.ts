@@ -88,14 +88,19 @@ async function chooseIgnoreSettings(
           .split(':')[1]
           ?.startsWith('!'),
     );
-  // 索引を見ないように頼まないと、追跡されているパスには答えない。頼むと、手元に展開していない .gitignore を読まない。
+  // 索引を見ないように頼まないと、追跡されているパスには答えない。頼むと、手元に展開していない .gitignore を読まないので、後にする。
   const questions = prefix === '' ? [] : [[], ['--no-index']];
   const answers = await Promise.all(
-    // パスごとに1行で「ファイル:行番号:指定」と答える。
+    // パスごとに1行で「ファイル:行番号:指定」と答える。どの指定にも一致しなければ、3つとも空になる。
     questions.map((options) => checkIgnore(cwd, env, ['-v', '-n', ...options, ...LOCAL_FILES])),
   );
   if (answers.some((lines) => lines?.length !== LOCAL_FILES.length)) return undefined;
-  const kept = LOCAL_FILES.filter((_, index) => answers.some((lines) => keeps(lines![index]!)));
+  const kept = LOCAL_FILES.filter((_, index) => {
+    const matched = answers
+      .map((lines) => lines![index]!)
+      .find((answer) => !answer.startsWith('::'));
+    return matched !== undefined && keeps(matched);
+  });
   return IGNORE_SETTINGS.filter(
     ({ examples }) => !examples.some((path) => kept.includes(path)),
   ).map(({ setting }) => setting);
@@ -154,7 +159,7 @@ export async function readGitState(cwd: string, env: Environment): Promise<GitSt
 
 /**
  * 標準の名前と大文字・小文字だけが違う名前で記録されていれば、止める。
- * core.ignorecase が有効な Git は、名前を変えても前の綴りで記録し続け、新しいファイルもその下に記録する。
+ * core.ignorecase が有効な Git は、名前を変えても前の綴りで記録し続け、新しいファイルもその下に記録する。有効なときだけ呼ぶ。
  */
 export function assertStandardNames(recorded: readonly RecordedFile[]): void {
   for (const { prefix, path } of recorded) {
@@ -178,10 +183,13 @@ export function assertNotRecorded(
 ): void {
   const found = recorded.find(({ path }) => isMissing(path));
   if (!found) return;
-  const { path } = found;
+  const { tag, path } = found;
+  const reason = /s/i.test(tag)
+    ? '手元に展開しない指定になっています。git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、'
+    : '手元にありません。git restore で戻すか、要らなければ git rm で記録を消してから、';
   throw new OperationError(
     'WORKSPACE_CONFLICT',
-    `${path} は Git に記録されていますが、手元にありません。git restore や git sparse-checkout add で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。`,
+    `${path} は Git に記録されていますが、${reason}もう一度実行してください。`,
     { path },
   );
 }
