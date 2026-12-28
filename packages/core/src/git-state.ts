@@ -37,14 +37,9 @@ export type AttributeSettings = {
 
 const FILES = [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE, PROJECT_FILE];
 
-/** 作業ツリーの中でなければ undefined。 */
+/** 作業ツリーの中だという答えが得られなければ undefined。 */
 async function readPlace(cwd: string, env: Environment): Promise<Place | undefined> {
-  const question = ['rev-parse', '--is-inside-work-tree', '--show-prefix'];
-  const location = await runGit(cwd, { ...env, LC_ALL: 'C' }, question);
-  // リポジトリがないときのほか、所有者が違うときや、設定が壊れているときも、128 を返す。
-  if (location?.code === 128 && !location.reason.includes('not a git repository (')) {
-    throw unreadable();
-  }
+  const location = await runGit(cwd, env, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (location?.code !== 0) return undefined;
   const prefix = /true\n([^]*)\n/.exec(location.output)?.[1];
   if (prefix === undefined) return undefined;
@@ -55,7 +50,7 @@ async function readPlace(cwd: string, env: Environment): Promise<Place | undefin
 }
 
 /** 何が記録されているか分からないまま書くと、記録された内容を失うことがある。 */
-function unreadable(): OperationError {
+export function unreadable(): OperationError {
   return new OperationError(
     'WORKSPACE_CONFLICT',
     'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',
@@ -101,7 +96,7 @@ async function chooseAttributeSettings(
   };
 }
 
-/** リポジトリの外などで、Git に問い合わせられなければ undefined。 */
+/** 作業ツリーの中だという答えが得られなければ undefined。リポジトリの外のほか、Git を起動できないときや、所有者の違い、壊れた設定でもそうなる。 */
 export async function readGitState(cwd: string, env: Environment): Promise<GitState | undefined> {
   const place = await readPlace(cwd, env);
   if (!place) return undefined;

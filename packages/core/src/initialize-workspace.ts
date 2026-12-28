@@ -10,6 +10,7 @@ import {
   assertStandardNames,
   assertVisible,
   readGitState,
+  unreadable,
 } from './git-state.ts';
 import {
   ARTIFACT_ATTRIBUTES_FILE,
@@ -40,7 +41,10 @@ export async function initializeWorkspace(
   projectFile: Uint8Array,
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
-  const { place, recorded = [], attributes } = (await readGitState(cwd, env)) ?? {};
+  const found = await readGitState(cwd, env);
+  // worktree では、.git はファイルになる。
+  if (!found && (await store.isBelow('.git'))) throw unreadable();
+  const { place, recorded = [], attributes } = found ?? {};
   if (place?.ignoresCase) assertStandardNames(recorded);
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),

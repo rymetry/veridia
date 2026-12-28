@@ -417,6 +417,43 @@ test.each([
   expect((await everything(root))['qa/project.yaml']).toBe(OWN['qa/project.yaml']);
 });
 
+const UNREADABLE = {
+  code: 'WORKSPACE_CONFLICT',
+  message:
+    'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',
+};
+const withoutGit = async () => ({ PATH: await emptyWorkspace() });
+
+test.each([
+  ['whose settings are broken', { '.git/config': '[' }],
+  ['that is broken so much that Git does not see it', { '.git/HEAD': '' }],
+  ['that belongs to another one that is gone', { '.git': 'gitdir: /absent/.git/worktrees/one' }],
+])('nothing is written in a repository %s', async (_, files) => {
+  const root = await workspaceWith({ 'child/README.md': '' });
+  if (!('.git' in files)) git(root, 'init', '-q');
+  await put(root, files);
+  await expect(start(join(root, 'child'))).rejects.toMatchObject(UNREADABLE);
+  expect(await everything(join(root, 'child'))).toEqual({ 'README.md': '' });
+});
+
+test('without Git, nothing is written where a repository may record it', async () => {
+  const root = await committed(OWN);
+  await rm(join(root, '.gitignore'));
+  await rm(join(root, 'qa/project.yaml'));
+  const before = await everything(root);
+  const run = initializeWorkspace(root, await withoutGit(), Buffer.from(PROJECT));
+  await expect(run).rejects.toMatchObject(UNREADABLE);
+  expect(await everything(root)).toEqual(before);
+});
+
+test('without Git, nothing is written in another working tree of a repository', async () => {
+  const root = join(await emptyWorkspace(), 'linked');
+  git(await committed(OWN), 'worktree', 'add', '-q', root);
+  await rm(join(root, 'qa/project.yaml'));
+  const run = initializeWorkspace(root, await withoutGit(), Buffer.from(PROJECT));
+  await expect(run).rejects.toMatchObject(UNREADABLE);
+});
+
 test('artifacts that are not there do not stop the run', async () => {
   const root = await committed({ ...OWN, 'qa/features/a.yaml': '', 'qa/project.yaml.bak': '' });
   await rm(join(root, 'qa/features'), { recursive: true });

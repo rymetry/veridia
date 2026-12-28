@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join, posix } from 'node:path';
+import { basename, dirname, join, parse, posix, relative, sep } from 'node:path';
 import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
 import { TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
@@ -35,6 +35,8 @@ export interface ArtifactStore extends ArtifactReader {
 }
 export interface InitialStore extends ArtifactStore {
   hasDirectory(path: string): Promise<boolean>;
+  /** ワークスペースか、その上のディレクトリに name があるか。種類は問わない。 */
+  isBelow(name: string): Promise<boolean>;
   apply(
     changeSet: ChangeSet,
     directories?: readonly ArtifactDirectory[],
@@ -232,6 +234,14 @@ export async function createArtifactStore(
     read,
     list,
     hasDirectory: (path) => exists(path, 'directory'),
+    async isBelow(name) {
+      const { root: top } = parse(root);
+      const steps = [top, ...relative(top, root).split(sep)];
+      const kinds = await Promise.all(
+        steps.map((_, depth) => ops.kind(join(...steps.slice(0, depth + 1), name))),
+      );
+      return kinds.some((kind) => kind !== 'absent');
+    },
     async apply({ writes, basis = [] }, directories = []) {
       for (const { before } of writes) {
         if (!isWritable(before.path)) {

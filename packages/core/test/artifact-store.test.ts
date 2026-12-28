@@ -484,6 +484,31 @@ test('the store for the initialization writes settings, and never an artifact', 
   });
 });
 
+test('a name is found in the workspace and in every directory above it, whatever it is', async () => {
+  const top = await workspaceWith({
+    'one/two/three/README.md': '',
+    'one/two/three/here': '',
+    'one/two/near/x': '',
+    'one/two/three/below/x': '',
+    'one/other/beside': '',
+    far: '',
+  });
+  const store = await openInitialStore(join(top, 'one/two/three'));
+  const names = ['here', 'below', 'near', 'one', 'far', 'beside', 'x'];
+  const found = await Promise.all(names.map((name) => store.isBelow(name)));
+  expect(names.filter((_, index) => found[index])).toEqual(['here', 'below', 'near', 'one', 'far']);
+});
+
+test('the directories above are those of the place that a link leads to', async () => {
+  const top = await workspaceWith({ 'one/two/README.md': '', near: '' });
+  const link = join(await workspaceWith({ beside: '' }), 'link');
+  // Windows では、ジャンクションなら権限がなくても作れる。
+  await symlink(join(top, 'one/two'), link, 'junction');
+  const store = await openInitialStore(link);
+  expect(await store.isBelow('near')).toBe(true);
+  expect(await store.isBelow('beside')).toBe(false);
+});
+
 test('a reader has no way to write', async () => {
   const reader = await openArtifactReader(await workspaceWith(INITIAL));
   expect(await reader.read(a)).toEqual({ path: a, bytes: bytes('old a') });

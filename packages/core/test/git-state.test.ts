@@ -164,17 +164,3 @@ test.each(['.', '.git'])('where there is no working tree, there is no state: %s'
   git(root, 'config', 'core.bare', 'true');
   expect(await readGitState(join(root, path), gitEnvironment())).toBeUndefined();
 });
-
-test.each([
-  ['whose settings are broken', { '.git/config': '[' }],
-  ['that belongs to another one that is gone', { '.git': 'gitdir: /absent/.git/worktrees/one' }],
-])('a repository %s is not taken for a place without one', async (_, files) => {
-  const root = await workspaceWith({ 'qa/README.md': '' });
-  if (!('.git' in files)) git(root, 'init', '-q');
-  await put(root, files);
-  await expect(readGitState(root, gitEnvironment())).rejects.toMatchObject({
-    code: 'WORKSPACE_CONFLICT',
-    message:
-      'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',
-  });
-});

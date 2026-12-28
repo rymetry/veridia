@@ -5,7 +5,7 @@ import { inspectGitSettings, UNVERIFIED, type GitSettings } from '../src/git-set
 import { readGitState } from '../src/git-state.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
-import { emptyWorkspace, everything } from './workspace.ts';
+import { everything } from './workspace.ts';
 
 type Failure = { readonly code: number | string } | null;
 type Answer = readonly [Failure, string];
@@ -15,16 +15,14 @@ const alter = vi.hoisted(() => vi.fn<(command: readonly string[], ...answer: Ans
 const started: ChildProcess[] = vi.hoisted(() => []);
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
-  type Done = (...answer: [...Answer, stderr: string]) => void;
-  type Options = { readonly env?: NodeJS.ProcessEnv };
-  const execFile = (file: string, args: readonly string[], options: Options, done: Done) => {
-    const child = original.execFile(file, args, options, (error, stdout, stderr) => {
+  type Done = (...answer: Answer) => void;
+  const execFile = (file: string, args: readonly string[], options: object, done: Done) => {
+    const child = original.execFile(file, args, options, (error, stdout) => {
       const failure = error as Failure;
       // PATH のこの項目に Git がなければ、そのまま伝える。
       const isAbsent = typeof failure?.code === 'string';
       const answer = isAbsent ? ([failure, ''] as const) : alter(args, failure, String(stdout));
-      // C を指定しなければ、利用者の言葉で理由を伝える Git。
-      done(...answer, options.env?.LC_ALL === 'C' ? String(stderr) : 'リポジトリではありません');
+      done(...answer);
     });
     started.push(child);
     return child;
@@ -78,11 +76,6 @@ test.each<[string, (error: Failure, stdout: string) => Answer, Partial<GitSettin
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
   expect(await inspect(root)).toEqual({ ...UNVERIFIED, ...answered });
   expect(await readGitState(root, gitEnvironment())).toBeUndefined();
-});
-
-test('a place without a repository is told, whatever language Git speaks to the user', async () => {
-  const env = { ...gitEnvironment(), LC_ALL: 'ja_JP.UTF-8' };
-  expect(await readGitState(await emptyWorkspace(), env)).toBeUndefined();
 });
 
 // 入力を待つラッパーは、Windows では用意しにくい。
