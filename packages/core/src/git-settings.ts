@@ -67,6 +67,7 @@ function execute(
   env: Environment,
   args: readonly string[],
 ): Promise<GitResult> {
+  // mutator-disable-next-line BlockStatement: 起動しない誤りは、時間切れとしてしか現れない。
   return new Promise((resolve) => {
     // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
     execFile(file, args, { cwd, env }, (error, stdout) => {
@@ -88,9 +89,10 @@ async function runGit(
   const searchPath = Object.entries(env)
     .filter(([name]) => name.toUpperCase() === 'PATH')
     .flatMap(([, value]) => String(value).split(delimiter));
+  const inherited = environmentForGit(env);
   for (const directory of searchPath.filter((entry) => isAbsolute(entry))) {
     // ディレクトリでない項目などは、起動する前に例外になる。
-    const result = await execute(join(directory, 'git'), cwd, environmentForGit(env), args).catch(
+    const result = await execute(join(directory, 'git'), cwd, inherited, args).catch(
       () => undefined,
     );
     if (result && typeof result.code !== 'string') return result;
