@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { expect } from 'vitest';
-import { runCli as unboundedCli, type CliContext } from '../src/index.ts';
-import { createCli as createUnboundedCli } from '../src/run-cli.ts';
+import type { CliContext } from '../src/index.ts';
 
 /** 書かれたものを溜める出力先。 */
 export class Sink extends Writable {
@@ -15,21 +14,6 @@ export class Sink extends Writable {
     done();
   }
 }
-
-/** 終わらない誤りを、時間切れではなく値の違いとして見つける。 */
-export function withinTime<T>(result: Promise<T>): Promise<T | 'still pending'> {
-  return Promise.race([
-    result,
-    new Promise<'still pending'>((resolve) => setTimeout(resolve, 3000, 'still pending')),
-  ]);
-}
-const bounded =
-  (cli: typeof unboundedCli) =>
-  (...request: Parameters<typeof cli>) =>
-    withinTime(cli(...request));
-export const runCli = bounded(unboundedCli);
-export const createCli = (...table: Parameters<typeof createUnboundedCli>) =>
-  bounded(createUnboundedCli(...table));
 
 export function emptyWorkspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'cli-'));

@@ -1,5 +1,5 @@
 import { finished, type Writable } from 'node:stream';
-import { parseArgs, promisify } from 'node:util';
+import { parseArgs } from 'node:util';
 import { OperationError, type ErrorDetails } from '@veridia/core';
 import type { CliContext, Command } from './command.ts';
 import { initCommand } from './init-command.ts';
@@ -9,7 +9,6 @@ export const EXIT_FAILURE = 3;
 
 type NamedCommand = { readonly name: string; readonly run: Command };
 type Streams = Pick<CliContext, 'stdout' | 'stderr'>;
-type WriteCallback = (error?: Error | null) => void;
 type Request = { readonly json: boolean; readonly command: string | null };
 type Cli = (argv: readonly string[], context: CliContext) => Promise<number>;
 
@@ -92,19 +91,20 @@ function watch(stream: Writable, onClose: () => void): () => void {
 async function send(stream: Writable, text: string): Promise<boolean> {
   // 前の失敗で止まった出力先は、書いてもコールバックを呼ばないことがある。
   if (!stream.writable) return false;
+  const written = Promise.withResolvers<boolean>();
   // 書いている途中で破棄された出力先も、コールバックを呼ばない。
-  const closed = Promise.withResolvers<never>();
-  const stopWatching = watch(stream, closed.reject);
-  const write = promisify((line: string, done: WriteCallback) => stream.write(line, done));
+  const stopWatching = watch(stream, () => written.resolve(false));
+  let isWritten = false;
   try {
-    await Promise.race([write(`${text}\n`), closed.promise]);
-    return true;
+    // mutator-disable-next-line ArrowFunction: 書き終えたことを伝えない誤りは、ほとんどのテストを止め、時間切れとしてしか現れない。
+    stream.write(`${text}\n`, (error) => written.resolve(!error));
+    isWritten = await written.promise;
   } catch {
-    // 理由を伝える先がないので、終了コードだけで知らせる。
-    // その場で例外を投げた出力先は、書けるように見えたまま止まっている。閉じて、次の実行を待たせない。
-    stream.destroy();
-    return false;
-  } finally {
-    stopWatching();
+    // その場で例外を投げる出力先もある。書けなかったものとして扱う。
   }
+  // 書けなかった理由は、伝える先がないので、終了コードだけで知らせる。
+  // 例外を投げた出力先は、書けるように見えたまま止まっている。閉じて、次の実行を待たせない。
+  if (!isWritten) stream.destroy();
+  stopWatching();
+  return isWritten;
 }

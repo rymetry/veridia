@@ -5,7 +5,8 @@ import { Writable } from 'node:stream';
 import { expect, test } from 'vitest';
 import { OperationError } from '@veridia/core';
 import type { Command, CliContext } from '../src/command.ts';
-import { contextFor, createCli, emptyWorkspace, parseLine, repository, runCli } from './streams.ts';
+import { createCli, runCli } from '../src/run-cli.ts';
+import { contextFor, emptyWorkspace, parseLine, repository } from './streams.ts';
 
 async function run(cwd: string, ...argv: string[]) {
   const context = contextFor(cwd);
@@ -346,6 +347,8 @@ test.each<[string, () => Writable]>([
   const counts = [];
   for (let round = 0; round < 3; round += 1) {
     expect(await runCli(['init'], context)).toBe(3);
+    // 書けるように見えたままだと、次の実行が、来ない知らせを待ち続けることがある。
+    expect(stopped.writable).toBe(false);
     await settle();
     counts.push(listeners(stopped));
   }
@@ -444,13 +447,27 @@ test.each([['init'], ['unknown']])('outputs that work keep no listener: %s', asy
   expect(both()).toEqual(before);
 });
 
-test.each([
-  ['without a reason', undefined],
-  ['with an error', new Error('gone')],
-])('an output that is destroyed during the write is a failure: %s', async (_, reason) => {
-  const stuck = new Writable({
-    write: () => setImmediate(() => stuck.destroy(reason)),
+test.each<[string, number, (stream: Writable, done: () => void) => void]>([
+  ['written', 0, (_, done) => done()],
+  ['destroyed without a reason', 3, (stream) => stream.destroy()],
+  ['destroyed with an error', 3, (stream) => stream.destroy(new Error('gone'))],
+])('the run waits for the output, and ends as soon as it is %s', async (_, code, end) => {
+  let finish = () => {};
+  const slow = new Writable({
+    write: (_chunk, _encoding, done) => {
+      finish = done;
+    },
   });
-  const context = { ...contextFor(await emptyWorkspace()), stdout: stuck };
-  expect(await runCli(['init'], context)).toBe(3);
+  const done: Command = async () => ({ exitCode: 0, data: {}, text: '' });
+  const cli = createCli([{ name: 'other', run: done }]);
+  const results: number[] = [];
+  // 終わらない誤りも比べて見つけるため、終わるのを待たずに結果を見る。
+  void cli(['other'], { ...contextFor('here'), stdout: slow }).then((result) => {
+    results.push(result);
+  });
+  await settle();
+  expect(results).toEqual([]);
+  end(slow, finish);
+  await settle();
+  expect(results).toEqual([code]);
 });

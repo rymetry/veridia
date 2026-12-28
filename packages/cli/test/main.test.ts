@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { PassThrough, type Writable } from 'node:stream';
 import { expect, test } from 'vitest';
 import { main } from '../src/main.ts';
-import { contextFor, emptyWorkspace, parseLine, repository, Sink, withinTime } from './streams.ts';
+import { contextFor, emptyWorkspace, parseLine, repository, Sink } from './streams.ts';
 
 async function start(
   cwd: () => string,
@@ -79,9 +79,9 @@ async function reportTo(name: 'stdout' | 'stderr', output: Writable) {
   const context = contextFor(await emptyWorkspace());
   const argv = ['node', 'veridia', ...(name === 'stdout' ? ['--json'] : [])];
   const host = { ...context, argv, cwd: () => context.cwd, [name]: output, exitCode: undefined };
-  const ended = await withinTime(main(host as unknown as Parameters<typeof main>[0]));
+  await main(host as unknown as Parameters<typeof main>[0]);
   expect(context.stdout.text + context.stderr.text).toBe('');
-  return ended ?? host.exitCode;
+  return host.exitCode;
 }
 
 test.each(['stdout', 'stderr'] as const)(

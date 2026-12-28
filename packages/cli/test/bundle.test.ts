@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
@@ -88,15 +88,15 @@ test.skipIf(process.platform === 'win32')(
 );
 
 test.skipIf(process.platform === 'win32').each([
-  ['stdout', '"$1" "$2" init --json >> output'],
-  ['stderr', '"$1" "$2" unknown 2>> output'],
+  ['stdout', 'printf %01000d 0; "$1" "$2" init --json', '>'],
+  ['stderr', 'printf %01000d 0 >&2; "$1" "$2" unknown', '2>'],
 ])(
   'the bundle exits with 3 when only a part of its report fits into the file: %s',
-  async (_, command) => {
+  async (_, commands, redirection) => {
     const cwd = await emptyWorkspace();
     // 1つのファイルの大きさを1024バイトまでにする。容量が足りないディスクと同じく、入る分だけが書かれる。
-    await writeFile(join(cwd, 'output'), 'x'.repeat(1000));
-    const script = `ulimit -f 1; ${command}; echo "$?"`;
+    // 先に1000バイトを書いた出力先を、そのまま引き継がせる。追記で開き直すと、macOS では途中まで書かれる状態にならない。
+    const script = `ulimit -f 1; { ${commands}; } ${redirection} output; echo "$?"`;
     const { stdout } = spawnSync('bash', ['-c', script, 'bash', process.execPath, bundle], {
       cwd,
       env,

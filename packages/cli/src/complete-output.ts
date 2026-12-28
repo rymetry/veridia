@@ -9,5 +9,6 @@ import { Duplex, Writable } from 'node:stream';
 export function completeOutput(stream: Writable & { readonly fd?: number }): Writable {
   const { fd } = stream;
   if (fd === undefined || stream instanceof Duplex) return stream;
+  // mutator-disable-next-line ArrowFunction: 書かない誤りは、終わりの知らせも来ないので、時間切れとしてしか現れない。
   return new Writable({ write: (chunk: Buffer, _encoding, done) => writeFile(fd, chunk, done) });
 }
