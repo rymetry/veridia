@@ -7,7 +7,7 @@ import { OperationError } from '@veridia/core';
 import type { Command, CliContext } from '../src/command.ts';
 import { runCli } from '../src/index.ts';
 import { createCli } from '../src/run-cli.ts';
-import { contextFor, emptyWorkspace, parseLine, repository } from './streams.ts';
+import { contextFor, emptyWorkspace, parseLine, repository, withinTime } from './streams.ts';
 
 async function run(cwd: string, ...argv: string[]) {
   const context = contextFor(cwd);
@@ -330,9 +330,6 @@ const listeners = (stream: Writable) => [
 const gone = () => {
   throw new Error('gone');
 };
-/** 終わらない誤りを、時間切れではなく値の違いとして見つける。 */
-const withinTime = (result: Promise<number>) =>
-  Promise.race([result, new Promise((resolve) => setTimeout(resolve, 2000, 'still pending'))]);
 
 test.each<[string, () => Writable]>([
   [

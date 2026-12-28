@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
@@ -77,5 +77,25 @@ test.skipIf(process.platform === 'win32')(
       error: { code: 'INTERNAL' },
     });
     expect(status).toBe('3');
+  },
+);
+
+test.skipIf(process.platform === 'win32').each([
+  ['stdout', '"$1" "$2" init --json >> output'],
+  ['stderr', '"$1" "$2" unknown 2>> output'],
+])(
+  'the bundle exits with 3 when only a part of its report fits into the file: %s',
+  async (_, command) => {
+    const cwd = await emptyWorkspace();
+    // 1つのファイルの大きさを1024バイトまでにする。容量が足りないディスクと同じく、入る分だけが書かれる。
+    await writeFile(join(cwd, 'output'), 'x'.repeat(1000));
+    const script = `ulimit -f 1; ${command}; echo "$?"`;
+    const { stdout } = spawnSync('bash', ['-c', script, 'bash', process.execPath, bundle], {
+      cwd,
+      env,
+      encoding: 'utf8',
+    });
+    expect(stdout).toBe('3\n');
+    expect(await readFile(join(cwd, 'output'))).toHaveLength(1024);
   },
 );

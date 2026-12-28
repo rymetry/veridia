@@ -90,6 +90,7 @@ test('imports in the allow table are accepted', () => {
       'core/src/git-settings.ts': "import 'node:child_process';",
       'cli/src/index.ts':
         "import '@veridia/schema';\nimport '@veridia/formal';\nimport '@veridia/core';\nimport 'node:stream';\nimport 'node:util';",
+      'cli/src/complete-output.ts': "import 'node:fs';",
     }),
   ).toEqual([]);
 });
@@ -114,6 +115,7 @@ test('imports outside the allow table are rejected', () => {
     'core/src/loader.ts': "import 'node:module';\nimport 'node:worker_threads';",
     'core/src/unprefixed.ts': "import 'fs';",
     'cli/src/files.ts': "import 'node:fs/promises';",
+    'cli/src/files-sync.ts': "import 'node:fs';",
     // 安全な書き込みの迂回。
     'core/src/bypass.ts': "import './file-ops.ts';",
     // 存在しないものと循環。
@@ -124,6 +126,7 @@ test('imports outside the allow table are rejected', () => {
   expect(violations).toEqual([
     'no-circular: packages/formal/src/loop-a.ts -> packages/formal/src/loop-b.ts',
     'no-unresolvable: packages/cli/src/missing.ts -> unknown-package',
+    'not-in-allowed: packages/cli/src/files-sync.ts -> fs',
     'not-in-allowed: packages/cli/src/files.ts -> fs/promises',
     'not-in-allowed: packages/cli/src/internal.ts -> packages/core/src/file-ops.ts',
     'not-in-allowed: packages/cli/src/missing.ts -> unknown-package',

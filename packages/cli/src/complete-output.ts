@@ -1,0 +1,13 @@
+import { writeFile } from 'node:fs';
+import { Duplex, Writable } from 'node:stream';
+
+/**
+ * 途中までしか書けなかったことを、失敗として伝える出力先にする。
+ * Node の標準出力は、ファイルに向いていると、容量が足りずに途中で切れても成功と知らせる。
+ * ファイル以外に向いた標準出力は Duplex で、この問題がないので、そのまま使う。
+ */
+export function completeOutput(stream: Writable & { readonly fd?: number }): Writable {
+  const { fd } = stream;
+  if (fd === undefined || stream instanceof Duplex) return stream;
+  return new Writable({ write: (chunk: Buffer, _encoding, done) => writeFile(fd, chunk, done) });
+}

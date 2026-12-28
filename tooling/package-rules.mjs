@@ -23,5 +23,10 @@ export const PACKAGE_RULES = {
       'git-settings.ts': ['node:child_process'],
     },
   },
-  cli: { packages: ['schema', 'formal', 'core'], modules: ['node:stream', 'node:util'] },
+  cli: {
+    packages: ['schema', 'formal', 'core'],
+    modules: ['node:stream', 'node:util'],
+    // 起動した側が渡した標準出力に書くためだけに使う。
+    files: { 'complete-output.ts': ['node:fs'] },
+  },
 };

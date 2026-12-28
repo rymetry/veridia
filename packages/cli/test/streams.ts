@@ -15,6 +15,14 @@ export class Sink extends Writable {
   }
 }
 
+/** 終わらない誤りを、時間切れではなく値の違いとして見つける。 */
+export function withinTime<T>(result: Promise<T>): Promise<T | 'still pending'> {
+  return Promise.race([
+    result,
+    new Promise<'still pending'>((resolve) => setTimeout(resolve, 2000, 'still pending')),
+  ]);
+}
+
 export function emptyWorkspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'cli-'));
 }

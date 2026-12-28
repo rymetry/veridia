@@ -1,7 +1,9 @@
-import { readdir } from 'node:fs/promises';
+import { open, readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PassThrough, type Writable } from 'node:stream';
 import { expect, test } from 'vitest';
 import { main } from '../src/main.ts';
-import { contextFor, emptyWorkspace, parseLine, repository } from './streams.ts';
+import { contextFor, emptyWorkspace, parseLine, repository, Sink, withinTime } from './streams.ts';
 
 async function start(
   cwd: () => string,
@@ -52,4 +54,45 @@ test('a working directory that is gone is a failure, as text and as JSON', async
     command: null,
     error: { code: 'INTERNAL', message: 'uv_cwd', details: {} },
   });
+});
+
+/** 使い方の誤りを、output に報告させる。もう一方の出力先には何も書かれない。 */
+async function reportTo(name: 'stdout' | 'stderr', output: Writable) {
+  const context = contextFor(await emptyWorkspace());
+  const argv = ['node', 'veridia', ...(name === 'stdout' ? ['--json'] : [])];
+  const host = { ...context, argv, cwd: () => context.cwd, [name]: output, exitCode: undefined };
+  const ended = await withinTime(main(host as unknown as Parameters<typeof main>[0]));
+  expect(context.stdout.text + context.stderr.text).toBe('');
+  return ended ?? host.exitCode;
+}
+
+test.each(['stdout', 'stderr'] as const)(
+  '%s that is a file gets the whole report, or the run fails',
+  async (name) => {
+    const path = join(await emptyWorkspace(), 'report');
+    const run = async (flags: string) => {
+      const file = await open(path, flags);
+      // Node の出力先は、途中までしか書けなくても成功と知らせる。書く役は任せない。
+      const output = Object.assign(new Sink(), { fd: file.fd });
+      const code = await reportTo(name, output);
+      await file.close();
+      return { code, writtenByNode: output.text };
+    };
+    const written = { code: 2, writtenByNode: '' };
+    expect([await run('w'), await run('a')]).toEqual([written, written]);
+    const [first, ...rest] = (await readFile(path, 'utf8')).split('\n');
+    expect(first).toContain('USAGE');
+    expect(rest).toEqual([first, '']);
+    expect(await run('r')).toEqual({ code: 3, writtenByNode: '' });
+  },
+);
+
+test('an output that is not a file is written to as it is', async () => {
+  const path = join(await emptyWorkspace(), 'report');
+  const file = await open(path, 'w');
+  const pipe = Object.assign(new PassThrough({ encoding: 'utf8' }), { fd: file.fd });
+  expect(await reportTo('stdout', pipe)).toBe(2);
+  await file.close();
+  expect(parseLine(pipe.read())).toMatchObject({ error: { code: 'USAGE' } });
+  expect(await readFile(path, 'utf8')).toBe('');
 });
