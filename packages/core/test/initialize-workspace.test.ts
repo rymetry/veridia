@@ -57,6 +57,17 @@ test('an empty workspace gets every directory and setting, and a second run chan
   expect(await everything(root)).toEqual(INITIALIZED);
 });
 
+test('empty files count as files that the user made', async () => {
+  const root = await repositoryWith({ '.gitignore': '', 'qa/project.yaml': '' });
+  expect(await initialize(root)).toEqual([
+    { path: '.gitignore', status: 'updated' },
+    { path: '.gitattributes', status: 'created' },
+    { path: 'qa/.gitattributes', status: 'created' },
+    { path: 'qa/project.yaml', status: 'unchanged' },
+  ]);
+  expect(await everything(root)).toEqual({ ...INITIALIZED, 'qa/project.yaml': '' });
+});
+
 test('what the user wrote is kept, and only missing lines are added', async () => {
   const mine = {
     '.gitignore': 'dist/\n!/.veridia/keep\n',
@@ -228,6 +239,18 @@ test('a failure in the second step reports the files of both steps, and leaves n
   vi.restoreAllMocks();
   await initialize(root);
   expect(await everything(root)).toEqual(INITIALIZED);
+});
+
+test('a failure in the second step does not claim files that the first step left as they were', async () => {
+  const root = await repositoryWith({});
+  await initialize(root);
+  await rm(join(root, '.gitattributes'));
+  vi.spyOn(nodeFileOps, 'wait').mockResolvedValue();
+  vi.spyOn(nodeFileOps, 'rename').mockRejectedValue(new Error('EPERM'));
+  await expect(initialize(root)).rejects.toMatchObject({
+    code: 'WRITE_FAILED',
+    details: { applied: [], leftovers: [] },
+  });
 });
 
 test('what the second step could not remove is reported', async () => {

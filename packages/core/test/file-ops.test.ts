@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmod, chown, mkdir, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,12 @@ test('entries are told apart without following links', async () => {
   const names = ['file', 'directory', 'link', 'broken', 'absent'];
   const kinds = await Promise.all(names.map((name) => ops.kind(join(root, name))));
   expect(kinds).toEqual(['file', 'directory', 'other', 'other', 'absent']);
+});
+
+test.skipIf(onWindows)('a pipe is not taken for a file or a directory', async () => {
+  const pipe = join(await emptyWorkspace(), 'pipe');
+  execFileSync('mkfifo', [pipe]);
+  expect(await ops.kind(pipe)).toBe('other');
 });
 
 test.skipIf(onWindows)('an error other than absence is not taken for absence', async () => {
@@ -86,13 +93,14 @@ describe.skipIf(onWindows)('permissions', () => {
 
   test('a new file follows the umask, and a replacement keeps the mode whatever the umask', async () => {
     const root = await workspaceWith({ old: 'x' });
-    await chmod(join(root, 'old'), 0o666);
+    // 権限だけを引き継ぐ。実行する人を切り替える印（0o4000）は引き継がない。
+    await chmod(join(root, 'old'), 0o4767);
     const attributes = await ops.attributes(join(root, 'old'));
-    expect(attributes).toEqual({ mode: 0o666, uid: process.getuid!(), gid: expect.any(Number) });
+    expect(attributes).toEqual({ mode: 0o767, uid: process.getuid!(), gid: expect.any(Number) });
     await ops.writeNew(join(root, 'new'), content, undefined);
     await ops.writeNew(join(root, 'replacement'), content, attributes);
     expect((await stat(join(root, 'new'))).mode & 0o777).toBe(0o640);
-    expect((await stat(join(root, 'replacement'))).mode & 0o777).toBe(0o666);
+    expect((await stat(join(root, 'replacement'))).mode & 0o7777).toBe(0o767);
   });
 
   test.runIf(isRoot)('root does not take over the file of another user or group', async () => {

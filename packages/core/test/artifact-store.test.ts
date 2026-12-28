@@ -1,4 +1,4 @@
-import { chmod, mkdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
 import { createArtifactStore, openInitialStore, type InitialStore } from '../src/artifact-store.ts';
@@ -156,14 +156,17 @@ test('a listing is sorted, ignores hidden names, and reports what does not follo
     'qa/features/.veridia-tmp-x': '',
     'qa/features/請求.yaml': '',
     'qa/features/img/logo.png': '',
+    // 順番は、利用者の言語によらない。大文字が先になる。
+    'qa/features/Z.yaml': '',
   });
+  await symlink(await emptyWorkspace(), join(root, 'qa/features/link.yaml'), 'junction');
   // 一覧の順番は、ファイルシステムによって変わる。
   const names = async (path: string) => (await nodeFileOps.names(path)).sort().reverse();
   const store = await createArtifactStore(root, { ...nodeFileOps, names }, () => true);
   expect(await store.list('qa/features')).toEqual({
     path: 'qa/features',
-    files: [a, b],
-    unexpected: ['qa/features/img', 'qa/features/請求.yaml'],
+    files: ['qa/features/Z.yaml', a, b],
+    unexpected: ['qa/features/img', 'qa/features/link.yaml', 'qa/features/請求.yaml'],
   });
   expect(await store.list('qa/defects')).toEqual({ path: 'qa/defects', files: [], unexpected: [] });
 });
@@ -213,6 +216,18 @@ test('an empty change does nothing', async () => {
   const { root, store } = await storeWith();
   expect(await store.apply({ writes: [] })).toEqual([]);
   expect(await everything(root)).toEqual(UNTOUCHED);
+});
+
+test('a directory is not made through a link', async () => {
+  const outside = await emptyWorkspace();
+  const root = await workspaceWith({ 'qa/project.yaml': '' });
+  await symlink(outside, join(root, 'qa/generated'), 'junction');
+  const store = await openInitialStore(root);
+  await expect(store.apply({ writes: [] }, ['qa/generated/specs'])).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: 'qa/generated' },
+  });
+  expect(await everything(outside)).toEqual({});
 });
 
 test.skipIf(onWindows)('a replaced file keeps its mode', async () => {
@@ -476,6 +491,11 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
   ],
   ['a listing that lost a file', (root) => rm(join(root, b)), 'qa/features'],
   [
+    'a listing where a file got another name',
+    (root) => rename(join(root, b), join(root, 'qa/features/c.yaml')),
+    'qa/features',
+  ],
+  [
     'a listing where a file became a directory',
     async (root) => {
       await rm(join(root, b));
@@ -621,6 +641,18 @@ test('directories that someone else made or uses are not removed', async () => {
     'qa/defects': null,
     'qa/defects/theirs.yaml': 'theirs',
   });
+});
+
+test('an empty directory that was there before stays after a failure', async () => {
+  const root = await workspaceWith(INITIAL);
+  await mkdir(join(root, 'qa/decisions'));
+  const ops = { ...nodeFileOps, wait: async () => {}, rename: failWith('EPERM') };
+  const store = await createArtifactStore(root, ops, () => true);
+  const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
+  await expect(store.apply({ writes }, ['qa/decisions', 'qa/defects'])).rejects.toMatchObject({
+    code: 'WRITE_FAILED',
+  });
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, 'qa/decisions': null });
 });
 
 test('a workspace that disappeared is not made again', async () => {

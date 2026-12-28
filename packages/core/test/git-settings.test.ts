@@ -155,6 +155,16 @@ test('the settings of the person who runs it count, wherever they are', async ()
   }
 });
 
+test.each(['ident', 'filter=lfs', 'working-tree-encoding=UTF-16LE'])(
+  'an attribute that only the person who runs it set, and that changes the bytes, is reported: %s',
+  async (attribute) => {
+    const home = await workspaceWith({ 'config/git/attributes': `*.md ${attribute}\n` });
+    expect(
+      await inspectGitSettings(await effectiveRepositoryWith(''), gitEnvironment(home)),
+    ).toEqual({ ...EFFECTIVE, bytesPreserved: 'overridden' });
+  },
+);
+
 test.each([
   ['GIT_DIR', '.'],
   ['GIT_COMMON_DIR', '.'],

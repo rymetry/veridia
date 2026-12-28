@@ -53,6 +53,7 @@ test.each([
       'qa/features/con',
       'qa/features/prn.a.b',
       'qa/features/Aux',
+      'qa/features/com0',
       'qa/features/com1',
       'qa/features/lpt9.md',
       'qa/features/a.',
