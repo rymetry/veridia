@@ -1,5 +1,6 @@
 {
   "include": ["packages/*/src/**/*.ts"],
   "vitestConfig": "tooling/mutation/vitest.config.ts",
+  "typecheckTsconfig": "tooling/mutation/tsconfig.json",
   "arid": false
 }

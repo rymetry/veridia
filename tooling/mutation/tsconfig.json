@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  // 使われない名前や届かない行が残るだけの変異を、型の誤りとして外さず、テストで試す。
+  "compilerOptions": { "noUnusedLocals": false, "allowUnreachableCode": true }
+}
