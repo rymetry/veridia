@@ -75,7 +75,7 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: { tsconfigRootDir: import.meta.dirname },
       // 使ってよいグローバルの許可表。ここにない名前は no-undef が拒否する。
-      globals: { Buffer: 'readonly', structuredClone: 'readonly' },
+      globals: { Buffer: 'readonly' },
     },
     linterOptions: { noInlineConfig: true },
     rules: {

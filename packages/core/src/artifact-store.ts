@@ -82,6 +82,25 @@ function isSame(one: Uint8Array | undefined, other: Uint8Array | undefined): boo
   return Buffer.from(one).equals(other);
 }
 
+function copyFile({ path, bytes }: FileSnapshot): FileSnapshot {
+  return { path, bytes: bytes && Buffer.from(bytes) };
+}
+
+function copyListing({ path, files, unexpected }: DirectorySnapshot): DirectorySnapshot {
+  return { path, files: [...files], unexpected: [...unexpected] };
+}
+
+/** 書き終える前に呼び出し側が変えても、確かめたとおりのものを書くための写し。 */
+function copyChanges({ writes, basis = [] }: ChangeSet): Required<ChangeSet> {
+  return {
+    writes: writes.map(({ before, bytes }) => ({
+      before: copyFile(before),
+      bytes: Buffer.from(bytes),
+    })),
+    basis: basis.map((each) => ('files' in each ? copyListing(each) : copyFile(each))),
+  };
+}
+
 /** written のファイルは比べない。 */
 function isSameListing(
   one: DirectorySnapshot,
@@ -245,8 +264,7 @@ export async function createArtifactStore(
       return paths.findLast((_, depth) => kinds[depth] !== 'absent');
     },
     async apply(changeSet, initial = []) {
-      // 写しを取る。書き終える前に呼び出し側が変えても、確かめたとおりのものを書く。
-      const { writes, basis = [] } = structuredClone(changeSet);
+      const { writes, basis } = copyChanges(changeSet);
       const directories = [...initial];
       for (const { before } of writes) {
         if (!isWritable(before.path)) {
