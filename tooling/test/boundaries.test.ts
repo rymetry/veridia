@@ -73,8 +73,10 @@ function cruise(files: Readonly<Record<string, string>>): string[] {
     { cwd: root, encoding: 'utf8' },
   );
   expect(stderr).toBe('');
-  const violations: { from: string; to: string; rule: { name: string } }[] =
+  const violations: { from: string; to: string; rule: { name: string; severity: string } }[] =
     JSON.parse(stdout).summary.violations;
+  // error でない違反は、見つかっても pnpm lint が成功する。
+  expect(violations.filter(({ rule }) => rule.severity !== 'error')).toEqual([]);
   return violations.map(({ from, to, rule }) => `${rule.name}: ${from} -> ${to}`).sort();
 }
 
@@ -207,6 +209,10 @@ test.each([
   ['a comment that turns a rule off', '/* eslint-disable */\nprocess.exit(1);', 'no-undef'],
 ])('source code may not use %s', async (_, code, rule) => {
   expect(new Set(await lint('packages/cli/src/probe.ts', code))).toContain(rule);
+});
+
+test.each(packages)('the source of every package is checked: %s', async (name) => {
+  expect(await lint(`packages/${name}/src/probe.ts`, 'process.exit(1);')).toEqual(['no-undef']);
 });
 
 test('every source file has a name that the checks cover', () => {

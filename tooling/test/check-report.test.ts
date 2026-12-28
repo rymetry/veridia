@@ -109,11 +109,13 @@ test('every problem of every file is reported on one line', () => {
 });
 
 test('of the records of one mutant and one test, the last one counts', () => {
-  const [old, other, latest] = [
+  const [old, otherTest, otherMutant, latest] = [
     record(['AssertionError']),
     record(['Error'], { test: 'x.test.ts#second' }),
+    record(['Error'], { mutant: 'm2' }),
     record(['TypeError']),
   ];
-  expect(parseKillRecords(formatKillRecords([old, other, latest]))).toEqual([latest, other]);
+  const records = parseKillRecords(formatKillRecords([old, otherTest, otherMutant, latest]));
+  expect(records).toEqual([latest, otherTest, otherMutant]);
   expect(parseKillRecords('')).toEqual([]);
 });
