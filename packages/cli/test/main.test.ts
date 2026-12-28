@@ -126,4 +126,12 @@ test('an output that has its own way of writing is written to as it is', async (
   expect(captured.text).toMatch(/^captured USAGE/);
   await file.close();
   expect(await readFile(path, 'utf8')).toBe('');
+  // 書き始めるまで開かず、それまでは番号を答えられない出力先。
+  const unopened = Object.defineProperty(new Sink(), 'fd', {
+    get: () => {
+      throw new Error('File is not open');
+    },
+  });
+  expect(await reportTo('stdout', unopened)).toBe(2);
+  expect(parseLine(unopened.text)).toMatchObject({ error: { code: 'USAGE' } });
 });

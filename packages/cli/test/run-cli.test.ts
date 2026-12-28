@@ -323,6 +323,41 @@ test.each(REQUESTS)('an output that throws at once is a failure: %s %s', async (
   expect(await runCli(argv.filter(Boolean), context)).toBe(3);
 });
 
+/** name を読むと例外になる出力先。from 回目までは読める。 */
+function unreadable(name: string, from = 0): Writable {
+  const stream = new Writable({ write: (_chunk, _encoding, done) => done() });
+  const value: unknown = Reflect.get(stream, name);
+  let reads = 0;
+  return Object.defineProperty(stream, name, {
+    get: () => {
+      reads += 1;
+      if (reads > from) throw new Error('gone');
+      return value;
+    },
+  });
+}
+
+test.each([
+  ['writable', 0],
+  // 見張り始めるときには読めて、書く直前に読めなくなる。
+  ['writable', 1],
+  ['_isStdio', 0],
+  ['write', 0],
+  ['on', 0],
+] as const)(
+  'an output whose %s cannot be read is a failure, never an exception: from %i',
+  async (name, from) => {
+    for (const argv of REQUESTS) {
+      const context = {
+        ...contextFor(await emptyWorkspace()),
+        stdout: unreadable(name, from),
+        stderr: unreadable(name, from),
+      };
+      expect(await runCli(argv, context)).toBe(3);
+    }
+  },
+);
+
 const listeners = (stream: Writable) => [
   stream.listenerCount('error'),
   stream.listenerCount('close'),

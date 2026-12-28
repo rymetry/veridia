@@ -19,8 +19,9 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
     const json = argv.includes('--json');
     let command: string | null = null;
     // 出力先は、コマンドが動いている間に壊れることもある。
-    const watches = [context.stdout, context.stderr].map((stream) => watch(stream, () => {}));
+    const watches: (() => void)[] = [];
     try {
+      for (const stream of [context.stdout, context.stderr]) watches.push(watch(stream, () => {}));
       const { name, run } = selectCommand(commands, argv);
       command = name;
       const { exitCode, data, text } = await run(context);
@@ -76,28 +77,39 @@ function parsePositionals(argv: readonly string[]): readonly string[] {
   }
 }
 
+/** 状態を読むだけで例外を投げる出力先は、書けないものとして扱う。 */
+function canWrite(stream: Writable): boolean {
+  try {
+    return stream.writable;
+  } catch {
+    return false;
+  }
+}
+
 /** 出力先の失敗を受け取り、異常終了にしない。見張りをやめる関数を返す。 */
 function watch(stream: Writable, onClose: () => void): () => void {
   // 渡されたときにもう書けない出力先の失敗は、それまでに使っていた側のもの。見張ると、実行のたびに受け手が溜まる。
-  if (!stream.writable) return () => {};
+  if (!canWrite(stream)) return () => {};
   const stopWatching = finished(stream, onClose);
   return () => {
     // 閉じた出力先からは、後で error イベントが届くことがある。受け手がいないとプロセスが落ちるので、見張り続ける。
     // process.stdout は閉じても書ける状態に戻る。見張り続けると、実行のたびに受け手が溜まる。
-    if (stream.writable) stopWatching();
+    if (canWrite(stream)) stopWatching();
   };
 }
 
 /** 書けたかどうかを返す。 */
 async function send(stream: Writable, text: string): Promise<boolean> {
   // 前の失敗で止まった出力先は、書いてもコールバックを呼ばないことがある。
-  if (!stream.writable) return false;
-  const output = completeOutput(stream);
+  if (!canWrite(stream)) return false;
   const written = Promise.withResolvers<boolean>();
-  // 書いている途中で破棄された出力先も、コールバックを呼ばない。
-  const stopWatching = watch(output, () => written.resolve(false));
+  let output = stream;
+  let stopWatching = () => {};
   let isWritten = false;
   try {
+    output = completeOutput(stream);
+    // 書いている途中で破棄された出力先も、コールバックを呼ばない。
+    stopWatching = watch(output, () => written.resolve(false));
     // mutator-disable-next-line ArrowFunction: 書き終えたことを伝えない誤りは、ほとんどのテストを止め、時間切れとしてしか現れない。
     output.write(`${text}\n`, (error) => written.resolve(!error));
     isWritten = await written.promise;
