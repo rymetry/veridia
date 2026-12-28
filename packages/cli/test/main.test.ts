@@ -56,6 +56,24 @@ test('a working directory that is gone is a failure, as text and as JSON', async
   });
 });
 
+test.each(['stdin', 'stdout', 'stderr'] as const)(
+  'a process whose %s cannot be opened fails, and nothing is written',
+  async (name) => {
+    const context = contextFor(await emptyWorkspace());
+    const host = { ...context, argv: ['node', 'veridia', 'init'], cwd: () => context.cwd };
+    const broken = Object.defineProperty({ ...host, exitCode: undefined }, name, {
+      // 端末が閉じた後で初めて読み出すと、Node がここで例外を投げる。
+      get: () => {
+        throw new Error('ERR_TTY_INIT_FAILED');
+      },
+    });
+    await main(broken as unknown as Parameters<typeof main>[0]);
+    expect(broken.exitCode).toBe(3);
+    expect(context.stderr.text).toBe(name === 'stdin' ? 'INTERNAL: ERR_TTY_INIT_FAILED\n' : '');
+    expect(await readdir(context.cwd)).toEqual([]);
+  },
+);
+
 /** 使い方の誤りを、output に報告させる。もう一方の出力先には何も書かれない。 */
 async function reportTo(name: 'stdout' | 'stderr', output: Writable) {
   const context = contextFor(await emptyWorkspace());

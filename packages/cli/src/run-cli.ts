@@ -5,7 +5,7 @@ import type { CliContext, Command } from './command.ts';
 import { initCommand } from './init-command.ts';
 
 const EXIT_USAGE = 2;
-const EXIT_FAILURE = 3;
+export const EXIT_FAILURE = 3;
 
 type NamedCommand = { readonly name: string; readonly run: Command };
 type Streams = Pick<CliContext, 'stdout' | 'stderr'>;

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { emptyWorkspace, parseLine, repository } from './streams.ts';
@@ -56,6 +56,13 @@ test('the bundle exits with 2 for a usage error', async () => {
     stderr: 'USAGE: 使い方: veridia init [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test.skipIf(process.platform === 'win32')('the bundle can be started by its name', async () => {
+  const cwd = await emptyWorkspace();
+  const path = [dirname(process.execPath), PATH].join(delimiter);
+  const { error, status } = spawnSync(bundle, ['unknown'], { cwd, env: { ...env, PATH: path } });
+  expect({ error, status }).toEqual({ error: undefined, status: 2 });
 });
 
 test.skipIf(process.platform === 'win32')(
