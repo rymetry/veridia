@@ -91,7 +91,7 @@ test.each(['stdout', 'stderr'] as const)(
     const run = async (flags: string) => {
       const file = await open(path, flags);
       // Node の出力先は、途中までしか書けなくても成功と知らせる。書く役は任せない。
-      const output = Object.assign(new Sink(), { fd: file.fd });
+      const output = Object.assign(new Sink(), { fd: file.fd, _isStdio: true });
       const code = await reportTo(name, output);
       await file.close();
       return { code, writtenByNode: output.text };
@@ -106,16 +106,24 @@ test.each(['stdout', 'stderr'] as const)(
   },
 );
 
-test('an output that is not a file is written to as it is', async () => {
+test('an output that has its own way of writing is written to as it is', async () => {
   const path = join(await emptyWorkspace(), 'report');
   const file = await open(path, 'w');
-  const pipe = Object.assign(new PassThrough({ encoding: 'utf8' }), { fd: file.fd });
+  const { fd } = file;
+  // 標準出力がファイル以外に向いているとき。
+  const pipe = Object.assign(new PassThrough({ encoding: 'utf8' }), { fd, _isStdio: true });
   expect(await reportTo('stdout', pipe)).toBe(2);
-  await file.close();
   expect(parseLine(pipe.read())).toMatchObject({ error: { code: 'USAGE' } });
+  // 呼び出し側が、書く位置や量を自分で決めている出力先。
+  const own = Object.assign(new Sink(), { fd });
+  expect(await reportTo('stdout', own)).toBe(2);
+  expect(parseLine(own.text)).toMatchObject({ error: { code: 'USAGE' } });
+  // 出力を横取りするために、標準出力の write を差し替えたとき。
+  const captured = Object.assign(new Sink(), { fd, _isStdio: true });
+  const write = captured.write.bind(captured);
+  captured.write = (chunk: string, ...rest: any[]) => write(`captured ${chunk}`, ...rest);
+  expect(await reportTo('stderr', captured)).toBe(2);
+  expect(captured.text).toMatch(/^captured USAGE/);
+  await file.close();
   expect(await readFile(path, 'utf8')).toBe('');
-  // まだ開いていないものなど、番号を持たないこともある。
-  const unopened = Object.assign(new Sink(), { fd: null });
-  expect(await reportTo('stdout', unopened)).toBe(2);
-  expect(parseLine(unopened.text)).toMatchObject({ error: { code: 'USAGE' } });
 });
