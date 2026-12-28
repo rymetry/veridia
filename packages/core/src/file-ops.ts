@@ -100,9 +100,12 @@ export const nodeFileOps: FileOps = {
       }
       await handle.writeFile(bytes);
       await handle.sync();
-    } finally {
-      await handle.close();
+    } catch (error) {
+      // 続けて閉じるのにも失敗したら、書けなかった理由のほうを伝える。このファイルは、呼び出し側が消す。
+      await handle.close().catch(() => {});
+      throw error;
     }
+    await handle.close();
   },
   rename: (from, to) => rename(from, to),
   remove: (path) => rm(path, { force: true }),

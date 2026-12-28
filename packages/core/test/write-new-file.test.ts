@@ -124,3 +124,12 @@ test.each([
   await expect(nodeFileOps.writeNew('new', content, attributes)).rejects.toBe(error);
   expect(calls.map(([call]) => call)).toEqual(expected);
 });
+
+test('a failure to close is reported, unless there is an earlier failure to report', async () => {
+  const [full, broken] = [failure('ENOSPC'), failure('EIO')];
+  fakeFile({ uid: 11, gid: 22 }, { close: [broken] });
+  await expect(nodeFileOps.writeNew('new', content, undefined)).rejects.toBe(broken);
+  fakeFile({ uid: 11, gid: 22 }, { writeFile: [full], close: [broken] });
+  await expect(nodeFileOps.writeNew('new', content, undefined)).rejects.toBe(full);
+  expect(calls.map(([name]) => name)).toEqual(['open', 'writeFile', 'close']);
+});
