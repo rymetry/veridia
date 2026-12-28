@@ -92,14 +92,14 @@ test.each([
 );
 
 test.each([
-  ['EPERM', []],
-  ['EINVAL', []],
-  ['EPERM', [failure('EPERM')]],
-  ['EINVAL', [failure('EINVAL')]],
+  ['the owner', 'EPERM', 1],
+  ['the owner', 'EINVAL', 1],
+  ['the owner and the group', 'EPERM', 2],
+  ['the owner and the group', 'EINVAL', 2],
 ])(
-  'when the owner cannot be changed (%s), the group is still tried, and the file is written',
-  async (code, second) => {
-    fakeFile({ uid: 33, gid: 44 }, { chown: [failure(code), ...second] });
+  'when %s cannot be changed (%s), the group is still tried, and the file is written',
+  async (_, code, times) => {
+    fakeFile({ uid: 33, gid: 44 }, { chown: Array.from({ length: times }, () => failure(code)) });
     await nodeFileOps.writeNew('new', content, attributes);
     expect(calls).toEqual([
       ['open', 'new', 'wx', 0o600],

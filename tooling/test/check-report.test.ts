@@ -1,8 +1,19 @@
 import { expect, test } from 'vitest';
-import { findProblems, type MutationReport } from '../mutation/check-report.ts';
-import { formatKillRecords, parseKillRecords, type KillRecord } from '../mutation/kill-reasons.ts';
+import {
+  findAccidentalKills,
+  findProblems,
+  replaceMutants,
+  type Mutant,
+  type MutationReport,
+} from '../mutation/check-report.ts';
+import {
+  findRepeated,
+  formatKillRecords,
+  namesOf,
+  parseKillRecords,
+  type KillRecord,
+} from '../mutation/kill-reasons.ts';
 
-type Mutant = MutationReport['files'][string]['mutants'][number];
 const FILE = 'packages/core/src/a.ts';
 
 function mutant(status: string, rest: Partial<Mutant> = {}): Mutant {
@@ -18,10 +29,14 @@ function mutant(status: string, rest: Partial<Mutant> = {}): Mutant {
   };
 }
 const reportOf = (...mutants: Mutant[]): MutationReport => ({ files: { [FILE]: { mutants } } });
-const record = (errors: string[], rest: Partial<KillRecord> = {}): KillRecord => ({
+/** errors は、原因を持たない例外の名前か、外側から原因までの名前。 */
+const record = (
+  errors: readonly (string | string[])[],
+  rest: Partial<KillRecord> = {},
+): KillRecord => ({
   mutant: 'm1',
   test: 'x.test.ts#first',
-  errors,
+  errors: errors.map((names) => [names].flat()),
   ...rest,
 });
 const NO_RECORD =
@@ -73,8 +88,12 @@ test.each([
     'an assertion of another test',
     [record(['TypeError']), record(['AssertionError'], { test: 'x.test.ts#second' })],
   ],
+  ['an error of the code with a cause', [record([['Error', 'Error']])]],
+  // 例外を期待と比べた結果。
+  ['an assertion about an accident', [record([['AssertionError', 'Error', 'TypeError']])]],
 ])('a mutant that %s detected is not a problem', (_, records) => {
   expect(findProblems(reportOf(killed), records)).toEqual([]);
+  expect(findAccidentalKills([killed], records)).toEqual([]);
 });
 
 test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'])(
@@ -83,8 +102,51 @@ test.each(['EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeErro
     expect(findProblems(reportOf(killed), [record([name])])).toEqual(
       problem(`組み込みの例外（${name}）で落ちただけです。`),
     );
+    expect(findAccidentalKills([killed], [record([name])])).toEqual([killed]);
   },
 );
+
+test('a built-in error counts as one, also when the code wrapped it', () => {
+  const wrapped = [record([['Error', 'Error', 'TypeError'], 'RangeError'])];
+  expect(findProblems(reportOf(killed), wrapped)).toEqual(
+    problem(
+      '組み込みの例外（Error の原因は Error の原因は TypeError, RangeError）で落ちただけです。',
+    ),
+  );
+  expect(findAccidentalKills([killed], wrapped)).toEqual([killed]);
+});
+
+test('only what a built-in error stopped is tried with the other tests', () => {
+  const accident = record(['TypeError']);
+  expect(findAccidentalKills([{ ...killed, status: 'Survived' }], [accident])).toEqual([]);
+  expect(findAccidentalKills([killed], [])).toEqual([]);
+  expect(findAccidentalKills([killed], [record([''])])).toEqual([]);
+});
+
+test('only the mutants that were tried again get the new result', () => {
+  const [first, second, third] = ['m1', 'm2', 'm3'].map((id) => mutant('Killed', { id }));
+  const report = {
+    files: { 'a.ts': { mutants: [first!, second!] }, 'b.ts': { mutants: [third!] } },
+  };
+  const again = (id: string) => mutant('Killed', { id, killedBy: ['x.test.ts#second'] });
+  const latest = { files: { 'a.ts': { mutants: [again('m1'), again('m2')] } } };
+  expect(replaceMutants(report, latest, [second!])).toEqual({
+    files: { 'a.ts': { mutants: [first, again('m2')] }, 'b.ts': { mutants: [third] } },
+  });
+  expect(() => replaceMutants(report, latest, [third!])).toThrow('変異 m3 がありません');
+});
+
+test('the names of an error and of its causes are listed from the outside', () => {
+  const error = new Error('outer', { cause: new Error('inner', { cause: new TypeError('x') }) });
+  expect(namesOf(error)).toEqual(['Error', 'Error', 'TypeError']);
+  expect(namesOf(new RangeError('x', { cause: 'text' }))).toEqual(['RangeError']);
+  expect(namesOf({ message: 'thrown as it is' })).toEqual(['']);
+});
+
+test('a name that is used more than once is found', () => {
+  expect(findRepeated(['a', 'b', 'a', 'c', 'b', 'a'])).toEqual(['a', 'b']);
+  expect(findRepeated(['a', 'b'])).toEqual([]);
+});
 
 test.each(['', 'expected 1 to be 2', 'TypeError: x is not a function'])(
   'a detection whose reason is not the name of an error is a problem: %j',

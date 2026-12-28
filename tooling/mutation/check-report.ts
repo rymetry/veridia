@@ -1,6 +1,6 @@
 import type { KillRecord } from './kill-reasons.ts';
 
-type Mutant = {
+export type Mutant = {
   readonly id: string;
   readonly mutatorName: string;
   readonly replacement: string;
@@ -23,6 +23,30 @@ const ACCIDENTAL_ERRORS = new Set([
   'URIError',
 ]);
 
+/** 期待と比べて落ちたのでなければ、組み込みの例外が原因の失敗は、包まれていても偶然とみなす。 */
+function isAccidental([name = '', ...causes]: readonly string[]): boolean {
+  return name !== 'AssertionError' && [name, ...causes].some((each) => ACCIDENTAL_ERRORS.has(each));
+}
+
+/** mutant を検出したテストの例外。名前を正しく記録できていないものは除く。 */
+function errorsOf(mutant: Mutant, records: readonly KillRecord[]): KillRecord['errors'] {
+  return records
+    .filter(({ mutant: id, test }) => id === mutant.id && mutant.killedBy.includes(test))
+    .flatMap((record) => record.errors)
+    .filter(([name = '']) => /^\w*Error$/.test(name));
+}
+
+/** 組み込みの例外だけで落ちた変異。ほかのテストが、期待と比べて検出するかもしれない。 */
+export function findAccidentalKills(
+  mutants: readonly Mutant[],
+  records: readonly KillRecord[],
+): readonly Mutant[] {
+  return mutants.filter((mutant) => {
+    const errors = errorsOf(mutant, records);
+    return mutant.status === 'Killed' && errors.length > 0 && errors.every(isAccidental);
+  });
+}
+
 function findProblem(mutant: Mutant, records: readonly KillRecord[]): string | undefined {
   switch (mutant.status) {
     case 'CompileError':
@@ -32,21 +56,43 @@ function findProblem(mutant: Mutant, records: readonly KillRecord[]): string | u
         ? undefined
         : `除外の理由が書かれていません（${mutant.statusReason ?? '記載なし'}）。`;
     case 'Killed': {
-      const errors = records
-        .filter(({ mutant: id, test }) => id === mutant.id && mutant.killedBy.includes(test))
-        .flatMap((record) => record.errors)
-        .filter((name) => /^\w*Error$/.test(name));
+      const errors = errorsOf(mutant, records);
       // 名前を正しく記録できていなければ、組み込みの例外だけで落ちたことを見分けられない。
       if (errors.length === 0) {
         return 'テストが落ちた理由の記録がありません（中断した結果が残っているときは、.mutator/ を消すと直ります）。';
       }
-      return errors.every((name) => ACCIDENTAL_ERRORS.has(name))
-        ? `組み込みの例外（${errors.join(', ')}）で落ちただけです。`
+      const names = errors.map((chain) => chain.join(' の原因は '));
+      return errors.every(isAccidental)
+        ? `組み込みの例外（${names.join(', ')}）で落ちただけです。`
         : undefined;
     }
     default:
       return `検出されていません（${mutant.status}）。`;
   }
+}
+
+export function mutantsOf(report: MutationReport): readonly Mutant[] {
+  return Object.values(report.files).flatMap((file) => file.mutants);
+}
+
+/** report のうち targets だけを、latest の結果に替える。 */
+export function replaceMutants(
+  report: MutationReport,
+  latest: MutationReport,
+  targets: readonly Mutant[],
+): MutationReport {
+  const ids = new Set(targets.map(({ id }) => id));
+  const results = new Map(mutantsOf(latest).map((mutant) => [mutant.id, mutant]));
+  const files = Object.entries(report.files).map(([file, { mutants }]) => {
+    const replaced = mutants.map((mutant) => {
+      if (!ids.has(mutant.id)) return mutant;
+      const result = results.get(mutant.id);
+      if (!result) throw new Error(`もう一度動かした報告に、変異 ${mutant.id} がありません。`);
+      return result;
+    });
+    return [file, { mutants: replaced }];
+  });
+  return { files: Object.fromEntries(files) };
 }
 
 /** 変異テストの報告にある問題。空なら合格。 */

@@ -1,31 +1,56 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findProblems, type MutationReport } from './check-report.ts';
-import { formatKillRecords, KILL_REASONS_FILE, parseKillRecords } from './kill-reasons.ts';
+import {
+  findAccidentalKills,
+  findProblems,
+  mutantsOf,
+  replaceMutants,
+  type MutationReport,
+} from './check-report.ts';
+import {
+  formatKillRecords,
+  KILL_REASONS_FILE,
+  parseKillRecords,
+  type KillRecord,
+} from './kill-reasons.ts';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
-const reportFile = fileURLToPath(new URL('../../.mutator/report/mutation.json', import.meta.url));
 const mutator = fileURLToPath(new URL('./cli.js', import.meta.resolve('@mizchi/mutator')));
 
-// 前回の報告を、今回のものと取り違えない。
-rmSync(reportFile, { force: true });
-const { status } = spawnSync(
-  process.execPath,
-  [mutator, '--reporter', 'text', '--reporter', 'json'],
-  {
+function runMutator(directory: string, options: readonly string[]): MutationReport {
+  const reportFile = join(repository, directory, 'mutation.json');
+  // 前回の報告を、今回のものと取り違えない。
+  rmSync(reportFile, { force: true });
+  const reporters = ['--reporter', 'text', '--reporter', 'json', '--report-dir', directory];
+  const { status } = spawnSync(process.execPath, [mutator, ...reporters, ...options], {
     cwd: repository,
     stdio: 'inherit',
-  },
-);
-if (status !== 0) throw new Error(`mutator が終了コード ${status} で終わりました。`);
+  });
+  if (status !== 0) throw new Error(`mutator が終了コード ${status} で終わりました。`);
+  return JSON.parse(readFileSync(reportFile, 'utf8'));
+}
+
+function readRecords(): readonly KillRecord[] {
+  return parseKillRecords(
+    existsSync(KILL_REASONS_FILE) ? readFileSync(KILL_REASONS_FILE, 'utf8') : '',
+  );
+}
+
+let report = runMutator('.mutator/report', []);
+// 最初に落ちたテストが例外で止まっただけでも、ほかのテストは期待と比べて検出するかもしれない。残りのテストも動かして確かめる。
+const accidental = findAccidentalKills(mutantsOf(report), readRecords());
+if (accidental.length > 0) {
+  const only = accidental.flatMap(({ id }) => ['--only', id]);
+  const complete = runMutator('.mutator/report-every-test', ['--kill-matrix', ...only]);
+  report = replaceMutants(report, complete, accidental);
+}
 
 // 終了コードだけでは足りない。子プロセスが関わる生存や、時間切れ・例外による検出は、失敗に数えられない。
-const report: MutationReport = JSON.parse(readFileSync(reportFile, 'utf8'));
-const recorded = existsSync(KILL_REASONS_FILE) ? readFileSync(KILL_REASONS_FILE, 'utf8') : '';
-const mutants = Object.values(report.files).flatMap((file) => file.mutants);
+const mutants = mutantsOf(report);
 const killed = new Set(mutants.filter(({ status }) => status === 'Killed').map(({ id }) => id));
-const records = parseKillRecords(recorded).filter(({ mutant }) => killed.has(mutant));
+const records = readRecords().filter(({ mutant }) => killed.has(mutant));
 // 使わなくなった記録を捨てる。キャッシュを使い続けても、際限なく増えないようにする。
 writeFileSync(KILL_REASONS_FILE, formatKillRecords(records));
 
