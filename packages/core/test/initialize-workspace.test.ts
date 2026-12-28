@@ -244,6 +244,8 @@ async function renamedOutsideGit(recorded: string, standard: string, ignoreCase:
 
 test.each([
   ['QA/README.md', 'qa/README.md', 'QA', 'qa'],
+  // ディレクトリを変えれば、中のファイルも一緒に変わる。
+  ['QA/project.yaml', 'qa/project.yaml', 'QA', 'qa'],
   ['QA/Generated/x', 'qa/generated/x', 'QA', 'qa'],
   ['qa/Generated/Proofs/x', 'qa/generated/proofs/x', 'qa/Generated', 'qa/generated'],
   ['qa/generated/Proofs/x', 'qa/generated/proofs/x', 'qa/generated/Proofs', 'qa/generated/proofs'],
@@ -416,9 +418,9 @@ test.each([
 });
 
 test('artifacts that are not there do not stop the run', async () => {
-  const root = await committed({ ...OWN, 'qa/features/a.yaml': '', 'qa/projects.yaml': '' });
+  const root = await committed({ ...OWN, 'qa/features/a.yaml': '', 'qa/project.yaml.bak': '' });
   await rm(join(root, 'qa/features'), { recursive: true });
-  await rm(join(root, 'qa/projects.yaml'));
+  await rm(join(root, 'qa/project.yaml.bak'));
   expect(await initialize(root)).toHaveLength(FILES.length);
 });
 
@@ -436,6 +438,17 @@ test.each([
     details: { path },
   });
   expect(await everything(root)).toEqual(before);
+});
+
+test('a change that Git would not see is told by the name that Git records from the top of the repository', async () => {
+  const root = await committed({ 'App/.gitignore': 'mine/\n' });
+  git(root, 'config', 'core.ignorecase', 'true');
+  git(root, 'update-index', '--skip-worktree', 'App/.gitignore');
+  await rename(join(root, 'App'), join(root, 'app'));
+  await expect(start(join(root, 'app'))).rejects.toMatchObject({
+    message: expect.stringMatching(/^App\/\.gitignore の変更は、/),
+    details: { path: '.gitignore' },
+  });
 });
 
 test('files whose changes Git does not see do not stop a run that leaves them as they are', async () => {

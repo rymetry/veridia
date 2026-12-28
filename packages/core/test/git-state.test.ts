@@ -261,6 +261,13 @@ test('only the standard names of the workspace are read from what Git records', 
   expect(await readRecorded()).toEqual([{ tag: 'H', prefix: 'a/B/', path: 'qa/x' }, ...own]);
 });
 
+test('a directory whose name looks like a pattern does not match others', async () => {
+  const root = await repositoryWith({ '[ab]/.gitignore': '', 'a/.gitignore': '' });
+  git(root, 'add', '.');
+  const state = await readGitState(join(root, '[ab]'), gitEnvironment());
+  expect(state?.recorded).toEqual([{ tag: 'H', prefix: '[ab]/', path: '.gitignore' }]);
+});
+
 test.each(['.', '.git'])('where there is no working tree, there is no state: %s', async (path) => {
   const root = await repositoryWith({});
   git(root, 'config', 'core.bare', 'true');
