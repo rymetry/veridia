@@ -1,3 +1,4 @@
+import { createWriteStream } from 'node:fs';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -401,11 +402,51 @@ test.each<[string, number, (stream: Writable, done: (error?: Error) => void) => 
   expect(() => stream.emit('error', new Error('late'))).not.toThrow();
 });
 
-test('an output that works keeps no listener', async () => {
+test.each([
+  ['stdout', 3],
+  ['stderr', 0],
+] as const)(
+  '%s that breaks while the command runs does not end the process',
+  async (name, code) => {
+    const context = contextFor('here');
+    let received = false;
+    const breaking: Command = async () => {
+      context[name].destroy();
+      // 受け手がいなければ、emit がその場で例外を投げる。実際のイベントでは、プロセスが落ちる。
+      received = context[name].emit('error', new Error('gone'));
+      return { exitCode: 0, data: {}, text: '' };
+    };
+    const result = await createCli([{ name: 'other', run: breaking }])(['other'], context);
+    expect({ result, received }).toEqual({ result: code, received: true });
+  },
+);
+
+test('stderr that breaks while a failure is reported to stdout does not end the process', async () => {
+  const context = contextFor('here');
+  let receivers = 0;
+  const slow = new Writable({
+    write: (_chunk, _encoding, done) =>
+      setImmediate(() => {
+        receivers = context.stderr.listenerCount('error');
+        done();
+      }),
+  });
+  expect(await runCli(['unknown', '--json'], { ...context, stdout: slow })).toBe(2);
+  expect(receivers).toBe(1);
+});
+
+test('a file that cannot be opened as the output is a failure', async () => {
+  const cwd = await emptyWorkspace();
+  const absent = createWriteStream(join(cwd, 'absent/report.json'));
+  expect(await runCli(['init', '--json'], { ...contextFor(cwd), stdout: absent })).toBe(3);
+});
+
+test.each([['init'], ['unknown']])('outputs that work keep no listener: %s', async (command) => {
   const context = contextFor(await emptyWorkspace());
-  const before = listeners(context.stdout);
-  expect(await runCli(['init'], context)).toBe(0);
-  expect(listeners(context.stdout)).toEqual(before);
+  const both = () => [context.stdout, context.stderr].map(listeners);
+  const before = both();
+  await runCli([command], context);
+  expect(both()).toEqual(before);
 });
 
 test.each([
