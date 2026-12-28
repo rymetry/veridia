@@ -35,35 +35,30 @@ export type Setting = {
   readonly equivalents?: readonly string[];
 };
 
-const TEMPORARY_EXAMPLE = `${TEMPORARY_PREFIX}example`;
-
-/** examples は、その設定が無視するものの例。 */
-export const IGNORE_SETTINGS: readonly {
-  readonly examples: readonly string[];
-  readonly setting: Setting;
-}[] = [
+export const IGNORE_SETTINGS: readonly Setting[] = [
   {
-    examples: ['.veridia/index.sqlite', '.veridia/index.sqlite-wal', '.veridia/index.sqlite-shm'],
-    setting: {
-      // 中のファイルだけを無視する。ディレクトリまで無視すると、利用者が入れ子のファイルを例外にできない。
-      lines: ['/.veridia/**', '!/.veridia/**/'],
-      equivalents: [
-        '/.veridia/**',
-        '/.veridia/',
-        '.veridia/',
-        '/.veridia',
-        '.veridia',
-        '/.veridia/*',
-        '.veridia/*',
-        '.veridia/**',
-      ],
-    },
+    // 中のファイルだけを無視する。ディレクトリまで無視すると、利用者が入れ子のファイルを例外にできない。
+    lines: ['/.veridia/**', '!/.veridia/**/'],
+    equivalents: [
+      '/.veridia/**',
+      '/.veridia/',
+      '.veridia/',
+      '/.veridia',
+      '.veridia',
+      '/.veridia/*',
+      '.veridia/*',
+      '.veridia/**',
+    ],
   },
-  { examples: [TEMPORARY_EXAMPLE], setting: { lines: [`/${TEMPORARY_PREFIX}*`] } },
-  {
-    examples: STANDARD_DIRECTORIES.map((directory) => `${directory}/${TEMPORARY_EXAMPLE}`),
-    setting: { lines: [`/qa/**/${TEMPORARY_PREFIX}*`] },
-  },
+  { lines: [`/${TEMPORARY_PREFIX}*`] },
+  { lines: [`/qa/**/${TEMPORARY_PREFIX}*`] },
+];
+/** 無視するファイルの例。 */
+export const LOCAL_FILES = [
+  '.veridia/index.sqlite',
+  '.veridia/index.sqlite-wal',
+  '.veridia/index.sqlite-shm',
+  ...['.', ...STANDARD_DIRECTORIES].map((directory) => `${directory}/${TEMPORARY_PREFIX}example`),
 ];
 
 export const ATTRIBUTE_SETTINGS: readonly Setting[] = [

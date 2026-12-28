@@ -5,7 +5,7 @@ import {
   ATTRIBUTES_FILE,
   BYTE_SETTINGS,
   IGNORE_FILE,
-  IGNORE_SETTINGS,
+  LOCAL_FILES,
 } from './layout.ts';
 
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -25,7 +25,6 @@ export type GitSettings = {
 // 実際に作られるファイルの例。拡張子ごとの利用者の指定が打ち消していないかを見る。
 export const ARTIFACTS = BYTE_SETTINGS.map(({ example }) => example);
 export const GENERATED = ARTIFACTS.filter((path) => path.startsWith('qa/generated/'));
-export const LOCAL_FILES = IGNORE_SETTINGS.flatMap(({ examples }) => examples);
 
 /** 利用者が、Git の探すリポジトリや読む設定を決めるための変数。設定そのものを渡す GIT_CONFIG_ 系のほかに、これだけがある。 */
 const USER_VARIABLES = [
@@ -97,7 +96,7 @@ function fieldsOf({ output }: GitResult): readonly string[] {
 }
 
 /** check-ignore の答えの行。何も答えなければ空。Git で確かめられなければ undefined。 */
-export async function checkIgnore(
+async function checkIgnore(
   cwd: string,
   env: Environment,
   args: readonly string[],
@@ -198,7 +197,9 @@ export async function inspectGitSettings(
   place: Place,
 ): Promise<GitSettings> {
   const off = ['unspecified', 'unset'];
-  const [ignored, tracked, excluded, collapsed, preserved] = await Promise.all([
+  const [answered, ignored, tracked, excluded, collapsed, preserved] = await Promise.all([
+    // どのパスにも必ず1行を返させる。
+    checkIgnore(cwd, env, ['-v', '-n', ...LOCAL_FILES]),
     checkIgnore(cwd, env, LOCAL_FILES),
     // 一度追跡されたファイルは、無視の指定があっても追跡され続ける。
     listRecorded(cwd, env, place, ['.veridia']),
@@ -212,8 +213,8 @@ export async function inspectGitSettings(
       'working-tree-encoding': off,
     }),
   ]);
-  // 動かない git も 0 や 1 を返すことがある。何も出力しないことを「該当なし」と読んでよいのは、必ず答えが返る属性を答えられたときだけ。
-  const answers = collapsed === undefined ? undefined : tracked;
+  // 動かない git も 0 や 1 を返すことがある。何も出力しないことを「該当なし」と読んでよいのは、必ず答えが返る問いに答えられたときだけ。
+  const answers = answered?.length === LOCAL_FILES.length ? tracked : undefined;
   return {
     localFilesIgnored: judge(
       answers && ignored && ignored.length === LOCAL_FILES.length && answers.length === 0,

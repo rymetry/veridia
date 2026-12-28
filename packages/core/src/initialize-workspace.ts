@@ -17,7 +17,6 @@ import {
   ATTRIBUTE_SETTINGS,
   ATTRIBUTES_FILE,
   IGNORE_FILE,
-  IGNORE_SETTINGS,
   PROJECT_FILE,
   STANDARD_DIRECTORIES,
 } from './layout.ts';
@@ -41,7 +40,7 @@ export async function initializeWorkspace(
   projectFile: Uint8Array,
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
-  const { place, recorded = [], ignore, attributes } = (await readGitState(cwd, env)) ?? {};
+  const { place, recorded = [], attributes } = (await readGitState(cwd, env)) ?? {};
   if (place?.ignoresCase) assertStandardNames(recorded);
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),
@@ -58,11 +57,8 @@ export async function initializeWorkspace(
     if (await store.hasDirectory(directory)) continue;
     assertNotRecorded(recorded, (path) => path === directory);
   }
-  const settings = {
-    ignore: ignore ?? IGNORE_SETTINGS.map(({ setting }) => setting),
-    // 利用者が改行を決めているかもしれないので、改行の行は足さない。
-    attributes: attributes ?? { collapse: ATTRIBUTE_SETTINGS, bytes: [] },
-  };
+  // 利用者が改行を決めているかもしれないので、分からないときは改行の行を足さない。
+  const settings = attributes ?? { collapse: ATTRIBUTE_SETTINGS, bytes: [] };
   const [first, rest] = planInitialization(state, settings, projectFile);
   assertVisible(
     recorded,
@@ -87,14 +83,8 @@ export async function initializeWorkspace(
       return { path, status: bytes === undefined ? 'created' : 'updated' };
     });
   const git = place ? await inspectGitSettings(cwd, env, place) : UNVERIFIED;
-  const { localFilesIgnored, generatedCollapsed, bytesPreserved } = UNVERIFIED;
+  if (attributes) return { files, git };
   // 足してよいかを決められなかった設定は、効いていても、確かめられたとは言わない。
-  return {
-    files,
-    git: {
-      ...git,
-      ...(ignore ? {} : { localFilesIgnored }),
-      ...(attributes ? {} : { generatedCollapsed, bytesPreserved }),
-    },
-  };
+  const { generatedCollapsed, bytesPreserved } = UNVERIFIED;
+  return { files, git: { ...git, generatedCollapsed, bytesPreserved } };
 }

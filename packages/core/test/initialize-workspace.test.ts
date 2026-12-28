@@ -462,31 +462,59 @@ test('files whose changes Git does not see do not stop a run that leaves them as
 
 // 上のディレクトリの指定
 
-test('what a directory above decided stays as it is, and is reported', async () => {
+test('what a directory above expands in a pull request stays so, and is reported', async () => {
   const root = await repositoryWith({
-    '.gitignore': '!/child/.veridia/**\n',
     '.gitattributes': '/child/qa/generated/briefs/** linguist-generated=false\n',
     'child/README.md': '',
   });
-  const child = join(root, 'child');
-  const { files, git: states } = await start(child);
+  const { files, git: states } = await start(join(root, 'child'));
   expect(files.map(({ path }) => path)).toEqual([
     '.gitignore',
     'qa/.gitattributes',
     'qa/project.yaml',
   ]);
   expect(states).toEqual({
-    localFilesIgnored: 'overridden',
+    localFilesIgnored: 'effective',
     artifactsIncluded: 'effective',
     generatedCollapsed: 'overridden',
     bytesPreserved: 'effective',
   });
-  await put(child, { '.veridia/index.sqlite': '', 'qa/generated/briefs/a.brief.md': '' });
-  git(root, 'add', '.');
-  expect(git(child, 'ls-files', '.veridia')).toBe('.veridia/index.sqlite\n');
-  expect(git(child, 'check-attr', 'linguist-generated', 'qa/generated/briefs/a.brief.md')).toBe(
-    'qa/generated/briefs/a.brief.md: linguist-generated: false\n',
+  expect(git(root, 'check-attr', 'linguist-generated', 'child/qa/generated/briefs/a.md')).toBe(
+    'child/qa/generated/briefs/a.md: linguist-generated: false\n',
   );
+});
+
+// 許すものだけを並べる .gitignore。中のものをすべて許しても、作り直せるファイルは載せない。
+test('a directory above that keeps everything in Git does not keep the local files', async () => {
+  const root = await repositoryWith({
+    '.gitignore': '/*\n!/.gitignore\n!/packages/\n!/packages/**\n',
+    'packages/shop/README.md': '',
+  });
+  const shop = join(root, 'packages/shop');
+  const { git: states } = await start(shop);
+  expect(states.localFilesIgnored).toBe('effective');
+  await put(shop, {
+    '.veridia/index.sqlite': '',
+    '.veridia-tmp-x': '',
+    'qa/features/.veridia-tmp-x': '',
+    'qa/features/a.yaml': '',
+  });
+  git(root, 'add', '.');
+  const added = git(shop, 'ls-files').split('\n').slice(0, -1);
+  expect(added.sort()).toEqual(['README.md', 'qa/features/a.yaml', ...FILES].sort());
+});
+
+test('what only the person who runs it ignores does not change what everyone shares', async () => {
+  const personal = '.veridia/\n.veridia-tmp-*\ngenerated/\n';
+  const home = await workspaceWith({ 'config/git/ignore': personal });
+  const root = await repositoryWith({
+    '.git/info/exclude': personal,
+    '.gitignore': '!/child/.veridia/**\n!/child/qa/generated/**\n',
+    'child/README.md': '',
+  });
+  const child = join(root, 'child');
+  await initializeWorkspace(child, gitEnvironment(home), Buffer.from(PROJECT));
+  expect(await readFile(join(child, '.gitignore'), 'utf8')).toBe(IGNORE);
 });
 
 // 1段目と2段目の間

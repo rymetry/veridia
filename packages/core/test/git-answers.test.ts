@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { inspectGitSettings, LOCAL_FILES, UNVERIFIED } from '../src/git-settings.ts';
+import { inspectGitSettings, UNVERIFIED } from '../src/git-settings.ts';
 import { readGitState } from '../src/git-state.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
@@ -60,10 +60,10 @@ test.each<[string, (error: Failure, stdout: string) => Answer]>([
   ['says nothing, although it succeeds', () => [null, '']],
   // 開発ツールを入れていない macOS の git は、使えないことだけを伝えて 1 を返す。
   ['fails after it answered', (_, stdout) => [{ code: 1 }, stdout]],
-  // 1つのパスについての答えは、パス、属性名、値の3つ。
+  // 1つ目のパスについての答えは、1行か、パス、属性名、値の3つ。
   [
     'answers only a part',
-    (error, stdout) => [error, `${stdout.split('\0').slice(0, 3).join('\0')}\0`],
+    (error, stdout) => [error, /^(?:[^\0]*\0){3}|^.*\n/.exec(stdout)?.[0] ?? stdout],
   ],
 ])('a Git that %s is not taken for an answer', async (_, answer) => {
   const root = await effectiveRepository();
@@ -79,28 +79,6 @@ test('a place without a repository is told, whatever language Git speaks to the 
   expect(await readGitState(await emptyWorkspace(), env)).toBeUndefined();
 });
 
-// Windows では、引用符を含む名前のディレクトリを作れない。
-test('a directory above whose name Git quotes is still told apart', async () => {
-  const answers = LOCAL_FILES.map((path) => {
-    const pattern = path.startsWith('.veridia/') ? '!*.sqlite*' : '*';
-    return `"a\\"b/.gitignore":12:${pattern}\t${path}\n`;
-  });
-  alter.mockImplementation((args, ...original) => {
-    if (args.includes('--show-prefix')) return [null, 'true\na"b/c/\n'];
-    return args.includes('-n') ? [null, answers.join('')] : original;
-  });
-  const { ignore } = (await readGitState(await repositoryWith({}), gitEnvironment())) ?? {};
-  expect(ignore?.map(({ lines }) => lines[0])).toEqual([
-    '/.veridia-tmp-*',
-    '/qa/**/.veridia-tmp-*',
-  ]);
-});
-
-test('at the top of the repository, no answer about the directories above is needed', async () => {
-  answerTo('-n', { code: 128 }, '');
-  expect((await readGitState(await repositoryWith({}), gitEnvironment()))?.ignore).toHaveLength(3);
-});
-
 // 入力を待つラッパーは、Windows では用意しにくい。
 test('Git is told that it gets no input', async () => {
   const root = await effectiveRepository();
@@ -110,16 +88,19 @@ test('Git is told that it gets no input', async () => {
   expect(started.filter(({ stdin }) => !stdin?.writableEnded)).toEqual([]);
 });
 
-test.each(['ls-files', 'check-ignore'])(
-  'a single question that fails does not mean that nothing was found: %s',
-  async (failing) => {
+const IGNORE_UNVERIFIED = { localFilesIgnored: 'unverified', artifactsIncluded: 'unverified' };
+const ATTRIBUTES_UNVERIFIED = { generatedCollapsed: 'unverified', bytesPreserved: 'unverified' };
+test.each([
+  ['ls-files', { code: 128 }, IGNORE_UNVERIFIED],
+  ['check-ignore', { code: 128 }, IGNORE_UNVERIFIED],
+  ['check-ignore', null, IGNORE_UNVERIFIED],
+  ['check-attr', { code: 128 }, ATTRIBUTES_UNVERIFIED],
+] as const)(
+  'a single question that Git does not answer leaves only what depends on it open: %s, %j',
+  async (silent, error, unverified) => {
     const root = await effectiveRepository();
-    answerTo(failing, { code: 128 }, '');
-    expect(await inspect(root)).toEqual({
-      ...EFFECTIVE,
-      localFilesIgnored: 'unverified',
-      artifactsIncluded: 'unverified',
-    });
+    answerTo(silent, error, '');
+    expect(await inspect(root)).toEqual({ ...EFFECTIVE, ...unverified });
   },
 );
 
@@ -145,20 +126,6 @@ test.each([
       generatedCollapsed: 'unverified',
       bytesPreserved: 'unverified',
     });
-  },
-);
-
-test.each([
-  ['--no-index', { code: 128 }, ''],
-  ['--no-index', null, '::\t.veridia/index.sqlite\n'],
-] as const)(
-  'when Git does not tell what the user decided to ignore, only that is unverified: %s, %j',
-  async (name, error, stdout) => {
-    const root = await repositoryWith({ 'child/README.md': '' });
-    answerTo(name, error, stdout);
-    const { files, git } = await initialize(join(root, 'child'));
-    expect(files).toHaveLength(4);
-    expect(git).toEqual({ ...EFFECTIVE, localFilesIgnored: 'unverified' });
   },
 );
 

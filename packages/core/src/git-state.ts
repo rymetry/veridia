@@ -1,9 +1,7 @@
 import {
   ARTIFACTS,
-  checkIgnore,
   GENERATED,
   listRecorded,
-  LOCAL_FILES,
   readAttributes,
   runGit,
   type Environment,
@@ -16,7 +14,6 @@ import {
   ATTRIBUTES_FILE,
   BYTE_SETTINGS,
   IGNORE_FILE,
-  IGNORE_SETTINGS,
   PROJECT_FILE,
   STANDARD_DIRECTORIES,
   type Setting,
@@ -28,8 +25,7 @@ export type GitState = {
   readonly place: Place;
   /** Git に記録されているもののうち、標準の名前と、その下にあるもの。 */
   readonly recorded: readonly RecordedFile[];
-  /** 足してよい設定。確かめられなければ undefined。 */
-  readonly ignore: readonly Setting[] | undefined;
+  /** 足してよい設定。利用者が決めているかを確かめられなければ undefined。 */
   readonly attributes: AttributeSettings | undefined;
 };
 export type AttributeSettings = {
@@ -64,47 +60,6 @@ function unreadable(): OperationError {
     'WORKSPACE_CONFLICT',
     'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',
   );
-}
-
-/** ワークスペースより上の .gitignore が無視しないと決めているものには、足さない。Git で確かめられなければ undefined。 */
-async function chooseIgnoreSettings(
-  cwd: string,
-  env: Environment,
-  prefix: string,
-): Promise<readonly Setting[] | undefined> {
-  const directories = prefix.split('/').slice(0, -1);
-  const above = directories.map((_, depth) => {
-    const source = [...directories.slice(0, depth), IGNORE_FILE].join('/');
-    const quoted = JSON.stringify(source);
-    // Git は、引用符や改行を含む名前だけを、引用符で囲んで答える。
-    return quoted === `"${source}"` ? source : quoted;
-  });
-  // 自分や下のディレクトリの指定は、先頭に足す行に勝つので数えない。
-  const keeps = (answer: string) =>
-    above.some(
-      (source) =>
-        answer.startsWith(`${source}:`) &&
-        answer
-          .slice(source.length + 1)
-          .split(':')[1]
-          ?.startsWith('!'),
-    );
-  // 索引を見ないように頼まないと、追跡されているパスには答えない。頼むと、手元に展開していない .gitignore を読まないので、後にする。
-  const questions = prefix === '' ? [] : [[], ['--no-index']];
-  const answers = await Promise.all(
-    // パスごとに1行で「ファイル:行番号:指定」と答える。どの指定にも一致しなければ、3つとも空になる。
-    questions.map((options) => checkIgnore(cwd, env, ['-v', '-n', ...options, ...LOCAL_FILES])),
-  );
-  if (answers.some((lines) => lines?.length !== LOCAL_FILES.length)) return undefined;
-  const kept = LOCAL_FILES.filter((_, index) => {
-    const matched = answers
-      .map((lines) => lines?.[index])
-      .find((answer) => answer?.startsWith('::') === false);
-    return matched !== undefined && keeps(matched);
-  });
-  return IGNORE_SETTINGS.filter(
-    ({ examples }) => !examples.some((path) => kept.includes(path)),
-  ).map(({ setting }) => setting);
 }
 
 /** 改行を Git に任せているか。text=auto は、eol が一緒に書かれていても任せる指定とみなす。中身が変わると、承認が失効する。 */
@@ -150,13 +105,12 @@ async function chooseAttributeSettings(
 export async function readGitState(cwd: string, env: Environment): Promise<GitState | undefined> {
   const place = await readPlace(cwd, env);
   if (!place) return undefined;
-  const [recorded, ignore, attributes] = await Promise.all([
+  const [recorded, attributes] = await Promise.all([
     listRecorded(cwd, env, place, [IGNORE_FILE, ATTRIBUTES_FILE, 'qa']),
-    chooseIgnoreSettings(cwd, env, place.prefix),
     chooseAttributeSettings(cwd, env, place.prefix),
   ]);
   if (!recorded) throw unreadable();
-  return { place, recorded, ignore, attributes };
+  return { place, recorded, attributes };
 }
 
 // 上のディレクトリも、今と違う綴りで記録されていることがある。伝えるパスは、記録された名前のまま、最上位から書く。

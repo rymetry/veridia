@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process';
-import { readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { readGitState } from '../src/git-state.ts';
@@ -88,127 +87,20 @@ test('when the user chose every line ending, there is nothing to turn off', asyn
 
 // 上のディレクトリの指定
 
-const CACHE = ['/.veridia/**', '!/.veridia/**/'];
-const TEMPORARY = '/.veridia-tmp-*';
-const NESTED_TEMPORARY = '/qa/**/.veridia-tmp-*';
-const COLLAPSED = '/qa/generated/** linguist-generated=true';
+const COLLAPSED = ['/qa/generated/** linguist-generated=true'];
 
-/** 最上位から2つ下にあるワークスペースに足す設定。 */
-async function settingsBelow(files: Record<string, string>, env = gitEnvironment()) {
-  const root = await repositoryWith({ 'a/b/README.md': '', ...files });
+/** 最上位から2つ下にあるワークスペースに足す、折りたたみの行。 */
+async function collapseBelow(attributes: string, env = gitEnvironment()) {
+  const root = await repositoryWith({ 'a/b/README.md': '', '.gitattributes': `${attributes}\n` });
   const state = await readGitState(join(root, 'a/b'), env);
-  return {
-    ignore: linesIn(state?.ignore),
-    attributes: linesIn(state?.attributes?.collapse),
-  };
+  return linesIn(state?.attributes?.collapse);
 }
-const EVERY_SETTING = { ignore: [...CACHE, TEMPORARY, NESTED_TEMPORARY], attributes: [COLLAPSED] };
-
-test.each([
-  ['!/a/b/.veridia/**', [TEMPORARY, NESTED_TEMPORARY]],
-  ['!*.sqlite-shm', [TEMPORARY, NESTED_TEMPORARY]],
-  ['!/a/b/.veridia-tmp-*', [...CACHE, NESTED_TEMPORARY]],
-  ['!/a/b/qa/features/.veridia-tmp-*', [...CACHE, TEMPORARY]],
-  ['!.veridia-tmp-*', CACHE],
-])('a file that a directory above keeps in Git is not ignored: %s', async (pattern, ignore) => {
-  expect(await settingsBelow({ '.gitignore': `${pattern}\n` })).toEqual({
-    ...EVERY_SETTING,
-    ignore,
-  });
-  const relative = pattern.replace('/a/', '/');
-  expect(await settingsBelow({ 'a/.gitignore': `${relative}\n` })).toEqual({
-    ...EVERY_SETTING,
-    ignore,
-  });
-});
-
-test.skipIf(process.platform === 'win32').each(['日本 語', 'a"b', 'line\nbreak', 'a:1:b'])(
-  'the name of the directory above does not matter: %j',
-  async (name) => {
-    const root = await repositoryWith({
-      [`${name}/.gitignore`]: '!*.sqlite\n',
-      [`${name}/child/.gitignore`]: '!.veridia-tmp-*\n',
-    });
-    const state = await readGitState(join(root, name, 'child'), gitEnvironment());
-    expect(linesIn(state?.ignore)).toEqual([TEMPORARY, NESTED_TEMPORARY]);
-  },
-);
-
-test('patterns that win over the added lines, or say the same, do not hold them back', async () => {
-  const everything = '!.veridia-tmp-*\n!*.sqlite\n';
-  const home = await workspaceWith({ 'config/git/ignore': everything });
-  const own = {
-    '.gitignore': '*.sqlite\n.veridia-tmp-*\n',
-    'a/b/.gitignore': everything,
-    'a/b/qa/.gitignore': everything,
-    'a/b/qa/features/.gitignore': everything,
-  };
-  expect(await settingsBelow(own, gitEnvironment(home))).toEqual(EVERY_SETTING);
-  expect(await settingsBelow({}, gitEnvironment(home))).toEqual(EVERY_SETTING);
-  const same = { '.gitignore': '*.sqlite*\n.veridia-tmp-*\n' };
-  expect(await settingsBelow(same)).toEqual(EVERY_SETTING);
-});
-
-test('what only the person who runs it keeps in Git is ignored for everyone else', async () => {
-  // 名前の長さは、上のディレクトリの parent/.gitignore と同じ。
-  const personal = 'parent/.gitlocals';
-  const root = await repositoryWith({
-    'parent/child/README.md': '',
-    [personal]: '!*.sqlite\n!.veridia-tmp-*\n',
-  });
-  git(root, 'config', 'core.excludesFile', personal);
-  const state = await readGitState(join(root, 'parent/child'), gitEnvironment());
-  expect(linesIn(state?.ignore)).toEqual(EVERY_SETTING.ignore);
-});
-
-test('a pattern above counts for a file that Git already tracks, and when it is not checked out', async () => {
-  const path = 'a/b/.veridia/index.sqlite';
-  const root = await repositoryWith({ '.gitignore': `!/${path}\n`, [path]: '' });
-  const readIgnore = async () =>
-    linesIn((await readGitState(join(root, 'a/b'), gitEnvironment()))?.ignore);
-  git(root, 'add', '--force', '.');
-  expect(await readIgnore()).toEqual([TEMPORARY, NESTED_TEMPORARY]);
-  git(root, 'commit', '-qm', 'files');
-  git(root, 'rm', '-q', '--cached', path);
-  git(root, 'sparse-checkout', 'set', '--no-cone', '/a/');
-  expect(await readdir(root)).toEqual(['.git', 'a']);
-  expect(await readIgnore()).toEqual([TEMPORARY, NESTED_TEMPORARY]);
-});
-
-test('of the patterns above, the last one that matches counts, checked out or not', async () => {
-  const files = { '.gitignore': '!*.sqlite*\n', 'a/.gitignore': '*.sqlite*\n' };
-  expect(await settingsBelow(files)).toEqual(EVERY_SETTING);
-  const root = await repositoryWith({ 'a/b/README.md': '', ...files });
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'files');
-  git(root, 'sparse-checkout', 'set', '--no-cone', '/.gitignore', '/a/b/');
-  expect(await readdir(join(root, 'a'))).toEqual(['b']);
-  const state = await readGitState(join(root, 'a/b'), gitEnvironment());
-  expect(linesIn(state?.ignore)).toEqual(EVERY_SETTING.ignore);
-});
-
-// Windows の Git は、つなぎ先のあるディレクトリ（ジャンクション）をリンクとみなさない。
-test.skipIf(process.platform === 'win32')(
-  'a cache that is a link elsewhere does not hide what the user decided about attributes',
-  async () => {
-    const root = await repositoryWith({ 'child/README.md': '' });
-    for (const cwd of [root, join(root, 'child')]) {
-      await symlink(await emptyWorkspace(), join(cwd, '.veridia'));
-      const state = await readGitState(cwd, gitEnvironment());
-      expect(linesIn(state?.ignore)).toEqual(cwd === root ? EVERY_SETTING.ignore : undefined);
-      expect(linesIn(state?.attributes?.bytes)).toEqual(EVERY_LINE);
-    }
-  },
-);
 
 test.each(ARTIFACTS.filter((pattern) => pattern.startsWith('qa/generated/')))(
   'files that a directory above expands are not collapsed: %s',
   async (pattern) => {
     for (const value of ['linguist-generated=false', '-linguist-generated']) {
-      expect(await settingsBelow({ '.gitattributes': `a/b/${pattern} ${value}\n` })).toEqual({
-        ...EVERY_SETTING,
-        attributes: [],
-      });
+      expect(await collapseBelow(`a/b/${pattern} ${value}`)).toEqual([]);
     }
   },
 );
@@ -220,20 +112,19 @@ test.each([
   // 生成物ではないファイル。
   '*.yaml linguist-generated=false',
 ])('files that a directory above does not expand are collapsed: %s', async (line) => {
-  const files = { '.gitattributes': `${line}\n` };
-  expect(await settingsBelow(files)).toEqual(EVERY_SETTING);
+  expect(await collapseBelow(line)).toEqual(COLLAPSED);
 });
 
 test('files that the person who runs it expands are collapsed for everyone else', async () => {
   const home = await workspaceWith({ 'config/git/attributes': '*.md -linguist-generated\n' });
-  expect(await settingsBelow({}, gitEnvironment(home))).toEqual(EVERY_SETTING);
+  expect(await collapseBelow('', gitEnvironment(home))).toEqual(COLLAPSED);
 });
 
 test('at the top of the repository, the line is added in front of the ones that win over it', async () => {
   const attributes = 'qa/generated/briefs/** linguist-generated=false\n';
   const root = await repositoryWith({ '.gitattributes': attributes });
   const state = await readGitState(root, gitEnvironment());
-  expect(linesIn(state?.attributes?.collapse)).toEqual([COLLAPSED]);
+  expect(linesIn(state?.attributes?.collapse)).toEqual(COLLAPSED);
 });
 
 // 記録されているもの
