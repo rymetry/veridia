@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { inspectGitSettings, UNVERIFIED } from '../src/git-settings.ts';
 import { readGitState } from '../src/git-state.ts';
@@ -14,13 +15,14 @@ const alter = vi.hoisted(() => vi.fn<(command: readonly string[], ...answer: Ans
 const started: ChildProcess[] = vi.hoisted(() => []);
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
-  type Done = (...answer: Answer) => void;
+  type Done = (...answer: [...Answer, stderr: string]) => void;
   const execFile = (file: string, args: readonly string[], options: object, done: Done) => {
-    const child = original.execFile(file, args, options, (error, stdout) => {
+    const child = original.execFile(file, args, options, (error, stdout, stderr) => {
       const failure = error as Failure;
       // PATH のこの項目に Git がなければ、そのまま伝える。
       const isAbsent = typeof failure?.code === 'string';
-      done(...(isAbsent ? ([failure, ''] as const) : alter(args, failure, String(stdout))));
+      const answer = isAbsent ? ([failure, ''] as const) : alter(args, failure, String(stdout));
+      done(...answer, String(stderr));
     });
     started.push(child);
     return child;
@@ -54,7 +56,8 @@ beforeEach(() => {
 
 test.each<[string, (error: Failure, stdout: string) => Answer]>([
   ['says nothing, although it succeeds', () => [null, '']],
-  ['fails after it answered', (_, stdout) => [{ code: 128 }, stdout]],
+  // 開発ツールを入れていない macOS の git は、使えないことだけを伝えて 1 を返す。
+  ['fails after it answered', (_, stdout) => [{ code: 1 }, stdout]],
   // 1つのパスについての答えは、パス、属性名、値の3つ。
   [
     'answers only a part',
@@ -97,20 +100,36 @@ const initialize = (root: string) => initializeWorkspace(root, gitEnvironment(),
 test.each([
   ['crlf', { code: 128 }, ''],
   ['crlf', null, 'qa/project.yaml\0text\0unset\0'],
-  ['--no-index', { code: 128 }, ''],
-  ['--no-index', null, '::\t.veridia/index.sqlite\n'],
 ] as const)(
-  'when Git does not tell what the user decided, nothing is said to be effective: %s, %j',
+  'when Git does not tell what the user decided about attributes, they are unverified: %s, %j',
   async (name, error, stdout) => {
-    const root = await repositoryWith({ '.gitattributes': '/qa/** -text\n' });
+    const root = await repositoryWith({ 'child/.gitattributes': '/qa/** -text\n' });
     answerTo(name, error, stdout);
-    const { files, git } = await initialize(root);
+    const { files, git } = await initialize(join(root, 'child'));
     expect(files.map(({ path }) => path)).toEqual([
       '.gitignore',
       '.gitattributes',
       'qa/project.yaml',
     ]);
-    expect(git).toEqual(UNVERIFIED);
+    expect(git).toEqual({
+      ...EFFECTIVE,
+      generatedCollapsed: 'unverified',
+      bytesPreserved: 'unverified',
+    });
+  },
+);
+
+test.each([
+  ['--no-index', { code: 128 }, ''],
+  ['--no-index', null, '::\t.veridia/index.sqlite\n'],
+] as const)(
+  'when Git does not tell what the user decided to ignore, only that is unverified: %s, %j',
+  async (name, error, stdout) => {
+    const root = await repositoryWith({ 'child/README.md': '' });
+    answerTo(name, error, stdout);
+    const { files, git } = await initialize(join(root, 'child'));
+    expect(files).toHaveLength(4);
+    expect(git).toEqual({ ...EFFECTIVE, localFilesIgnored: 'unverified' });
   },
 );
 

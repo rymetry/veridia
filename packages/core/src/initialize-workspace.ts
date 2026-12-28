@@ -10,7 +10,6 @@ import {
   assertStandardNames,
   assertVisible,
   readGitState,
-  type ApplicableSettings,
 } from './git-state.ts';
 import {
   ARTIFACT_ATTRIBUTES_FILE,
@@ -36,20 +35,13 @@ export type Initialization = {
   readonly git: GitSettings;
 };
 
-/** Git で確かめられないときに足す設定。利用者が改行を決めているかもしれないので、改行の行は足さない。 */
-const SETTINGS_WITHOUT_GIT: ApplicableSettings = {
-  ignore: IGNORE_SETTINGS.map(({ setting }) => setting),
-  attributes: ATTRIBUTE_SETTINGS,
-  artifactAttributes: [],
-};
-
 export async function initializeWorkspace(
   cwd: string,
   env: Environment,
   projectFile: Uint8Array,
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
-  const { place, recorded = [], settings } = (await readGitState(cwd, env)) ?? {};
+  const { place, recorded = [], ignore, attributes } = (await readGitState(cwd, env)) ?? {};
   assertStandardNames(recorded);
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),
@@ -66,7 +58,12 @@ export async function initializeWorkspace(
     if (await store.hasDirectory(directory)) continue;
     assertNotRecorded(recorded, (path) => path === directory);
   }
-  const [first, rest] = planInitialization(state, settings ?? SETTINGS_WITHOUT_GIT, projectFile);
+  const settings = {
+    ignore: ignore ?? IGNORE_SETTINGS.map(({ setting }) => setting),
+    // 利用者が改行を決めているかもしれないので、改行の行は足さない。
+    attributes: attributes ?? { collapse: ATTRIBUTE_SETTINGS, bytes: [] },
+  };
+  const [first, rest] = planInitialization(state, settings, projectFile);
   assertVisible(
     recorded,
     [...first.writes, ...rest.writes]
@@ -89,7 +86,15 @@ export async function initializeWorkspace(
       if (!written.includes(path)) return { path, status: 'unchanged' };
       return { path, status: bytes === undefined ? 'created' : 'updated' };
     });
-  // 足してよいかを決められなかったときは、効いていても、確かめられたとは言わない。
-  const git = place && settings ? await inspectGitSettings(cwd, env, place) : UNVERIFIED;
-  return { files, git };
+  const git = place ? await inspectGitSettings(cwd, env, place) : UNVERIFIED;
+  const { localFilesIgnored, generatedCollapsed, bytesPreserved } = UNVERIFIED;
+  // 足してよいかを決められなかった設定は、効いていても、確かめられたとは言わない。
+  return {
+    files,
+    git: {
+      ...git,
+      ...(ignore ? {} : { localFilesIgnored }),
+      ...(attributes ? {} : { generatedCollapsed, bytesPreserved }),
+    },
+  };
 }

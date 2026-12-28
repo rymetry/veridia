@@ -27,21 +27,27 @@ export type GitState = {
   readonly place: Place;
   /** Git に記録されているもののうち、標準の名前と、その下にあるもの。 */
   readonly recorded: readonly RecordedFile[];
-  /** 確かめられなければ undefined。 */
-  readonly settings: ApplicableSettings | undefined;
+  /** 足してよい設定。確かめられなければ undefined。 */
+  readonly ignore: readonly Setting[] | undefined;
+  readonly attributes: AttributeSettings | undefined;
 };
-/** ファイルごとの、足してよい設定。 */
-export type ApplicableSettings = {
-  readonly ignore: readonly Setting[];
-  readonly attributes: readonly Setting[];
-  readonly artifactAttributes: readonly Setting[];
+export type AttributeSettings = {
+  /** 生成物の折りたたみ。 */
+  readonly collapse: readonly Setting[];
+  /** 成果物の中身を変えない指定。 */
+  readonly bytes: readonly Setting[];
 };
 
 const FILES = [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE, PROJECT_FILE];
 
 /** 作業ツリーの中でなければ undefined。 */
 async function readPlace(cwd: string, env: Environment): Promise<Place | undefined> {
-  const location = await runGit(cwd, env, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+  const question = ['rev-parse', '--is-inside-work-tree', '--show-prefix'];
+  const location = await runGit(cwd, { ...env, LC_ALL: 'C' }, question);
+  // リポジトリがないときのほか、所有者が違うときや、設定が壊れているときも、128 を返す。
+  if (location?.code === 128 && !location.reason.includes('not a git repository (')) {
+    throw unreadable();
+  }
   if (location?.code !== 0) return undefined;
   const prefix = /true\n([^]*)\n$/.exec(location.output)?.[1];
   if (prefix === undefined) return undefined;
@@ -59,12 +65,12 @@ function unreadable(): OperationError {
   );
 }
 
-/** ワークスペースより上の .gitignore が、無視しないと決めているもの。ワークスペースの中の指定は、先頭に足す行に勝つので数えない。 */
-async function findKeptAbove(
+/** ワークスペースより上の .gitignore が無視しないと決めているものには、足さない。Git で確かめられなければ undefined。 */
+async function chooseIgnoreSettings(
   cwd: string,
   env: Environment,
   prefix: string,
-): Promise<readonly string[] | undefined> {
+): Promise<readonly Setting[] | undefined> {
   const directories = prefix.split('/').slice(0, -1);
   const above = directories.map((_, depth) => {
     const source = [...directories.slice(0, depth), IGNORE_FILE].join('/');
@@ -72,12 +78,9 @@ async function findKeptAbove(
     // Git は、引用符や改行を含む名前だけを、引用符で囲んで答える。
     return quoted === `"${source}"` ? source : quoted;
   });
-  // 追跡されているかどうかでなく、指定だけを聞く。パスごとに1行で「ファイル:行番号:指定」と答える。
-  const answers = await checkIgnore(cwd, env, ['-v', '-n', '--no-index', ...LOCAL_FILES]);
-  if (answers?.length !== LOCAL_FILES.length) return undefined;
-  return LOCAL_FILES.filter((_, index) => {
-    const answer = answers[index]!;
-    return above.some(
+  // 自分や下のディレクトリの指定は、先頭に足す行に勝つので数えない。
+  const keeps = (answer: string) =>
+    above.some(
       (source) =>
         answer.startsWith(`${source}:`) &&
         answer
@@ -85,7 +88,17 @@ async function findKeptAbove(
           .split(':')[1]
           ?.startsWith('!'),
     );
-  });
+  // 索引を見ないように頼まないと、追跡されているパスには答えない。頼むと、手元に展開していない .gitignore を読まない。
+  const questions = prefix === '' ? [] : [[], ['--no-index']];
+  const answers = await Promise.all(
+    // パスごとに1行で「ファイル:行番号:指定」と答える。
+    questions.map((options) => checkIgnore(cwd, env, ['-v', '-n', ...options, ...LOCAL_FILES])),
+  );
+  if (answers.some((lines) => lines?.length !== LOCAL_FILES.length)) return undefined;
+  const kept = LOCAL_FILES.filter((_, index) => answers.some((lines) => keeps(lines![index]!)));
+  return IGNORE_SETTINGS.filter(
+    ({ examples }) => !examples.some((path) => kept.includes(path)),
+  ).map(({ setting }) => setting);
 }
 
 /** 改行を Git に任せているか。text=auto は、eol が一緒に書かれていても任せる指定とみなす。中身が変わると、承認が失効する。 */
@@ -101,20 +114,17 @@ function leavesLineEndings([text, eol, crlf]: readonly string[]): boolean {
 }
 
 /** 利用者が反対の指定をしている場所には、足さない。Git で確かめられなければ undefined。 */
-async function chooseSettings(
+async function chooseAttributeSettings(
   cwd: string,
   env: Environment,
   prefix: string,
-): Promise<ApplicableSettings | undefined> {
+): Promise<AttributeSettings | undefined> {
   // 足した行は全員で共有するので、実行した人だけの設定では変えない。
   // .git/info/attributes だけは、読ませない方法が Git にない。そこに指定があれば、足さずに警告することになる。
   const shared = ['-c', 'core.attributesFile='];
   const names = ['text', 'eol', 'crlf', 'linguist-generated'];
-  const [attributes, kept] = await Promise.all([
-    readAttributes(cwd, env, names, ARTIFACTS, shared),
-    findKeptAbove(cwd, env, prefix),
-  ]);
-  if (!attributes || !kept) return undefined;
+  const attributes = await readAttributes(cwd, env, names, ARTIFACTS, shared);
+  if (!attributes) return undefined;
   // 属性の答えからは、どのファイルの指定かが分からない。最上位なら、足す行と同じファイルか、それに勝つファイルにしかない。
   const isCollapsible =
     prefix === '' ||
@@ -122,13 +132,10 @@ async function chooseSettings(
       ['unspecified', 'set', 'true'].includes(String(generated)),
     );
   return {
-    ignore: IGNORE_SETTINGS.filter(
-      ({ examples }) => !examples.some((path) => kept.includes(path)),
-    ).map(({ setting }) => setting),
-    attributes: isCollapsible ? ATTRIBUTE_SETTINGS : [],
-    artifactAttributes: BYTE_SETTINGS.filter((_, index) =>
-      leavesLineEndings(attributes[index]!),
-    ).map(({ setting }) => setting),
+    collapse: isCollapsible ? ATTRIBUTE_SETTINGS : [],
+    bytes: BYTE_SETTINGS.filter((_, index) => leavesLineEndings(attributes[index]!)).map(
+      ({ setting }) => setting,
+    ),
   };
 }
 
@@ -136,12 +143,13 @@ async function chooseSettings(
 export async function readGitState(cwd: string, env: Environment): Promise<GitState | undefined> {
   const place = await readPlace(cwd, env);
   if (!place) return undefined;
-  const [recorded, settings] = await Promise.all([
+  const [recorded, ignore, attributes] = await Promise.all([
     listRecorded(cwd, env, place, [IGNORE_FILE, ATTRIBUTES_FILE, 'qa']),
-    chooseSettings(cwd, env, place.prefix),
+    chooseIgnoreSettings(cwd, env, place.prefix),
+    chooseAttributeSettings(cwd, env, place.prefix),
   ]);
   if (!recorded) throw unreadable();
-  return { place, recorded, settings };
+  return { place, recorded, ignore, attributes };
 }
 
 /**

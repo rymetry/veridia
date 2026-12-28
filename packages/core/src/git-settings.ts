@@ -47,7 +47,7 @@ export function environmentForGit(env: Environment): Environment {
 }
 
 /** code は終了コード。起動できなければ、理由を表す文字列。 */
-type GitResult = { readonly code: unknown; readonly output: string };
+type GitResult = { readonly code: unknown; readonly output: string; readonly reason: string };
 
 function execute(
   file: string,
@@ -58,9 +58,14 @@ function execute(
   // mutator-disable-next-line BlockStatement: 起動しない誤りは、時間切れとしてしか現れない。
   return new Promise((resolve) => {
     // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
-    const child = execFile(file, args, { cwd, env, maxBuffer: Infinity }, (error, stdout) => {
-      resolve({ code: error ? error.code : 0, output: stdout });
-    });
+    const child = execFile(
+      file,
+      args,
+      { cwd, env, maxBuffer: Infinity },
+      (error, stdout, stderr) => {
+        resolve({ code: error ? error.code : 0, output: stdout, reason: stderr });
+      },
+    );
     // 答えを待つ git のラッパーがあっても、止まらないようにする。
     child.stdin?.end();
   });
