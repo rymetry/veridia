@@ -3,7 +3,7 @@
 本書は、[マスター計画書](../plans/2026-12-27-veridia-architecture-and-plan.md) に基づく `veridia` のシステム境界・資産境界・パッケージ依存方向・ランタイム設計方針・Non-Goals・ハードガードレールの参照仕様です。各ドメイン用語の正式定義は [GLOSSARY.md](../../GLOSSARY.md) を参照してください。
 
 > [!NOTE]
-> 初期ドキュメント整備段階において、`packages/`・`core-assets/`・`plugins/` 配下は未実装です。本書は Phase 0 以降の仕様策定・チケット化・実装で遵守すべき構造契約を定義します。
+> 実装済みなのは、`packages/` の schema・formal・core・cli です。`packages/` のほかのパッケージと、`core-assets/`・`plugins/` は未実装です。本書は Phase 0 以降の仕様策定・チケット化・実装で遵守すべき構造契約を定義します。
 
 ---
 
