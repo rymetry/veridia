@@ -60,7 +60,6 @@ export async function initializeWorkspace(
       return { path, status: bytes === undefined ? 'created' : 'updated' };
     });
   const git = await inspectGitSettings(cwd, env);
-  // 改行の行を足せなかっただけなのに、利用者の指定が打ち消していると伝えない。
-  const isUnknown = !byteSettings && git.bytesPreserved === 'overridden';
-  return { files, git: isUnknown ? { ...git, bytesPreserved: 'unverified' } : git };
+  // 改行の行を足すかを決められなかったときは、今の答えを使わない。実行した人だけの設定で保たれているのかもしれない。
+  return { files, git: byteSettings ? git : { ...git, bytesPreserved: 'unverified' } };
 }

@@ -90,12 +90,10 @@ test.each(['ls-files', 'check-ignore'])(
   },
 );
 
-test.each([
-  ['cannot be told', '', 'unverified'],
-  ['are preserved anyway', '/qa/** -text\n', 'effective'],
-] as const)(
-  'when only the question before the first write fails, the bytes %s',
-  async (_, attributes, bytesPreserved) => {
+// 実行した人だけの設定で保たれていることもあるので、保たれていても、確かめられたとは言わない。
+test.each(['', '/qa/** -text\n'])(
+  'when only the question before the first write fails, the bytes cannot be told: %j',
+  async (attributes) => {
     const root = await repositoryWith({ '.gitattributes': attributes });
     alter.mockImplementationOnce(() => [{ code: 128 }, '']);
     const { files, git } = await initializeWorkspace(root, gitEnvironment(), Buffer.from('x'));
@@ -104,6 +102,6 @@ test.each([
       '.gitattributes',
       'qa/project.yaml',
     ]);
-    expect(git).toEqual({ ...EFFECTIVE, bytesPreserved });
+    expect(git).toEqual({ ...EFFECTIVE, bytesPreserved: 'unverified' });
   },
 );
