@@ -411,6 +411,21 @@ test('a replacement that keeps failing is given up after less than a second', as
   expect(waits).toEqual([10, 20, 40, 80, 160, 320]);
 });
 
+test('a replacement that works after the longest wait succeeds', async () => {
+  let tries = 0;
+  const { root, store } = await storeWith(() => ({
+    rename: async (from, to) => {
+      tries += 1;
+      if (tries <= 6) throw new Error('EPERM');
+      await nodeFileOps.rename(from, to);
+    },
+    wait: async () => {},
+  }));
+  const writes = [{ before: await store.read(a), bytes: bytes('new a') }];
+  expect(await store.apply({ writes })).toEqual([a]);
+  expect(await everything(root)).toEqual({ ...UNTOUCHED, [a]: 'new a' });
+});
+
 // 書いてよい場所
 
 test('a store writes only directly under the directories it was opened for', async () => {

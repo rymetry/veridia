@@ -16,19 +16,21 @@ type Cli = (argv: readonly string[], context: CliContext) => Promise<number>;
 /** コマンドの表から CLI を作る。できた CLI は例外を投げず、どの失敗も終了コードで返す。 */
 export function createCli(commands: readonly NamedCommand[]): Cli {
   return async (argv, context) => {
+    // 取り出すたびに答えが変わる context でも、始めに見張った出力先だけを使う。
+    const { stdout, stderr } = context;
     const json = argv.includes('--json');
     let command: string | null = null;
     // 出力先は、コマンドが動いている間に壊れることもある。
     const watches: (() => void)[] = [];
     try {
-      for (const stream of [context.stdout, context.stderr]) watches.push(watch(stream, () => {}));
+      for (const stream of [stdout, stderr]) watches.push(watch(stream, () => {}));
       const { name, run } = selectCommand(commands, argv);
       command = name;
       const { exitCode, data, text } = await run(context);
       const output = json ? JSON.stringify({ ok: exitCode === 0, command, data }) : text;
-      return (await send(context.stdout, output)) ? exitCode : EXIT_FAILURE;
+      return (await send(stdout, output)) ? exitCode : EXIT_FAILURE;
     } catch (error) {
-      return await reportFailure(error, { json, command }, context);
+      return await reportFailure(error, { json, command }, { stdout, stderr });
     } finally {
       for (const stopWatching of watches) stopWatching();
     }

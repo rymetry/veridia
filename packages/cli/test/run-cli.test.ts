@@ -367,6 +367,25 @@ test('an output that also throws while it is put away is a failure, never an exc
   expect(await runCli(['init'], context)).toBe(3);
 });
 
+test.each([
+  ['init', 0],
+  ['unknown', 2],
+] as const)('outputs that can be taken only once are enough: %s', async (command, code) => {
+  const { stdout, stderr, ...rest } = contextFor(await emptyWorkspace());
+  const outputs = { stdout: [stdout], stderr: [stderr] };
+  const take = (name: keyof typeof outputs) => outputs[name].pop() ?? gone();
+  const context = {
+    ...rest,
+    get stdout() {
+      return take('stdout');
+    },
+    get stderr() {
+      return take('stderr');
+    },
+  };
+  expect(await runCli([command], context)).toBe(code);
+});
+
 test('an output whose listeners cannot be removed does not change the result', async () => {
   const context = contextFor(await emptyWorkspace());
   Object.assign(context.stdout, { removeListener: gone });
