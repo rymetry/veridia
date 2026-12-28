@@ -114,4 +114,8 @@ test('an output that is not a file is written to as it is', async () => {
   await file.close();
   expect(parseLine(pipe.read())).toMatchObject({ error: { code: 'USAGE' } });
   expect(await readFile(path, 'utf8')).toBe('');
+  // まだ開いていないものなど、番号を持たないこともある。
+  const unopened = Object.assign(new Sink(), { fd: null });
+  expect(await reportTo('stdout', unopened)).toBe(2);
+  expect(parseLine(unopened.text)).toMatchObject({ error: { code: 'USAGE' } });
 });
