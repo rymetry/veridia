@@ -133,7 +133,8 @@ test('only the standard names of the workspace are read from what Git records', 
   const root = await repositoryWith({});
   // 一度に受け取れる長さの既定の上限（1 MiB）を超える。
   const long = Array.from({ length: 6000 }, (_, index) => `a/b/qa/${index}${'x'.repeat(200)}`);
-  const others = ['.gitignore', 'a/qa/x', 'a/b/src/x', 'a/b/qa-old/x', 'a/B/qa/x', 'lib/a/b/qa/x'];
+  const below = ['a/b/src/x', 'a/b/qa-old/x', 'a/b/src/qa/x'];
+  const others = ['.gitignore', 'a/qa/x', 'a/B/qa/x', 'a/c/qa/x', 'lib/a/b/qa/x', ...below];
   const paths = [...others, ...long, 'a/b/.gitignore', 'a/b/qa/line\nbreak'];
   const entries = paths.map((path) => `100644 ${'1'.repeat(40)}\t${path}\0`);
   // Windows の Git は、これを外さないと、改行のある名前を記録しない。
@@ -152,11 +153,25 @@ test('only the standard names of the workspace are read from what Git records', 
   expect(await readRecorded()).toEqual([{ tag: 'H', prefix: 'a/B/', path: 'qa/x' }, ...own]);
 });
 
-test('a directory whose name looks like a pattern does not match others', async () => {
-  const root = await repositoryWith({ '[ab]/.gitignore': '', 'a/.gitignore': '' });
-  git(root, 'add', '.');
-  const state = await readGitState(join(root, '[ab]'), gitEnvironment());
-  expect(state?.recorded).toEqual([{ tag: 'H', prefix: '[ab]/', path: '.gitignore' }]);
+test.each(['false', 'true'])(
+  'a directory whose name looks like a pattern does not match others: core.ignorecase=%s',
+  async (ignoreCase) => {
+    const root = await repositoryWith({ '[ab]/.gitignore': '', 'a/.gitignore': '' });
+    git(root, 'config', 'core.ignorecase', ignoreCase);
+    git(root, 'add', '.');
+    const state = await readGitState(join(root, '[ab]'), gitEnvironment());
+    expect(state?.recorded).toEqual([{ tag: 'H', prefix: '[ab]/', path: '.gitignore' }]);
+  },
+);
+
+test('a directory that is only spelled alike is not taken for the workspace', async () => {
+  const root = await repositoryWith({ 'strasse/README.md': '' });
+  git(root, 'config', 'core.ignorecase', 'true');
+  // 大文字にすると、同じ綴りになる。
+  const entry = `100644,${'1'.repeat(40)},straße/.gitignore`;
+  git(root, 'update-index', '--add', '--cacheinfo', entry);
+  const state = await readGitState(join(root, 'strasse'), gitEnvironment());
+  expect(state?.recorded).toEqual([]);
 });
 
 test.each(['.', '.git'])('where there is no working tree, there is no state: %s', async (path) => {

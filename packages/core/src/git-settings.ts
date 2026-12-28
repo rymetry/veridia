@@ -167,6 +167,11 @@ export type RecordedFile = {
   readonly path: string;
 };
 
+/** Git の icase は ASCII の文字しか同じとみなさず、濁点などを分けた書き方も区別するので、自分でそろえて比べる。 */
+function fold(prefix: string): string {
+  return prefix.normalize('NFC').toLowerCase();
+}
+
 /** Git に記録されているもののうち、ワークスペースの直下の names と、その下にあるもの。Git で確かめられなければ undefined。 */
 export async function listRecorded(
   cwd: string,
@@ -174,23 +179,28 @@ export async function listRecorded(
   { prefix, ignoresCase }: Place,
   names: readonly string[],
 ): Promise<readonly RecordedFile[] | undefined> {
-  // 上のディレクトリの名前も、前の綴りで記録されていることがある。最上位から探す。
-  const magic = ignoresCase ? 'top,literal,icase' : 'top,literal';
-  const paths = names.map((name) => `:(${magic})${prefix}${name}`);
+  const depth = prefix.split('/').length - 1;
+  // 上のディレクトリの名前も、前の綴りで記録されていることがある。同じ深さのものをすべて探して、後で比べる。
+  const paths = ignoresCase
+    ? names
+        .flatMap((name) => [name, `${name}/**`])
+        .map((name) => `:(top,glob,icase)${'*/'.repeat(depth)}${name}`)
+    : names.map((name) => `:(top,literal)${prefix}${name}`);
   const result = await runGit(cwd, env, ['ls-files', '-v', '-z', '--full-name', ...paths]);
   if (result?.code !== 0) return undefined;
-  const depth = prefix.split('/').length - 1;
-  return fieldsOf(result).map((field) => {
-    const segments = field.slice(2).split('/');
-    return {
-      tag: field.slice(0, 1),
-      prefix: segments
-        .slice(0, depth)
-        .map((segment) => `${segment}/`)
-        .join(''),
-      path: segments.slice(depth).join('/'),
-    };
-  });
+  return fieldsOf(result)
+    .map((field) => {
+      const segments = field.slice(2).split('/');
+      return {
+        tag: field.slice(0, 1),
+        prefix: segments
+          .slice(0, depth)
+          .map((segment) => `${segment}/`)
+          .join(''),
+        path: segments.slice(depth).join('/'),
+      };
+    })
+    .filter((file) => fold(file.prefix) === fold(prefix));
 }
 
 function judge(effective: boolean | undefined): GitSettingState {

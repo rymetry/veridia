@@ -368,13 +368,25 @@ test.each(FILES)('a recorded file that was deleted is not made again: %s', async
   expect((await initialize(root)).find((file) => file.path === path)?.status).toBe('created');
 });
 
-test('a missing file is told by the name that Git records from the top of the repository', async () => {
-  const root = await committed({ 'App/README.md': '', 'App/qa/project.yaml': 'theirs' });
-  git(root, 'config', 'core.ignorecase', 'true');
-  await rm(join(root, 'App/qa'), { recursive: true });
-  await rename(join(root, 'App'), join(root, 'app'));
-  await expectMissing(root, 'qa/project.yaml', DELETED, ['app', 'App/']);
-});
+test.each([
+  ['App', 'app'],
+  ['\u00c9cole', '\u00e9cole'],
+  // 濁点を分けた書き方。macOS の Git は、設定によって、この書き方のまま記録する。
+  ['デザイン'.normalize('NFD'), 'デザイン'.normalize('NFC')],
+])(
+  'a missing file is told by the name that Git records from the top of the repository: %s',
+  async (recorded, actual) => {
+    const files = { [`${recorded}/README.md`]: '', [`${recorded}/qa/project.yaml`]: 'theirs' };
+    const root = await repositoryWith(files);
+    git(root, 'config', 'core.precomposeunicode', 'false');
+    git(root, 'add', '.');
+    git(root, 'config', 'core.precomposeunicode', 'true');
+    git(root, 'config', 'core.ignorecase', 'true');
+    await rm(join(root, recorded, 'qa'), { recursive: true });
+    await rename(join(root, recorded), join(root, actual));
+    await expectMissing(root, 'qa/project.yaml', DELETED, [actual, `${recorded}/`]);
+  },
+);
 
 test.each([
   ['qa', 'qa'],
