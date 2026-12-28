@@ -1,6 +1,7 @@
 import {
   ARTIFACTS,
   checkIgnore,
+  GENERATED,
   listRecorded,
   LOCAL_FILES,
   readAttributes,
@@ -97,8 +98,8 @@ async function chooseIgnoreSettings(
   if (answers.some((lines) => lines?.length !== LOCAL_FILES.length)) return undefined;
   const kept = LOCAL_FILES.filter((_, index) => {
     const matched = answers
-      .map((lines) => lines![index]!)
-      .find((answer) => !answer.startsWith('::'));
+      .map((lines) => lines?.[index])
+      .find((answer) => answer?.startsWith('::') === false);
     return matched !== undefined && keeps(matched);
   });
   return IGNORE_SETTINGS.filter(
@@ -133,9 +134,10 @@ async function chooseAttributeSettings(
   // 属性の答えからは、どのファイルの指定かが分からない。最上位なら、足す行と同じファイルか、それに勝つファイルにしかない。
   const isCollapsible =
     prefix === '' ||
-    attributes.every(([, , , generated]) =>
-      ['unspecified', 'set', 'true'].includes(String(generated)),
-    );
+    GENERATED.every((path) => {
+      const [, , , generated] = attributes[ARTIFACTS.indexOf(path)]!;
+      return ['unspecified', 'set', 'true'].includes(generated!);
+    });
   return {
     collapse: isCollapsible ? ATTRIBUTE_SETTINGS : [],
     bytes: BYTE_SETTINGS.filter((_, index) => leavesLineEndings(attributes[index]!)).map(
@@ -157,6 +159,8 @@ export async function readGitState(cwd: string, env: Environment): Promise<GitSt
   return { place, recorded, ignore, attributes };
 }
 
+// 上のディレクトリも、今と違う綴りで記録されていることがある。伝えるパスは、記録された名前のまま、最上位から書く。
+
 /**
  * 標準の名前と大文字・小文字だけが違う名前で記録されていれば、止める。
  * core.ignorecase が有効な Git は、名前を変えても前の綴りで記録し続け、新しいファイルもその下に記録する。有効なときだけ呼ぶ。
@@ -169,7 +173,7 @@ export function assertStandardNames(recorded: readonly RecordedFile[]): void {
       const [from, to] = [prefix + name, prefix + standard];
       throw new OperationError(
         'WORKSPACE_CONFLICT',
-        `Git が ${to} を ${from} という名前で記録しています。リポジトリの最上位で、git mv で ${from} を別の名前に変え、もう一度 git mv で ${to} に変えてください。`,
+        `Git が ${to} を ${from} という名前で記録しています。リポジトリの最上位で、git mv で ${from} を別の名前に変え、もう一度 git mv で ${to} に変えてください。手元にないときは、先に git restore か git sparse-checkout add で戻してください。`,
         { path: name },
       );
     }
@@ -183,13 +187,13 @@ export function assertNotRecorded(
 ): void {
   const found = recorded.find(({ path }) => isMissing(path));
   if (!found) return;
-  const { tag, path } = found;
-  const reason = /s/i.test(tag)
-    ? '手元に展開しない指定になっています。git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、'
-    : '手元にありません。git restore で戻すか、要らなければ git rm で記録を消してから、';
+  const { tag, prefix, path } = found;
+  const advice = /s/i.test(tag)
+    ? '手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、'
+    : '手元にありません。リポジトリの最上位で、git restore で戻すか、要らなければ git rm で記録を消してから、';
   throw new OperationError(
     'WORKSPACE_CONFLICT',
-    `${path} は Git に記録されていますが、${reason}もう一度実行してください。`,
+    `${prefix}${path} は Git に記録されていますが、${advice}もう一度実行してください。`,
     { path },
   );
 }
@@ -198,10 +202,10 @@ export function assertNotRecorded(
 export function assertVisible(recorded: readonly RecordedFile[], changed: readonly string[]): void {
   const found = recorded.find(({ tag, path }) => /[a-zS]/.test(tag) && changed.includes(path));
   if (!found) return;
-  const { path } = found;
+  const { prefix, path } = found;
   throw new OperationError(
     'WORKSPACE_CONFLICT',
-    `${path} の変更は、Git から見えない指定になっています。git update-index の --no-skip-worktree か --no-assume-unchanged で指定を外してから、もう一度実行してください。`,
+    `${prefix}${path} の変更は、Git から見えない指定になっています。リポジトリの最上位で、git update-index の --no-skip-worktree か --no-assume-unchanged で指定を外してから、もう一度実行してください。`,
     { path },
   );
 }

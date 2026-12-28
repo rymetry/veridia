@@ -122,7 +122,7 @@ node <このリポジトリ>/packages/cli/dist/veridia.mjs init [--json]
   - `qa/project.yaml` など `init` が作るものが、Git に記録されているのに手元にない（sparse checkout で展開していないときや、消したまま記録していないとき）。
   - 変えるファイルに `skip-worktree` か `assume-unchanged` が付いていて、変更が Git から見えない。
   - 所有者が違うときや設定が壊れているときのように、Git がリポジトリを読めない。
-- macOS や Windows で、`QA/` のように標準の名前と大文字・小文字だけが違うものがあるときも、何も書かずに止まります。標準の名前に変えてから、もう一度実行してください。Git に記録されているものは、`git mv QA qa-old` の後に `git mv qa-old qa` のように、`git mv` で別の名前を挟んで変えます。ふつうに名前を変えただけでは、Git の記録は前の名前のままです。sparse checkout で展開していないときは、先に展開してください。
+- macOS や Windows で、`QA/` のように標準の名前と大文字・小文字だけが違うものがあるときも、何も書かずに止まります。標準の名前に変えてから、もう一度実行してください。Git に記録されているものは、`git mv QA qa-old` の後に `git mv qa-old qa` のように、`git mv` で別の名前を挟んで変えます。ふつうに名前を変えただけでは、Git の記録は前の名前のままです。手元にないときは、先に `git restore` か `git sparse-checkout add` で戻してください。
 - Git のリポジトリの外などで Git に問い合わせられないときは、`qa/.gitattributes` を作らずに警告します。`git init` の後に、もう一度実行してください。
 - 終了コードは、0 が成功、1 が判定の否、2 が使い方の誤り、3 が実行できなかったことを表します。
 

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -258,7 +258,7 @@ test.each([
     const before = await everything(root);
     await expect(start(root)).rejects.toMatchObject({
       code: 'WORKSPACE_CONFLICT',
-      message: `Git が ${standard} を ${recorded} という名前で記録しています。リポジトリの最上位で、git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。`,
+      message: `Git が ${standard} を ${recorded} という名前で記録しています。リポジトリの最上位で、git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。手元にないときは、先に git restore か git sparse-checkout add で戻してください。`,
       details: { path: recorded },
     });
     expect(await everything(root)).toEqual(before);
@@ -286,7 +286,12 @@ test('the way out that is told makes Git record the standard names', async () =>
 
 test.each([
   ['a Git that tells the cases apart', 'QA/README.md', 'qa/README.md', 'no'],
-  ['a Git that tells the cases apart', 'qa/Generated/x', 'qa/generated/x', 'no'],
+  [
+    'a Git that tells the cases apart below a standard name',
+    'qa/Generated/x',
+    'qa/generated/x',
+    'no',
+  ],
   ['a name that only begins like a standard one', 'qa/Generated2/x', 'qa/Generated2/x', 'yes'],
   ['a file of the user', 'qa/README.md', 'qa/README.md', 'yes'],
 ])('%s does not stop the run', async (_, recorded, renamed, ignoreCase) => {
@@ -299,7 +304,7 @@ test('a name in another case below a directory in another case is told from the 
   const before = await everything(root);
   await expect(start(join(root, 'app'))).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT',
-    message: `Git が App/qa を App/QA という名前で記録しています。リポジトリの最上位で、git mv で App/QA を別の名前に変え、もう一度 git mv で App/qa に変えてください。`,
+    message: `Git が App/qa を App/QA という名前で記録しています。リポジトリの最上位で、git mv で App/QA を別の名前に変え、もう一度 git mv で App/qa に変えてください。手元にないときは、先に git restore か git sparse-checkout add で戻してください。`,
     details: { path: 'QA' },
   });
   expect(await everything(root)).toEqual(before);
@@ -335,14 +340,19 @@ async function committed(files: Files): Promise<string> {
   return root;
 }
 const DELETED =
-  '手元にありません。git restore で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。';
+  '手元にありません。リポジトリの最上位で、git restore で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。';
 const LEFT_OUT =
-  '手元に展開しない指定になっています。git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、もう一度実行してください。';
-async function expectMissing(root: string, path: string, reason: string): Promise<void> {
+  '手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、もう一度実行してください。';
+async function expectMissing(
+  root: string,
+  path: string,
+  reason: string,
+  [workspace, recorded] = ['', ''],
+): Promise<void> {
   const before = await everything(root);
-  await expect(start(root)).rejects.toMatchObject({
+  await expect(start(join(root, workspace))).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT',
-    message: `${path} は Git に記録されていますが、${reason}`,
+    message: `${recorded}${path} は Git に記録されていますが、${reason}`,
     details: { path },
   });
   expect(await everything(root)).toEqual(before);
@@ -354,6 +364,14 @@ test.each(FILES)('a recorded file that was deleted is not made again: %s', async
   await expectMissing(root, path, DELETED);
   git(root, 'rm', '-q', '--cached', path);
   expect((await initialize(root)).find((file) => file.path === path)?.status).toBe('created');
+});
+
+test('a missing file is told by the name that Git records from the top of the repository', async () => {
+  const root = await committed({ 'App/README.md': '', 'App/qa/project.yaml': 'theirs' });
+  git(root, 'config', 'core.ignorecase', 'true');
+  await rm(join(root, 'App/qa'), { recursive: true });
+  await rename(join(root, 'App'), join(root, 'app'));
+  await expectMissing(root, 'qa/project.yaml', DELETED, ['app', 'App/']);
 });
 
 test.each([
@@ -414,7 +432,7 @@ test.each([
   const before = await everything(root);
   await expect(start(root)).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT',
-    message: `${path} の変更は、Git から見えない指定になっています。git update-index の --no-skip-worktree か --no-assume-unchanged で指定を外してから、もう一度実行してください。`,
+    message: `${path} の変更は、Git から見えない指定になっています。リポジトリの最上位で、git update-index の --no-skip-worktree か --no-assume-unchanged で指定を外してから、もう一度実行してください。`,
     details: { path },
   });
   expect(await everything(root)).toEqual(before);

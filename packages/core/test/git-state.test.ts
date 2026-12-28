@@ -213,13 +213,16 @@ test.each(ARTIFACTS.filter((pattern) => pattern.startsWith('qa/generated/')))(
   },
 );
 
-test.each(['linguist-generated', 'linguist-generated=true', 'text'])(
-  'files that a directory above does not expand are collapsed: %s',
-  async (value) => {
-    const files = { '.gitattributes': `a/b/qa/generated/** ${value}\n` };
-    expect(await settingsBelow(files)).toEqual(EVERY_SETTING);
-  },
-);
+test.each([
+  'a/b/qa/generated/** linguist-generated',
+  'a/b/qa/generated/** linguist-generated=true',
+  'a/b/qa/generated/** text',
+  // 生成物ではないファイル。
+  '*.yaml linguist-generated=false',
+])('files that a directory above does not expand are collapsed: %s', async (line) => {
+  const files = { '.gitattributes': `${line}\n` };
+  expect(await settingsBelow(files)).toEqual(EVERY_SETTING);
+});
 
 test('files that the person who runs it expands are collapsed for everyone else', async () => {
   const home = await workspaceWith({ 'config/git/attributes': '*.md -linguist-generated\n' });

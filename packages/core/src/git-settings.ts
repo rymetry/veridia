@@ -24,7 +24,7 @@ export type GitSettings = {
 
 // 実際に作られるファイルの例。拡張子ごとの利用者の指定が打ち消していないかを見る。
 export const ARTIFACTS = BYTE_SETTINGS.map(({ example }) => example);
-const GENERATED = ARTIFACTS.filter((path) => path.startsWith('qa/generated/'));
+export const GENERATED = ARTIFACTS.filter((path) => path.startsWith('qa/generated/'));
 export const LOCAL_FILES = IGNORE_SETTINGS.flatMap(({ examples }) => examples);
 
 /** 利用者が、Git の探すリポジトリや読む設定を決めるための変数。設定そのものを渡す GIT_CONFIG_ 系のほかに、これだけがある。 */
@@ -57,15 +57,11 @@ function execute(
 ): Promise<GitResult> {
   // mutator-disable-next-line BlockStatement: 起動しない誤りは、時間切れとしてしか現れない。
   return new Promise((resolve) => {
+    const options = { cwd, env, maxBuffer: Infinity };
     // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
-    const child = execFile(
-      file,
-      args,
-      { cwd, env, maxBuffer: Infinity },
-      (error, stdout, stderr) => {
-        resolve({ code: error ? error.code : 0, output: stdout, reason: stderr });
-      },
-    );
+    const child = execFile(file, args, options, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code : 0, output: stdout, reason: stderr });
+    });
     // 答えを待つ git のラッパーがあっても、止まらないようにする。
     child.stdin?.end();
   });
