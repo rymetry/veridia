@@ -51,9 +51,9 @@ test('what is absent has no content and no names', async () => {
   const root = await workspaceWith({ file: 'x' });
   expect(await ops.read(join(root, 'file'))).toEqual(Buffer.from('x'));
   expect(await ops.names(root)).toEqual(['file']);
-  expect(await ops.read(join(root, 'absent'))).toBeUndefined();
-  expect(await ops.names(join(root, 'absent'))).toEqual([]);
-  expect(await ops.actualName(join(root, 'absent'))).toBeUndefined();
+  await expect(ops.read(join(root, 'absent'))).resolves.toBeUndefined();
+  await expect(ops.names(join(root, 'absent'))).resolves.toEqual([]);
+  await expect(ops.actualName(join(root, 'absent'))).resolves.toBeUndefined();
 });
 
 test('what cannot be read is not taken for absent', async () => {
@@ -76,7 +76,7 @@ test('only an empty directory is removed', async () => {
   await mkdir(join(root, 'empty'));
   await ops.removeEmptyDirectory(join(root, 'empty'));
   await ops.removeEmptyDirectory(join(root, 'full'));
-  await ops.removeEmptyDirectory(join(root, 'absent'));
+  await expect(ops.removeEmptyDirectory(join(root, 'absent'))).resolves.toBeUndefined();
   expect(await everything(root)).toEqual({ full: null, 'full/file': 'x' });
 });
 

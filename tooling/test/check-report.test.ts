@@ -1,3 +1,4 @@
+import { readdir } from 'node:fs/promises';
 import { expect, test } from 'vitest';
 import {
   findAccidentalKills,
@@ -98,7 +99,7 @@ test.each([
   expect(findAccidentalKills(reportOf(killed), records)).toEqual([]);
 });
 
-test.each(['TypeError', 'AggregateError', 'DataCloneError'])(
+test.each(['TypeError', 'AggregateError', 'DataCloneError', 'SystemError'])(
   'a mutant that only a built-in error stopped is a problem: %s',
   (name) => {
     expect(findProblems(reportOf(killed), [record([name])])).toEqual(
@@ -143,6 +144,11 @@ test('the names of an error and of its causes are listed from the outside', () =
   expect(namesOf(error)).toEqual(['Error', 'Error', 'TypeError']);
   expect(namesOf(new RangeError('x', { cause: 'text' }))).toEqual(['RangeError']);
   expect(namesOf({ message: 'thrown as it is' })).toEqual(['']);
+});
+
+test('an error of the operating system is told apart from one that the code throws', async () => {
+  const failure = await readdir('absent').catch((error: unknown) => error);
+  expect(namesOf(new Error('x', { cause: failure }))).toEqual(['Error', 'SystemError']);
 });
 
 test('a name that is used more than once is found', () => {
