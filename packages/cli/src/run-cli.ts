@@ -57,7 +57,9 @@ export async function reportFailure(
 }
 
 function describeFailure(error: unknown, { json, command }: Request): Failure {
-  const known = error instanceof OperationError;
+  // 作りかけの OperationError も投げられる。決まった形で伝えられるのは、項目がそろったものだけ。
+  const known =
+    error instanceof OperationError && error.code !== undefined && error.details !== undefined;
   const code = known ? error.code : 'INTERNAL';
   const message = String(error instanceof Error ? error.message : error);
   const details: ErrorDetails = known ? error.details : {};

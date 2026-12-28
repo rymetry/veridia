@@ -268,12 +268,16 @@ test('a failure tells as text what was written before it, and what remains', asy
   });
 });
 
+const incomplete = () =>
+  Object.assign(Object.create(OperationError.prototype), { message: 'cut off' });
 const revoked = Proxy.revocable({}, {});
 revoked.revoke();
 test.each([
   ['a text', 'not an error', 'not an error'],
   ['a value without a text', Object.create(null), '理由を読み取れない例外が起きました。'],
   ['a value that cannot be looked at', revoked.proxy, '理由を読み取れない例外が起きました。'],
+  ['a failure without details', Object.assign(incomplete(), { code: 'USAGE' }), 'cut off'],
+  ['a failure without a code', Object.assign(incomplete(), { details: { path: 'a' } }), 'cut off'],
 ])('%s that is thrown is a failure too', async (_, thrown, message) => {
   const [text, json] = [contextFor('here'), contextFor('here')];
   const cli = createCli([{ name: 'broken', run: () => Promise.reject(thrown) }]);
