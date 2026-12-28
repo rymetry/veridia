@@ -232,6 +232,67 @@ test.each([
   },
 );
 
+/** Git に recorded の名前で記録した後で、ディスク上の名前だけを standard に変えたリポジトリ。 */
+async function renamedOutsideGit(recorded: string, standard: string, ignoreCase: string) {
+  const root = await repositoryWith({ [recorded]: 'theirs\n' });
+  git(root, 'config', 'core.ignorecase', ignoreCase);
+  git(root, 'add', recorded);
+  await rm(join(root, recorded.split('/')[0]!), { recursive: true });
+  await put(root, { [standard]: 'theirs\n' });
+  return root;
+}
+
+test.each([
+  ['QA/README.md', 'qa/README.md', 'QA', 'qa'],
+  ['QA/Generated/x', 'qa/generated/x', 'QA', 'qa'],
+  ['qa/Generated/Proofs/x', 'qa/generated/proofs/x', 'qa/Generated', 'qa/generated'],
+  ['qa/generated/Proofs/x', 'qa/generated/proofs/x', 'qa/generated/Proofs', 'qa/generated/proofs'],
+  ['qa/Project.yaml', 'qa/project.yaml', 'qa/Project.yaml', 'qa/project.yaml'],
+  ['qa/.GitAttributes', 'qa/.gitattributes', 'qa/.GitAttributes', 'qa/.gitattributes'],
+  ['.GITIGNORE', '.gitignore', '.GITIGNORE', '.gitignore'],
+  ['.GitAttributes', '.gitattributes', '.GitAttributes', '.gitattributes'],
+])(
+  'a name that Git keeps recording in another case stops the run before the first write: %s',
+  async (path, renamed, recorded, standard) => {
+    const root = await renamedOutsideGit(path, renamed, 'yes');
+    const before = await everything(root);
+    await expect(start(root)).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message: `Git が ${standard} を ${recorded} という名前で記録しています。git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。`,
+      details: { path: recorded },
+    });
+    expect(await everything(root)).toEqual(before);
+  },
+);
+
+test('the way out that is told makes Git record the standard names', async () => {
+  const root = await repositoryWith({ 'QA/README.md': 'theirs\n' });
+  git(root, 'config', 'core.ignorecase', 'true');
+  git(root, 'add', 'QA/README.md');
+  await expect(start(root)).rejects.toMatchObject({ details: { path: 'QA' } });
+  git(root, 'mv', 'QA', 'qa-old');
+  git(root, 'mv', 'qa-old', 'qa');
+  await initialize(root);
+  git(root, 'add', '-A');
+  expect(git(root, 'ls-files').split('\n')).toEqual([
+    '.gitattributes',
+    '.gitignore',
+    'qa/.gitattributes',
+    'qa/README.md',
+    'qa/project.yaml',
+    '',
+  ]);
+});
+
+test.each([
+  ['a Git that tells the cases apart', 'QA/README.md', 'qa/README.md', 'no'],
+  ['a name that only begins like a standard one', 'qa/Generated2/x', 'qa/Generated2/x', 'yes'],
+  ['a file of the user', 'qa/README.md', 'qa/README.md', 'yes'],
+])('%s does not stop the run', async (_, recorded, renamed, ignoreCase) => {
+  const root = await renamedOutsideGit(recorded, renamed, ignoreCase);
+  expect((await initialize(root)).map(({ status }) => status)).toEqual(FILES.map(() => 'created'));
+});
+
 // 1段目と2段目の間
 
 /** 1段目（.gitignore）の置き換えが終わった直後に action を行う。 */

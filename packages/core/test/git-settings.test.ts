@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, test } from 'vitest';
 import {
   applicableByteSettings,
   environmentForGit,
+  findRecordedVariants,
   inspectGitSettings,
   type GitSettings,
 } from '../src/git-settings.ts';
@@ -377,4 +379,17 @@ test('without a repository, there is no answer about the line endings', async ()
 
 test('when the user chose every line ending, there is nothing to turn off', async () => {
   expect(await linesFor(await repositoryWith({ '.gitattributes': '* text\n' }))).toEqual([]);
+});
+
+test('a long answer of Git is read to the end', async () => {
+  const root = await repositoryWith({});
+  git(root, 'config', 'core.ignorecase', 'true');
+  const paths = Array.from({ length: 6000 }, (_, index) => `qa/${index}${'x'.repeat(200)}`);
+  const entries = [...paths, 'qa/Features/last.yaml'].map(
+    (path) => `100644 ${'1'.repeat(40)}\t${path}\n`,
+  );
+  execFileSync('git', ['update-index', '--index-info'], { cwd: root, input: entries.join('') });
+  expect(await findRecordedVariants(root, gitEnvironment())).toEqual([
+    { standard: 'qa/features', recorded: 'qa/Features' },
+  ]);
 });

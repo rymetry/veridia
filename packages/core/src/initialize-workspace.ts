@@ -1,6 +1,7 @@
 import { openInitialStore } from './artifact-store.ts';
 import {
   applicableByteSettings,
+  findRecordedVariants,
   inspectGitSettings,
   type Environment,
   type GitSettings,
@@ -13,7 +14,7 @@ import {
   PROJECT_FILE,
 } from './layout.ts';
 import { managedPath, type ManagedPath } from './managed-path.ts';
-import { interrupted } from './operation-error.ts';
+import { interrupted, OperationError } from './operation-error.ts';
 import { planInitialization, type InitialState } from './plan-initialization.ts';
 
 export type InitializedFile = {
@@ -32,13 +33,23 @@ export async function initializeWorkspace(
   projectFile: Uint8Array,
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
+  const variants = await findRecordedVariants(cwd, env);
+  const [variant] = variants ?? [];
+  if (variant) {
+    const { standard, recorded } = variant;
+    throw new OperationError(
+      'WORKSPACE_CONFLICT',
+      `Git が ${standard} を ${recorded} という名前で記録しています。git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。`,
+      { path: recorded },
+    );
+  }
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),
     attributes: await store.read(managedPath(ATTRIBUTES_FILE)),
     artifactAttributes: await store.read(managedPath(ARTIFACT_ATTRIBUTES_FILE)),
     project: await store.read(managedPath(PROJECT_FILE)),
   };
-  const byteSettings = await applicableByteSettings(cwd, env);
+  const byteSettings = variants && (await applicableByteSettings(cwd, env));
   // 確かめられなければ、利用者が改行を決めているかもしれないので、改行の行は足さない。
   const [first, rest] = planInitialization(state, byteSettings ?? [], projectFile);
   // 2段目が必ず止まる状態なら、1段目も書かない。

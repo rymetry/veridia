@@ -7,6 +7,7 @@ import {
   ATTRIBUTES_FILE,
   BYTE_SETTINGS,
   IGNORE_FILE,
+  PROJECT_FILE,
   TEMPORARY_PREFIX,
   type Setting,
 } from './layout.ts';
@@ -37,6 +38,17 @@ const LOCAL_FILES = [
   ...['.', 'qa', ...ARTIFACT_DIRECTORIES].map(
     (directory) => `${directory}/${TEMPORARY_PREFIX}example`,
   ),
+];
+
+/** 標準の名前。上のディレクトリから並べる。 */
+const STANDARD_NAMES = [
+  IGNORE_FILE,
+  ATTRIBUTES_FILE,
+  'qa',
+  ARTIFACT_ATTRIBUTES_FILE,
+  PROJECT_FILE,
+  'qa/generated',
+  ...ARTIFACT_DIRECTORIES,
 ];
 
 /** 利用者が、Git の探すリポジトリや読む設定を決めるための変数。設定そのものを渡す GIT_CONFIG_ 系のほかに、これだけがある。 */
@@ -70,7 +82,7 @@ function execute(
   // mutator-disable-next-line BlockStatement: 起動しない誤りは、時間切れとしてしか現れない。
   return new Promise((resolve) => {
     // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
-    const child = execFile(file, args, { cwd, env }, (error, stdout) => {
+    const child = execFile(file, args, { cwd, env, maxBuffer: Infinity }, (error, stdout) => {
       resolve({ code: error ? error.code : 0, fields: stdout.split(/[\0\n]/).slice(0, -1) });
     });
     // 答えを待つ git のラッパーがあっても、止まらないようにする。
@@ -140,6 +152,32 @@ async function haveAttributes(
   const found = await readAttributes(cwd, env, Object.keys(wanted), paths);
   const accepted = Object.values(wanted);
   return found?.every((values) => values.every((value, index) => accepted[index]?.includes(value)));
+}
+
+/** standard は標準の名前、recorded は Git が記録している名前。 */
+export type RecordedVariant = { readonly standard: string; readonly recorded: string };
+
+/**
+ * 標準の名前と大文字・小文字だけが違う、Git が記録している名前。Git で確かめられなければ undefined。
+ * core.ignorecase が有効な Git は、ファイルやディレクトリの名前を変えても、前の名前で記録し続ける。新しく足したファイルも、その下に記録する。
+ */
+export async function findRecordedVariants(
+  cwd: string,
+  env: Environment,
+): Promise<readonly RecordedVariant[] | undefined> {
+  const [ignoreCase, tracked] = await Promise.all([
+    runGit(cwd, env, ['config', '--type=bool', 'core.ignorecase']),
+    runGit(cwd, env, ['ls-files', '-z']),
+  ]);
+  // 設定がないと 1 を返す。
+  if (tracked?.code !== 0 || (ignoreCase?.code !== 0 && ignoreCase?.code !== 1)) return undefined;
+  if (ignoreCase.fields[0] !== 'true') return [];
+  return STANDARD_NAMES.flatMap((standard) => {
+    const depth = standard.split('/').length;
+    return tracked.fields
+      .map((path) => ({ standard, recorded: path.split('/').slice(0, depth).join('/') }))
+      .filter(({ recorded }) => recorded !== standard && recorded.toLowerCase() === standard);
+  });
 }
 
 /**

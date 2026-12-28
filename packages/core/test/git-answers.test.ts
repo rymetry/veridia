@@ -1,6 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { applicableByteSettings, inspectGitSettings } from '../src/git-settings.ts';
+import {
+  applicableByteSettings,
+  findRecordedVariants,
+  inspectGitSettings,
+} from '../src/git-settings.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
 
@@ -91,11 +95,18 @@ test.each(['ls-files', 'check-ignore'])(
 );
 
 // 実行した人だけの設定で保たれていることもあるので、保たれていても、確かめられたとは言わない。
-test.each(['', '/qa/** -text\n'])(
-  'when only the question before the first write fails, the bytes cannot be told: %j',
-  async (attributes) => {
+test.each([
+  ['the attributes', '-c', ''],
+  ['the attributes, although they are effective', '-c', '/qa/** -text\n'],
+  ['the recorded names', 'ls-files -z', ''],
+  ['whether it ignores case', 'config', ''],
+])(
+  'when only a question before the first write fails, the bytes cannot be told: %s',
+  async (_, failing, attributes) => {
     const root = await repositoryWith({ '.gitattributes': attributes });
-    alter.mockImplementationOnce(() => [{ code: 128 }, '']);
+    alter.mockImplementation((args, ...answer) =>
+      args.join(' ').startsWith(failing) ? [{ code: 128 }, ''] : answer,
+    );
     const { files, git } = await initializeWorkspace(root, gitEnvironment(), Buffer.from('x'));
     expect(files.map(({ path }) => path)).toEqual([
       '.gitignore',
@@ -105,3 +116,11 @@ test.each(['', '/qa/** -text\n'])(
     expect(git).toEqual({ ...EFFECTIVE, bytesPreserved: 'unverified' });
   },
 );
+
+test('a Git without the setting that ignores case tells the cases apart', async () => {
+  const root = await repositoryWith({});
+  alter.mockImplementation(([command], ...answer) =>
+    command === 'config' ? [{ code: 1 }, ''] : answer,
+  );
+  expect(await findRecordedVariants(root, gitEnvironment())).toEqual([]);
+});
