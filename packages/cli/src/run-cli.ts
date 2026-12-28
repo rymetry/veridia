@@ -95,10 +95,8 @@ async function send(stream: Writable, text: string): Promise<boolean> {
   // 書いている途中で破棄された出力先も、コールバックを呼ばない。
   const closed = Promise.withResolvers<never>();
   const stopWatching = watch(stream, closed.reject);
-  // mutator-disable-next-line ArrowFunction: 書き込まない誤りは、時間切れとしてしか現れない。
   const write = promisify((line: string, done: WriteCallback) => stream.write(line, done));
   try {
-    // mutator-disable-next-line ArrayDeclaration, ArrayElement: 書き込みを待たない誤りは、時間切れとしてしか現れない。
     await Promise.race([write(`${text}\n`), closed.promise]);
     return true;
   } catch {

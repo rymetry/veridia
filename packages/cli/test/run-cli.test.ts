@@ -5,9 +5,7 @@ import { Writable } from 'node:stream';
 import { expect, test } from 'vitest';
 import { OperationError } from '@veridia/core';
 import type { Command, CliContext } from '../src/command.ts';
-import { runCli } from '../src/index.ts';
-import { createCli } from '../src/run-cli.ts';
-import { contextFor, emptyWorkspace, parseLine, repository, withinTime } from './streams.ts';
+import { contextFor, createCli, emptyWorkspace, parseLine, repository, runCli } from './streams.ts';
 
 async function run(cwd: string, ...argv: string[]) {
   const context = contextFor(cwd);
@@ -347,7 +345,7 @@ test.each<[string, () => Writable]>([
   const context = { ...contextFor(await emptyWorkspace()), stdout: stopped, stderr: stopped };
   const counts = [];
   for (let round = 0; round < 3; round += 1) {
-    expect(await withinTime(runCli(['init'], context))).toBe(3);
+    expect(await runCli(['init'], context)).toBe(3);
     await settle();
     counts.push(listeners(stopped));
   }
@@ -370,7 +368,7 @@ test('an output that can be written to again after a failure keeps no listener',
   const context = { ...contextFor(await emptyWorkspace()), stdout: reopening, stderr: reopening };
   const before = listeners(reopening);
   for (let round = 0; round < 3; round += 1) {
-    expect(await withinTime(runCli(['init'], context))).toBe(3);
+    expect(await runCli(['init'], context)).toBe(3);
     await settle();
     expect(reopening.writable).toBe(true);
     expect(listeners(reopening)).toEqual(before);
@@ -454,5 +452,5 @@ test.each([
     write: () => setImmediate(() => stuck.destroy(reason)),
   });
   const context = { ...contextFor(await emptyWorkspace()), stdout: stuck };
-  expect(await withinTime(runCli(['init'], context))).toBe(3);
+  expect(await runCli(['init'], context)).toBe(3);
 });

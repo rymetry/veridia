@@ -79,7 +79,8 @@ test.each(['stdout', 'stderr'] as const)(
       return { code, writtenByNode: output.text };
     };
     const written = { code: 2, writtenByNode: '' };
-    expect([await run('w'), await run('a')]).toEqual([written, written]);
+    expect(await run('w')).toEqual(written);
+    expect(await run('a')).toEqual(written);
     const [first, ...rest] = (await readFile(path, 'utf8')).split('\n');
     expect(first).toContain('USAGE');
     expect(rest).toEqual([first, '']);
