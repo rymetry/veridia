@@ -25,7 +25,7 @@ const EFFECTIVE: GitSettings = {
 const ARTIFACTS = await readStandardNames();
 /** リポジトリの最上位で確かめる。 */
 const inspect = (root: string, env: Environment) =>
-  inspectGitSettings(root, env, { prefix: '', ignoresCase: false });
+  inspectGitSettings(root, env, { prefix: '', ignoresCase: false, isWorkspace: async () => true });
 
 test('the standard names cover every directory of the artifacts', () => {
   const directories = ARTIFACTS.map((pattern) => pattern.slice(0, pattern.lastIndexOf('/')));
@@ -85,7 +85,7 @@ test.each([
     const root = await effectiveRepositoryWith('');
     await put(root, { [`Child/${path}`]: '', 'Child/.gitignore': SETTINGS['.gitignore'] });
     git(root, 'add', '--force', `Child/${path}`);
-    const place = { prefix: ignoresCase ? 'child/' : 'Child/', ignoresCase };
+    const place = { prefix: 'Child/', ignoresCase, isWorkspace: async () => true };
     expect(await inspectGitSettings(join(root, 'Child'), gitEnvironment(), place)).toMatchObject({
       localFilesIgnored,
     });

@@ -572,6 +572,15 @@ test('the store for the initialization writes settings, and never an artifact', 
   });
 });
 
+test('the workspace is recognized by where a path leads, not by how it is spelled', async () => {
+  const top = await workspaceWith({ 'own/README.md': '', 'other/README.md': '', file: '' });
+  await symlink(join(top, 'own'), join(top, 'alias'), 'junction');
+  const store = await openInitialStore(join(top, 'own'));
+  const names = ['own', 'alias', 'other', 'absent', 'file/below'];
+  const found = await Promise.all(names.map((name) => store.isWorkspace(`../${name}/`)));
+  expect(names.filter((_, index) => found[index])).toEqual(['own', 'alias']);
+});
+
 test('the nearest file or directory with a name is found from the workspace up', async () => {
   const top = await workspaceWith({
     'one/two/three/here': '',

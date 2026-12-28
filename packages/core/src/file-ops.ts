@@ -20,6 +20,8 @@ export type Attributes = { readonly mode: number; readonly uid: number; readonly
 /** ファイル操作の差し替え口。障害注入のテストだけが別の実装を渡す。 */
 export interface FileOps {
   resolve(path: string): Promise<string>;
+  /** path が place と同じ場所を指すか。place は、resolve の答え。 */
+  leadsTo(place: string, path: string): Promise<boolean>;
   kind(path: string): Promise<EntryKind>;
   /** ディスク上の名前。大文字と小文字を区別しない場所では、path の書き方と違うことがある。なければ undefined。 */
   actualName(path: string): Promise<string | undefined>;
@@ -72,6 +74,8 @@ async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<
 
 export const nodeFileOps: FileOps = {
   resolve: (path) => realpath(path),
+  leadsTo: (place, path) =>
+    unless(['ENOENT', 'ENOTDIR'], false, async () => (await realpath(path)) === place),
   kind: (path) =>
     unless<EntryKind>(['ENOENT'], 'absent', async () => {
       const stats = await lstat(path);

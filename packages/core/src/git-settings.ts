@@ -157,6 +157,8 @@ export type Place = {
   readonly prefix: string;
   /** 大文字と小文字だけが違う名前を、同じものとして扱うか。 */
   readonly ignoresCase: boolean;
+  /** prefix と同じ書き方のパスが、ワークスペースを指すか。 */
+  readonly isWorkspace: (prefix: string) => Promise<boolean>;
 };
 export type RecordedFile = {
   /** Git が付ける印。ふだんは H で、変更を隠す指定があると S か小文字になる。 */
@@ -167,20 +169,15 @@ export type RecordedFile = {
   readonly path: string;
 };
 
-/** Git の icase は ASCII の文字しか同じとみなさず、濁点などを分けた書き方も区別するので、自分でそろえて比べる。 */
-function fold(prefix: string): string {
-  return prefix.normalize('NFC').toLowerCase();
-}
-
 /** Git に記録されているもののうち、ワークスペースの直下の names と、その下にあるもの。Git で確かめられなければ undefined。 */
 export async function listRecorded(
   cwd: string,
   env: Environment,
-  { prefix, ignoresCase }: Place,
+  { prefix, ignoresCase, isWorkspace }: Place,
   names: readonly string[],
 ): Promise<readonly RecordedFile[] | undefined> {
   const depth = prefix.split('/').length - 1;
-  // 上のディレクトリの名前も、前の綴りで記録されていることがある。同じ深さのものをすべて探して、後で比べる。
+  // 上のディレクトリの名前も、前の綴りで記録されていることがある。同じ深さのものをすべて探して、後で場所を確かめる。
   const paths = ignoresCase
     ? names
         .flatMap((name) => [name, `${name}/**`])
@@ -188,19 +185,22 @@ export async function listRecorded(
     : names.map((name) => `:(top,literal)${prefix}${name}`);
   const result = await runGit(cwd, env, ['ls-files', '-v', '-z', '--full-name', ...paths]);
   if (result?.code !== 0) return undefined;
-  return fieldsOf(result)
-    .map((field) => {
-      const segments = field.slice(2).split('/');
-      return {
-        tag: field.slice(0, 1),
-        prefix: segments
-          .slice(0, depth)
-          .map((segment) => `${segment}/`)
-          .join(''),
-        path: segments.slice(depth).join('/'),
-      };
-    })
-    .filter((file) => fold(file.prefix) === fold(prefix));
+  const files = fieldsOf(result).map((field) => {
+    const segments = field.slice(2).split('/');
+    return {
+      tag: field.slice(0, 1),
+      prefix: segments
+        .slice(0, depth)
+        .map((segment) => `${segment}/`)
+        .join(''),
+      path: segments.slice(depth).join('/'),
+    };
+  });
+  const own = new Set<string>();
+  for (const candidate of new Set(files.map((file) => file.prefix))) {
+    if (await isWorkspace(candidate)) own.add(candidate);
+  }
+  return files.filter((file) => own.has(file.prefix));
 }
 
 function judge(effective: boolean | undefined): GitSettingState {

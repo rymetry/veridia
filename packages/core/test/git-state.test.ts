@@ -1,8 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { readGitState } from '../src/git-state.ts';
-import { git, gitEnvironment, readStandardNames, repositoryWith } from './git.ts';
+import { git, gitEnvironment, openAs, readStandardNames, repositoryWith, stateOf } from './git.ts';
 import { emptyWorkspace, put, workspaceWith } from './workspace.ts';
 
 const ARTIFACTS = await readStandardNames();
@@ -24,7 +23,7 @@ const EVERY_LINE = [
   '/generated/specs/** -text',
 ];
 async function linesFor(root: string): Promise<readonly string[] | undefined> {
-  const state = await readGitState(root, gitEnvironment());
+  const state = await stateOf(root);
   return linesIn(state?.attributes?.bytes);
 }
 
@@ -73,7 +72,7 @@ test.each(['qa/project.yaml', ...ARTIFACTS].map((pattern, index) => [pattern, EV
 
 test('line endings that only the person who runs it chose do not change what everyone shares', async () => {
   const home = await workspaceWith({ 'config/git/attributes': '*.md text\n' });
-  const state = await readGitState(await repositoryWith({}), gitEnvironment(home));
+  const state = await stateOf(await repositoryWith({}), gitEnvironment(home));
   expect(linesIn(state?.attributes?.bytes)).toEqual(EVERY_LINE);
 });
 
@@ -92,7 +91,7 @@ const COLLAPSED = ['/qa/generated/** linguist-generated=true'];
 /** 最上位から2つ下にあるワークスペースに足す、折りたたみの行。 */
 async function collapseBelow(attributes: string, env = gitEnvironment()) {
   const root = await repositoryWith({ 'a/b/README.md': '', '.gitattributes': `${attributes}\n` });
-  const state = await readGitState(join(root, 'a/b'), env);
+  const state = await stateOf(join(root, 'a/b'), env);
   return linesIn(state?.attributes?.collapse);
 }
 
@@ -123,7 +122,7 @@ test('files that the person who runs it expands are collapsed for everyone else'
 test('at the top of the repository, the line is added in front of the ones that win over it', async () => {
   const attributes = 'qa/generated/briefs/** linguist-generated=false\n';
   const root = await repositoryWith({ '.gitattributes': attributes });
-  const state = await readGitState(root, gitEnvironment());
+  const state = await stateOf(root);
   expect(linesIn(state?.attributes?.collapse)).toEqual(COLLAPSED);
 });
 
@@ -142,14 +141,14 @@ test('only the standard names of the workspace are read from what Git records', 
   const command = ['update-index', '-z', '--index-info'];
   execFileSync('git', command, { cwd: root, input: entries.join('') });
   await put(root, { 'a/b/README.md': '' });
-  const readRecorded = async () =>
-    (await readGitState(join(root, 'a/b'), gitEnvironment()))?.recorded;
+  const readRecorded = async () => (await stateOf(join(root, 'a/b')))?.recorded;
   const own = ['.gitignore', ...long.map((path) => path.slice('a/b/'.length)), 'qa/line\nbreak']
     .map((path) => ({ tag: 'H', prefix: 'a/b/', path }))
     .sort((one, other) => (one.path < other.path ? -1 : 1));
   git(root, 'config', 'core.ignorecase', 'false');
   expect(await readRecorded()).toEqual(own);
   git(root, 'config', 'core.ignorecase', 'yes');
+  await openAs(root, 'a/B', 'a/b');
   expect(await readRecorded()).toEqual([{ tag: 'H', prefix: 'a/B/', path: 'qa/x' }, ...own]);
 });
 
@@ -159,23 +158,13 @@ test.each(['false', 'true'])(
     const root = await repositoryWith({ '[ab]/.gitignore': '', 'a/.gitignore': '' });
     git(root, 'config', 'core.ignorecase', ignoreCase);
     git(root, 'add', '.');
-    const state = await readGitState(join(root, '[ab]'), gitEnvironment());
+    const state = await stateOf(join(root, '[ab]'));
     expect(state?.recorded).toEqual([{ tag: 'H', prefix: '[ab]/', path: '.gitignore' }]);
   },
 );
 
-test('a directory that is only spelled alike is not taken for the workspace', async () => {
-  const root = await repositoryWith({ 'strasse/README.md': '' });
-  git(root, 'config', 'core.ignorecase', 'true');
-  // 大文字にすると、同じ綴りになる。
-  const entry = `100644,${'1'.repeat(40)},straße/.gitignore`;
-  git(root, 'update-index', '--add', '--cacheinfo', entry);
-  const state = await readGitState(join(root, 'strasse'), gitEnvironment());
-  expect(state?.recorded).toEqual([]);
-});
-
 test.each(['.', '.git'])('where there is no working tree, there is no state: %s', async (path) => {
   const root = await repositoryWith({});
   git(root, 'config', 'core.bare', 'true');
-  expect(await readGitState(join(root, path), gitEnvironment())).toBeUndefined();
+  expect(await stateOf(join(root, path))).toBeUndefined();
 });

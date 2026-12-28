@@ -2,9 +2,8 @@ import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { inspectGitSettings, UNVERIFIED, type GitSettings } from '../src/git-settings.ts';
-import { readGitState } from '../src/git-state.ts';
 import { initializeWorkspace } from '../src/index.ts';
-import { gitEnvironment, repositoryWith } from './git.ts';
+import { gitEnvironment, repositoryWith, stateOf } from './git.ts';
 import { everything } from './workspace.ts';
 
 type Failure = { readonly code: number | string } | null;
@@ -37,7 +36,11 @@ const EFFECTIVE = {
   bytesPreserved: 'effective',
 };
 const inspect = (root: string) =>
-  inspectGitSettings(root, gitEnvironment(), { prefix: '', ignoresCase: false });
+  inspectGitSettings(root, gitEnvironment(), {
+    prefix: '',
+    ignoresCase: false,
+    isWorkspace: async () => true,
+  });
 const effectiveRepository = () =>
   repositoryWith({
     '.gitignore': '/.veridia/**\n.veridia-tmp-*\n',
@@ -72,10 +75,10 @@ test.each<[string, (error: Failure, stdout: string) => Answer, Partial<GitSettin
 ])('a Git that %s is not taken for an answer', async (_, answer, answered) => {
   const root = await effectiveRepository();
   expect(await inspect(root)).toEqual(EFFECTIVE);
-  expect(await readGitState(root, gitEnvironment())).toBeDefined();
+  expect(await stateOf(root)).toBeDefined();
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
   expect(await inspect(root)).toEqual({ ...UNVERIFIED, ...answered });
-  expect(await readGitState(root, gitEnvironment())).toBeUndefined();
+  expect(await stateOf(root)).toBeUndefined();
 });
 
 // 入力を待つラッパーは、Windows では用意しにくい。
@@ -150,5 +153,5 @@ test.each([
 test('a Git without the setting that ignores case tells the cases apart', async () => {
   const root = await repositoryWith({});
   answerTo('core.ignorecase', { code: 1 }, '');
-  expect((await readGitState(root, gitEnvironment()))?.place.ignoresCase).toBe(false);
+  expect((await stateOf(root))?.place.ignoresCase).toBe(false);
 });

@@ -38,7 +38,11 @@ export type AttributeSettings = {
 const FILES = [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE, PROJECT_FILE];
 
 /** 作業ツリーの中だという答えが得られなければ undefined。 */
-async function readPlace(cwd: string, env: Environment): Promise<Place | undefined> {
+async function readPlace(
+  cwd: string,
+  env: Environment,
+  isWorkspace: Place['isWorkspace'],
+): Promise<Place | undefined> {
   const location = await runGit(cwd, env, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (location?.code !== 0) return undefined;
   const prefix = /true\n([^]*)\n/.exec(location.output)?.[1];
@@ -46,7 +50,12 @@ async function readPlace(cwd: string, env: Environment): Promise<Place | undefin
   const ignoreCase = await runGit(cwd, env, ['config', '--type=bool', 'core.ignorecase']);
   // 設定がないと 1 を返す。
   if (ignoreCase?.code !== 0 && ignoreCase?.code !== 1) throw unreadable();
-  return { prefix, ignoresCase: ignoreCase.output.startsWith('true') };
+  const top = '../'.repeat(prefix.split('/').length - 1);
+  return {
+    prefix,
+    ignoresCase: ignoreCase.output.startsWith('true'),
+    isWorkspace: (path) => isWorkspace(top + path),
+  };
 }
 
 /** 何が記録されているか分からないまま書くと、記録された内容を失うことがある。 */
@@ -97,8 +106,12 @@ async function chooseAttributeSettings(
 }
 
 /** 作業ツリーの中だという答えが得られなければ undefined。リポジトリの外のほか、Git を起動できないときや、所有者の違い、壊れた設定でもそうなる。 */
-export async function readGitState(cwd: string, env: Environment): Promise<GitState | undefined> {
-  const place = await readPlace(cwd, env);
+export async function readGitState(
+  cwd: string,
+  env: Environment,
+  isWorkspace: (path: string) => Promise<boolean>,
+): Promise<GitState | undefined> {
+  const place = await readPlace(cwd, env, isWorkspace);
   if (!place) return undefined;
   const [recorded, attributes] = await Promise.all([
     listRecorded(cwd, env, place, [IGNORE_FILE, ATTRIBUTES_FILE, 'qa']),
@@ -109,6 +122,11 @@ export async function readGitState(cwd: string, env: Environment): Promise<GitSt
 }
 
 // 上のディレクトリも、今と違う綴りで記録されていることがある。伝えるパスは、記録された名前のまま、最上位から書く。
+
+/** git restore と git rm は、パスを検索の式として読む。記号のある名前をそのまま渡すと、隣のディレクトリの未保存の編集まで消える。 */
+function commandFor(path: string): string {
+  return /[*?[]/.test(path) ? 'git --literal-pathspecs' : 'git';
+}
 
 /**
  * 標準の名前と大文字・小文字だけが違う名前で記録されていれば、止める。
@@ -122,7 +140,7 @@ export function assertStandardNames(recorded: readonly RecordedFile[]): void {
       const [from, to] = [prefix + name, prefix + standard];
       throw new OperationError(
         'WORKSPACE_CONFLICT',
-        `Git が ${to} を ${from} という名前で記録しています。リポジトリの最上位で、git mv で ${from} を別の名前に変え、もう一度 git mv で ${to} に変えてください。手元にないときは、先に git restore か git sparse-checkout add で戻してください。`,
+        `Git が ${to} を ${from} という名前で記録しています。リポジトリの最上位で、git mv で ${from} を別の名前に変え、もう一度 git mv で ${to} に変えてください。手元にないときは、先に ${commandFor(from)} restore か git sparse-checkout add で戻してください。`,
         { path: name },
       );
     }
@@ -137,9 +155,10 @@ export function assertNotRecorded(
   const found = recorded.find(({ path }) => isMissing(path));
   if (!found) return;
   const { tag, prefix, path } = found;
+  const command = commandFor(prefix + path);
   const advice = /s/i.test(tag)
-    ? '手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから git restore で戻し、'
-    : '手元にありません。リポジトリの最上位で、git restore で戻すか、要らなければ git rm で記録を消してから、';
+    ? `手元に展開しない指定になっています。リポジトリの最上位で、git sparse-checkout add で展開するか、git update-index --no-skip-worktree で指定を外してから ${command} restore で戻し、`
+    : `手元にありません。リポジトリの最上位で、${command} restore で戻すか、要らなければ ${command} rm で記録を消してから、`;
   throw new OperationError(
     'WORKSPACE_CONFLICT',
     `${prefix}${path} は Git に記録されていますが、${advice}もう一度実行してください。`,

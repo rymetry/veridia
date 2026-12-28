@@ -35,6 +35,8 @@ export interface ArtifactStore extends ArtifactReader {
 }
 export interface InitialStore extends ArtifactStore {
   hasDirectory(path: string): Promise<boolean>;
+  /** ワークスペースからのパスが、ワークスペース自身を指すか。どの綴りを同じ名前とみなすかは、ファイルシステムによって違う。 */
+  isWorkspace(path: string): Promise<boolean>;
   /** ワークスペースから上へ順に探して、最初に見つかった name の絶対パス。種類は問わない。 */
   findUpward(name: string): Promise<string | undefined>;
   apply(
@@ -256,6 +258,7 @@ export async function createArtifactStore(
     read,
     list,
     hasDirectory: (path) => exists(path, 'directory'),
+    isWorkspace: (path) => ops.leadsTo(root, join(root, path)),
     async findUpward(name) {
       const { root: top } = parse(root);
       const steps = [top, ...relative(top, root).split(sep)];

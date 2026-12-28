@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { nodeFileOps } from '../src/file-ops.ts';
 import { initializeWorkspace, managedPath, openArtifactReader } from '../src/index.ts';
-import { git, gitEnvironment, repositoryWith } from './git.ts';
+import { git, gitEnvironment, openAs, repositoryWith, respell } from './git.ts';
 import { emptyWorkspace, everything, put, workspaceWith, type Files } from './workspace.ts';
 
 const PROJECT = 'schemaVersion: 1\n';
@@ -303,6 +303,7 @@ test.each([
 
 test('a name in another case below a directory in another case is told from the top of the repository', async () => {
   const root = await renamedOutsideGit('App/QA/x', 'app/qa/x', 'yes');
+  await openAs(root, 'App', 'app');
   const before = await everything(root);
   await expect(start(join(root, 'app'))).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT',
@@ -314,6 +315,7 @@ test('a name in another case below a directory in another case is told from the 
 
 test('only the directories above in another case do not stop the run, because everything stays together', async () => {
   const root = await renamedOutsideGit('App/qa/x', 'app/qa/x', 'yes');
+  await openAs(root, 'App', 'app');
   expect(await initialize(join(root, 'app'))).toHaveLength(FILES.length);
 });
 
@@ -370,7 +372,8 @@ test.each(FILES)('a recorded file that was deleted is not made again: %s', async
 
 test.each([
   ['App', 'app'],
-  ['\u00c9cole', '\u00e9cole'],
+  // macOS のファイルシステムは同じ名前とみなすが、小文字にそろえて比べても一致しない。
+  ['straße', 'strasse'],
   // 濁点を分けた書き方。macOS の Git は、設定によって、この書き方のまま記録する。
   ['デザイン'.normalize('NFD'), 'デザイン'.normalize('NFC')],
 ])(
@@ -383,7 +386,7 @@ test.each([
     git(root, 'config', 'core.precomposeunicode', 'true');
     git(root, 'config', 'core.ignorecase', 'true');
     await rm(join(root, recorded, 'qa'), { recursive: true });
-    await rename(join(root, recorded), join(root, actual));
+    await respell(root, recorded, actual);
     await expectMissing(root, 'qa/project.yaml', DELETED, [actual, `${recorded}/`]);
   },
 );
@@ -465,6 +468,24 @@ test('without Git, nothing is written in another working tree of a repository', 
   await expect(run).rejects.toMatchObject(refusal(root));
 });
 
+test('the advice does not reach other directories when a name looks like a pattern', async () => {
+  const path = 'qa/project.yaml';
+  const root = await committed({ [`[ab]/${path}`]: 'recorded', [`a/${path}`]: 'recorded' });
+  await rm(join(root, '[ab]', path));
+  await writeFile(join(root, 'a', path), 'edited');
+  const restore = 'git --literal-pathspecs restore';
+  const remove = 'git --literal-pathspecs rm';
+  await expectMissing(
+    root,
+    path,
+    DELETED.replace('git restore', restore).replace('git rm', remove),
+    ['[ab]', '[ab]/'],
+  );
+  git(root, ...restore.split(' ').slice(1), '--', `[ab]/${path}`);
+  expect(await readFile(join(root, '[ab]', path), 'utf8')).toBe('recorded');
+  expect(await readFile(join(root, 'a', path), 'utf8')).toBe('edited');
+});
+
 test('artifacts that are not there do not stop the run', async () => {
   const root = await committed({ ...OWN, 'qa/features/a.yaml': '', 'qa/project.yaml.bak': '' });
   await rm(join(root, 'qa/features'), { recursive: true });
@@ -492,7 +513,7 @@ test('a change that Git would not see is told by the name that Git records from 
   const root = await committed({ 'App/.gitignore': 'mine/\n' });
   git(root, 'config', 'core.ignorecase', 'true');
   git(root, 'update-index', '--skip-worktree', 'App/.gitignore');
-  await rename(join(root, 'App'), join(root, 'app'));
+  await respell(root, 'App', 'app');
   await expect(start(join(root, 'app'))).rejects.toMatchObject({
     message: expect.stringMatching(/^App\/\.gitignore の変更は、/),
     details: { path: '.gitignore' },

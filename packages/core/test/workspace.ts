@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -22,7 +23,12 @@ export async function put(root: string, files: Files): Promise<void> {
   }
 }
 
-/** .git を除く、作業場所のすべて。ファイルは中身、ディレクトリは null。残骸や余計なディレクトリを見逃さないため。 */
+async function contentOf(entry: Dirent, path: string): Promise<string | null> {
+  if (entry.isSymbolicLink()) return readlink(path);
+  return entry.isDirectory() ? null : readFile(path, 'utf8');
+}
+
+/** .git を除く、作業場所のすべて。ファイルは中身、リンクはその先、ディレクトリは null。残骸や余計なディレクトリを見逃さないため。 */
 export async function everything(root: string): Promise<Record<string, string | null>> {
   const entries = await readdir(root, { recursive: true, withFileTypes: true });
   const paths = entries.map((entry) => {
@@ -32,10 +38,7 @@ export async function everything(root: string): Promise<Record<string, string | 
   const found = await Promise.all(
     paths
       .filter(({ path }) => path.split('/')[0] !== '.git')
-      .map(
-        async ({ entry, absolute, path }) =>
-          [path, entry.isDirectory() ? null : await readFile(absolute, 'utf8')] as const,
-      ),
+      .map(async ({ entry, absolute, path }) => [path, await contentOf(entry, absolute)] as const),
   );
   return Object.fromEntries(found.sort(([one], [other]) => (one < other ? -1 : 1)));
 }

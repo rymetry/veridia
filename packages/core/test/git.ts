@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { readFile, rename, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openInitialStore } from '../src/artifact-store.ts';
+import { readGitState, type GitState } from '../src/git-state.ts';
 import type { Environment } from '../src/index.ts';
 import { workspaceWith, type Files } from './workspace.ts';
 
@@ -26,6 +28,22 @@ export async function repositoryWith(files: Files): Promise<string> {
   const root = await workspaceWith(files);
   git(root, 'init', '-q');
   return root;
+}
+
+export async function stateOf(root: string, env = gitEnvironment()): Promise<GitState | undefined> {
+  return readGitState(root, env, (await openInitialStore(root)).isWorkspace);
+}
+
+/** 上のディレクトリの名前だけを変える。前の名前では開けないファイルシステムでは、リンクを作り、開けるところと同じ状態にする。 */
+export async function respell(root: string, recorded: string, actual: string): Promise<void> {
+  await rename(join(root, recorded), join(root, actual));
+  await openAs(root, recorded, actual);
+}
+
+export async function openAs(root: string, other: string, actual: string): Promise<void> {
+  // Windows では、ジャンクションなら権限がなくても作れる。
+  if (!existsSync(join(root, other)))
+    await symlink(join(root, actual), join(root, other), 'junction');
 }
 
 /** 成果物の標準の名前。設計文書の「利用側リポジトリ内の境界」の表から読む。利用者は、この名前に合わせて指定を書く。 */

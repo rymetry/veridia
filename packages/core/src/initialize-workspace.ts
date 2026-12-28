@@ -40,7 +40,7 @@ export async function initializeWorkspace(
   projectFile: Uint8Array,
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
-  const found = await readGitState(cwd, env);
+  const found = await readGitState(cwd, env, store.isWorkspace);
   // worktree では、.git はファイルになる。
   const repository = found ? undefined : await store.findUpward('.git');
   if (repository !== undefined) {
