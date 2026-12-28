@@ -142,6 +142,7 @@ async function haveAttributes(
 
 /**
  * 改行変換から外す行のうち、足してよいもの。利用者が text や eol を決めている場所は、その指定を残すので含まない。
+ * text=auto は、eol が一緒に書かれていても「Git に任せる」指定とみなして足す。中身が変わると、承認が失効する。
  * Git で確かめられなければ、決めているかもしれないので、どれも足さない。
  */
 export async function applicableByteSettings(
@@ -156,7 +157,7 @@ export async function applicableByteSettings(
   const isUndecided = ([text, eol, crlf]: readonly string[]) => {
     // crlf は text の古い名前で、text がないときだけ効く。
     const conversion = text === 'unspecified' ? crlf : text;
-    // auto は「Git に任せる」指定。unset は、足す行と同じ指定。
+    // unset は、足す行と同じ指定。
     return (
       conversion === 'auto' ||
       conversion === 'unset' ||
@@ -176,9 +177,9 @@ function judge(effective: boolean | undefined): GitSettingState {
 export async function inspectGitSettings(cwd: string, env: Environment): Promise<GitSettings> {
   const off = ['unspecified', 'unset'];
   const [ignored, tracked, excluded, collapsed, preserved] = await Promise.all([
-    findIgnored(cwd, env, ['--no-index', ...LOCAL_FILES]),
+    findIgnored(cwd, env, LOCAL_FILES),
     // 一度追跡されたファイルは、無視の指定があっても追跡され続ける。
-    runGit(cwd, env, ['ls-files', '--', '.veridia']),
+    runGit(cwd, env, ['ls-files', '.veridia']),
     findIgnored(cwd, env, [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE, ...ARTIFACTS]),
     haveAttributes(cwd, env, GENERATED, { 'linguist-generated': ['true', 'set'] }),
     // text のほかにも、取り出すときに中身を変える属性がある。

@@ -65,9 +65,16 @@ test.each([
   });
 });
 
+test('files that Git tracks elsewhere do not matter', async () => {
+  const root = await effectiveRepositoryWith('');
+  await put(root, { 'README.md': '', 'qa/features/a.yaml': '', 'packages/.veridia/a': '' });
+  git(root, 'add', '.');
+  expect(await inspectGitSettings(root, gitEnvironment())).toEqual(EFFECTIVE);
+});
+
 test('a cache that Git already tracks is reported, although it is ignored', async () => {
   const root = await effectiveRepositoryWith('');
-  await put(root, { '.veridia/index.sqlite': '' });
+  await put(root, { '.veridia/old-cache': '' });
   git(root, 'add', '--force', '.veridia');
   expect(await inspectGitSettings(root, gitEnvironment())).toEqual({
     ...EFFECTIVE,
@@ -75,7 +82,13 @@ test('a cache that Git already tracks is reported, although it is ignored', asyn
   });
 });
 
-test.each(['.gitignore', '.gitattributes', '/qa/.gitattributes', '/qa/project.yaml', ...ARTIFACTS])(
+test.each([
+  '/.gitignore',
+  '/.gitattributes',
+  '/qa/.gitattributes',
+  '/qa/project.yaml',
+  ...ARTIFACTS,
+])(
   'an artifact or a settings file that a user pattern ignores is reported: %s',
   async (pattern) => {
     expect(

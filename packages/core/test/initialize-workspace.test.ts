@@ -230,6 +230,27 @@ test('a failure in the second step reports the files of both steps, and leaves n
   expect(await everything(root)).toEqual(INITIALIZED);
 });
 
+test('what the second step could not remove is reported', async () => {
+  const root = await repositoryWith({});
+  vi.spyOn(nodeFileOps, 'wait').mockResolvedValue();
+  afterFirstStep(async () => {
+    vi.spyOn(nodeFileOps, 'rename').mockRejectedValue(new Error('EPERM'));
+    vi.spyOn(nodeFileOps, 'remove').mockRejectedValue(new Error('EBUSY'));
+  });
+  const error = await initialize(root).catch((reason: unknown) => reason);
+  const remaining = Object.keys(await everything(root)).filter((path) =>
+    path.includes('.veridia-tmp-'),
+  );
+  expect(remaining).toHaveLength(3);
+  expect(error).toMatchObject({
+    code: 'WRITE_FAILED',
+    details: {
+      applied: ['.gitignore'],
+      leftovers: expect.arrayContaining(remaining.map((path) => join(root, path))),
+    },
+  });
+});
+
 test('a read error at the start of the second step reports what the first step wrote', async () => {
   const root = await emptyWorkspace();
   const cause = new Error('EIO');

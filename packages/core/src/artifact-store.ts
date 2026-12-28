@@ -194,7 +194,6 @@ export async function createArtifactStore(
         throw new Error('同じファイルへの書き込みが重複しています。');
       }
 
-      // mutator-disable-next-line MissingAwait: 待たない誤りは、未処理の例外としてしか現れない。
       await assertBasis(basis);
       const staged: Staged[] = [];
       for (const change of writes) {

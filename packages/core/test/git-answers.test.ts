@@ -32,6 +32,7 @@ test('a Git that says nothing is not taken for an answer, although it succeeds',
     bytesPreserved: 'unverified',
   });
   expect(await applicableByteSettings('anywhere', env)).toEqual([]);
+  expect(answer).toHaveBeenCalled();
 });
 
 test('a failure to list the tracked files does not mean that there are none', async () => {

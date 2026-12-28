@@ -16,6 +16,8 @@ const bytes = (text: string) => Buffer.from(text);
 const INITIAL: Files = { [a]: 'old a', [b]: 'old b' };
 const UNTOUCHED = { qa: null, 'qa/features': null, ...INITIAL };
 
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
 /**
  * ファイル操作の一部を差し替えたストア。差し替える側は、作業場所のパスを受け取る。
  * apply が終わったときに、まだ終わっていない操作が残っていれば失敗させる。後始末を待たない誤りは、たまたま間に合うことがある。
@@ -30,7 +32,7 @@ async function storeWith(
     (operation: (...args: unknown[]) => Promise<unknown>) =>
     async (...args: unknown[]) => {
       running += 1;
-      await new Promise((resolve) => setImmediate(resolve));
+      await nextTurn();
       return operation(...args).finally(() => {
         running -= 1;
       });
@@ -280,14 +282,23 @@ test.each<[string, string, object]>([
 
 test('a replacement that fails for a moment is tried again, a little later each time', async () => {
   const steps: (string | number)[] = [];
+  let waiting = false;
   const { root, store } = await storeWith(() => ({
+    // やり直しは、まず種類の確認から始まる。
+    kind: async (path) => {
+      if (waiting) steps.push('early');
+      return nodeFileOps.kind(path);
+    },
     rename: async (from, to) => {
       steps.push('rename');
       if (steps.length < 5) throw new Error('EPERM');
       await nodeFileOps.rename(from, to);
     },
     wait: async (milliseconds) => {
-      await nodeFileOps.wait(1);
+      waiting = true;
+      // 待たずに進む誤りがあれば、この間に次の操作が必ず始まる。
+      for (let turn = 0; turn < 10; turn += 1) await nextTurn();
+      waiting = false;
       steps.push(milliseconds);
     },
   }));
@@ -474,8 +485,13 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
   ],
 ])('a decision is not written after a change of %s', async (_, change, path) => {
   for (const moment of ['before', 'while']) {
+    let staged = 0;
     const { root, store } = await storeWith((directory) => ({
-      writeNew: atCall(moment === 'while' ? 1 : 0, nodeFileOps.writeNew, () => change(directory)),
+      writeNew: async (...args) => {
+        staged += 1;
+        if (moment === 'while') await change(directory);
+        await nodeFileOps.writeNew(...args);
+      },
     }));
     const basis = [await store.read(a), await store.list('qa/features')];
     const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
@@ -484,6 +500,8 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
       code: 'WORKSPACE_CONFLICT',
       details: { path },
     });
+    // すでに変わっていれば、一時ファイルも作らない。
+    expect(staged).toBe(moment === 'before' ? 0 : 1);
     expect(await everything(root)).not.toHaveProperty('qa/decisions');
   }
 });
