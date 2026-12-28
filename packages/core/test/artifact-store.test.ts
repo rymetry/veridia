@@ -127,10 +127,11 @@ test.skipIf(onWindows)('a linked file is refused', async () => {
   });
 });
 
-test('the workspace is resolved once, so a switched link does not move later writes', async () => {
+test('the workspace is resolved once, so a switched link does not move later reads and writes', async () => {
+  const others: Files = { [a]: 'other a', 'qa/features/c.yaml': 'other c' };
   const [first, second, links] = [
     await workspaceWith(INITIAL),
-    await emptyWorkspace(),
+    await workspaceWith(others),
     await emptyWorkspace(),
   ];
   const link = join(links, 'current');
@@ -138,13 +139,15 @@ test('the workspace is resolved once, so a switched link does not move later wri
   const store = await openArtifactStore(link, ['qa/decisions']);
   await unlink(link);
   await symlink(second, link, 'junction');
+  expect(await store.read(a)).toEqual({ path: a, bytes: bytes('old a') });
+  expect(await store.list('qa/features')).toMatchObject({ files: [a, b] });
   await store.apply({ writes: [{ before: await store.read(decision), bytes: bytes('approved') }] });
   expect(await everything(first)).toEqual({
     ...UNTOUCHED,
     'qa/decisions': null,
     [decision]: 'approved',
   });
-  expect(await everything(second)).toEqual({});
+  expect(await everything(second)).toEqual({ qa: null, 'qa/features': null, ...others });
 });
 
 // 一覧
@@ -169,6 +172,21 @@ test('a listing is sorted, ignores hidden names, and reports what does not follo
     unexpected: ['qa/features/img', 'qa/features/link.yaml', 'qa/features/請求.yaml'],
   });
   expect(await store.list('qa/defects')).toEqual({ path: 'qa/defects', files: [], unexpected: [] });
+});
+
+test('a file that disappears during the listing is in neither part of it', async () => {
+  const { store } = await storeWith((root) => ({
+    names: async (directory) => {
+      const names = await nodeFileOps.names(directory);
+      await unlink(join(root, b));
+      return names;
+    },
+  }));
+  expect(await store.list('qa/features')).toEqual({
+    path: 'qa/features',
+    files: [a],
+    unexpected: [],
+  });
 });
 
 // 書き込み
@@ -504,7 +522,7 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
     'qa/features',
   ],
 ])('a decision is not written after a change of %s', async (_, change, path) => {
-  for (const moment of ['before', 'while']) {
+  for (const moment of ['before', 'while', 'until the replacement is tried again']) {
     let staged = 0;
     const { root, store } = await storeWith((directory) => ({
       writeNew: async (...args) => {
@@ -512,6 +530,8 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
         if (moment === 'while') await change(directory);
         await nodeFileOps.writeNew(...args);
       },
+      rename: atCall(1, nodeFileOps.rename, failWith('EBUSY')),
+      wait: () => change(directory).then(() => {}),
     }));
     const basis = [await store.read(a), await store.list('qa/features')];
     const writes = [{ before: await store.read(decision), bytes: bytes('approved') }];
@@ -524,6 +544,19 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
     expect(staged).toBe(moment === 'before' ? 0 : 1);
     expect(await everything(root)).not.toHaveProperty('qa/decisions');
   }
+});
+
+test('a file that was just written does not count as a change when the next one is tried again', async () => {
+  const { store } = await storeWith(() => ({
+    rename: atCall(2, nodeFileOps.rename, failWith('EBUSY')),
+  }));
+  const basis = [await store.list('qa/features')];
+  const [c, d] = [managedPath('qa/features/c.yaml'), managedPath('qa/features/d.yaml')];
+  const writes = [
+    { before: await store.read(c), bytes: bytes('new c') },
+    { before: await store.read(d), bytes: bytes('new d') },
+  ];
+  expect(await store.apply({ basis, writes })).toEqual([c, d]);
 });
 
 test('an unchanged basis does not stop the write', async () => {

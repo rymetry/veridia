@@ -30,6 +30,7 @@ export const IGNORE_SETTINGS: readonly Setting[] = [
     // 中のファイルだけを無視する。ディレクトリまで無視すると、利用者が入れ子のファイルを例外にできない。
     lines: ['/.veridia/**', '!/.veridia/**/'],
     equivalents: [
+      '/.veridia/**',
       '/.veridia/',
       '.veridia/',
       '/.veridia',

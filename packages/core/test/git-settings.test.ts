@@ -251,6 +251,22 @@ test('a Git that does not work is not taken for an answer', async () => {
   expect(await inspectGitSettings(await effectiveRepositoryWith(''), env)).toEqual(UNVERIFIED);
 });
 
+test.skipIf(process.platform === 'win32')(
+  'a wrapper of Git that waits for an answer from the user gets none, and goes on',
+  async () => {
+    const directory = await emptyWorkspace();
+    // 入力が終わっていれば 1 を返す。開いたままなら、1秒待って 128 より大きい値を返す。
+    const wrapper = '#!/usr/bin/env bash\nread -t 1 -r; [ $? -eq 1 ] || exit 128\n';
+    await writeFile(join(directory, 'git'), `${wrapper}PATH="\${PATH#*:}" exec git "$@"\n`);
+    await chmod(join(directory, 'git'), 0o755);
+    const { PATH, ...env } = gitEnvironment();
+    const root = await effectiveRepositoryWith('');
+    expect(
+      await inspectGitSettings(root, { ...env, PATH: [directory, PATH].join(delimiter) }),
+    ).toEqual(EFFECTIVE);
+  },
+);
+
 test('Git is found behind entries that do not have it, and by the name that Windows gives the variable', async () => {
   const { PATH, ...env } = gitEnvironment();
   const other = await workspaceWith({ file: 'not a directory' });

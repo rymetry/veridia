@@ -38,6 +38,14 @@ test('the attributes of a file are its mode and owner, and an absent file has no
   expect(await ops.attributes(join(root, 'absent'))).toBeUndefined();
 });
 
+test('what is absent has no content and no names', async () => {
+  const root = await workspaceWith({ file: 'x' });
+  expect(await ops.read(join(root, 'file'))).toEqual(Buffer.from('x'));
+  expect(await ops.names(root)).toEqual(['file']);
+  expect(await ops.read(join(root, 'absent'))).toBeUndefined();
+  expect(await ops.names(join(root, 'absent'))).toEqual([]);
+});
+
 test('making a directory tells who made it', async () => {
   const root = await emptyWorkspace();
   expect(await ops.makeDirectory(join(root, 'made'))).toBe(true);

@@ -22,7 +22,9 @@ export interface FileOps {
   kind(path: string): Promise<EntryKind>;
   /** なければ undefined。 */
   attributes(path: string): Promise<Attributes | undefined>;
-  read(path: string): Promise<Uint8Array>;
+  /** なければ undefined。 */
+  read(path: string): Promise<Uint8Array | undefined>;
+  /** なければ空。 */
   names(directory: string): Promise<string[]>;
   /** 自分が作ったら true。 */
   makeDirectory(path: string): Promise<boolean>;
@@ -78,8 +80,8 @@ export const nodeFileOps: FileOps = {
       const { mode, uid, gid } = await lstat(path);
       return { mode: mode & 0o777, uid, gid };
     }),
-  read: (path) => readFile(path),
-  names: (directory) => readdir(directory),
+  read: (path) => unless<Uint8Array | undefined>(['ENOENT'], undefined, () => readFile(path)),
+  names: (directory) => unless<string[]>(['ENOENT'], [], () => readdir(directory)),
   makeDirectory: (path) =>
     // EEXIST は、別の処理が先に作った場合。種類は呼び出し側が確かめる。
     unless(['EEXIST'], false, async () => {

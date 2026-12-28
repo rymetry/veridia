@@ -1,10 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { nodeFileOps } from '../src/file-ops.ts';
-import { initializeWorkspace, managedPath, openArtifactReader } from '../src/index.ts';
+import {
+  initializeWorkspace,
+  inspectGitSettings,
+  managedPath,
+  openArtifactReader,
+} from '../src/index.ts';
 import { git, gitEnvironment, repositoryWith } from './git.ts';
 import { emptyWorkspace, everything, put, workspaceWith } from './workspace.ts';
 
@@ -93,15 +98,14 @@ test('what the user wrote is kept, and only missing lines are added', async () =
 });
 
 test.each([
-  ...[
-    '/.veridia/',
-    '.veridia/',
-    '/.veridia',
-    '.veridia',
-    '/.veridia/*',
-    '.veridia/*',
-    '.veridia/**',
-  ],
+  '/.veridia/**',
+  '/.veridia/',
+  '.veridia/',
+  '/.veridia',
+  '.veridia',
+  '/.veridia/*',
+  '.veridia/*',
+  '.veridia/**',
 ])('a cache that is already ignored is not ignored again: %s', async (line) => {
   const root = await workspaceWith({ '.gitignore': `${line}\n` });
   await initialize(root);
@@ -130,6 +134,25 @@ test('when the user chose every line ending, no file is made for it, and none is
     'qa/project.yaml',
   ]);
   expect(await everything(join(root, 'qa'))).not.toHaveProperty('.gitattributes');
+});
+
+test('a workspace below the top of the repository gets settings that work there', async () => {
+  const top = { '.gitattributes': '*.md text eol=lf\n' };
+  const repository = await repositoryWith({ ...top, 'apps/shop/README.md': '' });
+  const root = join(repository, 'apps/shop');
+  expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'created' })));
+  expect(await inspectGitSettings(root, gitEnvironment())).toEqual({
+    localFilesIgnored: 'effective',
+    artifactsIncluded: 'effective',
+    generatedCollapsed: 'effective',
+    // 上のディレクトリで利用者が選んだ改行の設定は、そのまま残す。
+    bytesPreserved: 'overridden',
+  });
+  const paths = ['qa/exploratory/a.md', 'qa/features/a.yaml'];
+  expect(git(root, 'check-attr', 'text', '--', ...paths)).toBe(
+    `${paths[0]}: text: set\n${paths[1]}: text: unset\n`,
+  );
+  expect((await readdir(repository)).sort()).toEqual(['.git', '.gitattributes', 'apps']);
 });
 
 test('line endings that the user chose are kept, also when Git could not be asked at first', async () => {

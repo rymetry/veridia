@@ -71,10 +71,16 @@ function isSame(one: Uint8Array | undefined, other: Uint8Array | undefined): boo
   return Buffer.from(one).equals(other);
 }
 
-function isSameListing(one: DirectorySnapshot, other: DirectorySnapshot): boolean {
-  return (
-    JSON.stringify([one.files, one.unexpected]) === JSON.stringify([other.files, other.unexpected])
+/** written のファイルは、増えていても違いとみなさない。 */
+function isSameListing(
+  one: DirectorySnapshot,
+  other: DirectorySnapshot,
+  written: readonly ManagedPath[],
+): boolean {
+  const [ours, theirs] = [one, other].map(({ files, unexpected }) =>
+    JSON.stringify([files.filter((path) => !written.includes(path)), unexpected]),
   );
+  return ours === theirs;
 }
 
 export async function createArtifactStore(
@@ -84,7 +90,7 @@ export async function createArtifactStore(
 ): Promise<InitialStore> {
   const root = await ops.resolve(cwd);
 
-  /** 途中のディレクトリも含めて種類を確かめる。リンクをたどって、ワークスペースの外を読み書きしないため。 */
+  /** あるかどうかを返す。途中のディレクトリも含めて、種類が違えば拒否する。リンクをたどって、ワークスペースの外を読み書きしないため。 */
   async function exists(path: string, wanted: 'file' | 'directory'): Promise<boolean> {
     const segments = path.split('/');
     for (const index of segments.keys()) {
@@ -107,21 +113,21 @@ export async function createArtifactStore(
   }
 
   async function read(path: ManagedPath): Promise<FileSnapshot> {
-    return {
-      path,
-      bytes: (await exists(path, 'file')) ? await ops.read(join(root, path)) : undefined,
-    };
+    await exists(path, 'file');
+    return { path, bytes: await ops.read(join(root, path)) };
   }
 
   async function list(directory: ArtifactDirectory): Promise<DirectorySnapshot> {
     const files: ManagedPath[] = [];
     const unexpected: string[] = [];
-    const names = (await exists(directory, 'directory'))
-      ? await ops.names(join(root, directory))
-      : [];
+    await exists(directory, 'directory');
+    const names = await ops.names(join(root, directory));
     for (const name of names.filter((text) => !text.startsWith('.')).sort()) {
       const path = `${directory}/${name}`;
-      if (isManagedPath(path) && (await ops.kind(join(root, path))) === 'file') files.push(path);
+      const kind = await ops.kind(join(root, path));
+      // 名前を読んだ後に消えたもの。
+      if (kind === 'absent') continue;
+      if (isManagedPath(path) && kind === 'file') files.push(path);
       else unexpected.push(path);
     }
     return { path: directory, files, unexpected };
@@ -131,11 +137,15 @@ export async function createArtifactStore(
     return new OperationError('WORKSPACE_CONFLICT', `${path} が処理中に変更されました。`, { path });
   }
 
-  async function assertBasis(basis: NonNullable<ChangeSet['basis']>): Promise<void> {
+  /** written は、この適用ですでに書いたファイル。 */
+  async function assertBasis(
+    basis: NonNullable<ChangeSet['basis']>,
+    written: readonly ManagedPath[] = [],
+  ): Promise<void> {
     for (const snapshot of basis) {
       const unchanged =
         'files' in snapshot
-          ? isSameListing(await list(snapshot.path), snapshot)
+          ? isSameListing(await list(snapshot.path), snapshot, written)
           : isSame((await read(snapshot.path)).bytes, snapshot.bytes);
       if (!unchanged) throw conflict(snapshot.path);
     }
@@ -151,10 +161,11 @@ export async function createArtifactStore(
 
   /**
    * 置き換えたら true。すでに目的の内容なら false。
-   * Windows では、ほかのプロセスが読んでいるだけでも失敗するので、少し待ってやり直す。待つ間の編集を消さないよう、毎回確かめ直す。
+   * Windows では、ほかのプロセスが読んでいるだけでも失敗するので、少し待ってやり直す。待つ間の編集を消したり、待つ間に変わった根拠のまま書いたりしないよう、毎回確かめ直す。
    */
   async function replace(
     staged: Staged,
+    assertUnchanged: () => Promise<void>,
     [delay, ...later]: readonly number[] = RETRY_DELAYS,
   ): Promise<boolean> {
     if (!(await needsWrite(staged.change))) return false;
@@ -164,7 +175,8 @@ export async function createArtifactStore(
     } catch (error) {
       if (delay === undefined) throw error;
       await ops.wait(delay);
-      return replace(staged, later);
+      await assertUnchanged();
+      return replace(staged, assertUnchanged, later);
     }
   }
 
@@ -224,7 +236,8 @@ export async function createArtifactStore(
           if ((await needsWrite(change)) && !isStaged) throw conflict(change.before.path);
         }
         for (const entry of staged) {
-          if (await replace(entry)) applied.push(entry.change.before.path);
+          if (await replace(entry, () => assertBasis(basis, applied)))
+            applied.push(entry.change.before.path);
           else await ops.remove(entry.temporary);
         }
         return applied;

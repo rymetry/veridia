@@ -70,9 +70,11 @@ function execute(
   // mutator-disable-next-line BlockStatement: 起動しない誤りは、時間切れとしてしか現れない。
   return new Promise((resolve) => {
     // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
-    execFile(file, args, { cwd, env }, (error, stdout) => {
+    const child = execFile(file, args, { cwd, env }, (error, stdout) => {
       resolve({ code: error ? error.code : 0, fields: stdout.split(/[\0\n]/).slice(0, -1) });
     });
+    // 答えを待つ git のラッパーがあっても、止まらないようにする。
+    child.stdin?.end();
   });
 }
 
