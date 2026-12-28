@@ -368,11 +368,15 @@ test('an output that also throws while it is put away is a failure, never an exc
 });
 
 test.each([
-  ['init', 0],
-  ['unknown', 2],
-] as const)('outputs that can be taken only once are enough: %s', async (command, code) => {
+  ['init', 1, 0],
+  ['unknown', 1, 2],
+  ['init', 0, 3],
+] as const)('outputs are taken once, or not at all: %s, %i', async (command, times, code) => {
   const { stdout, stderr, ...rest } = contextFor(await emptyWorkspace());
-  const outputs = { stdout: [stdout], stderr: [stderr] };
+  const outputs = {
+    stdout: [stdout].slice(0, times),
+    stderr: [stderr].slice(0, times),
+  };
   const take = (name: keyof typeof outputs) => outputs[name].pop() ?? gone();
   const context = {
     ...rest,

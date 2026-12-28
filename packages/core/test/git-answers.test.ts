@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { inspectGitSettings, UNVERIFIED } from '../src/git-settings.ts';
+import { inspectGitSettings, UNVERIFIED, type GitSettings } from '../src/git-settings.ts';
 import { readGitState } from '../src/git-state.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
@@ -56,21 +56,27 @@ beforeEach(() => {
   alter.mockImplementation((_, ...answer) => answer);
 });
 
-test.each<[string, (error: Failure, stdout: string) => Answer]>([
+test.each<[string, (error: Failure, stdout: string) => Answer, Partial<GitSettings>?]>([
   ['says nothing, although it succeeds', () => [null, '']],
-  // 開発ツールを入れていない macOS の git は、使えないことだけを伝えて 1 を返す。
-  ['fails after it answered', (_, stdout) => [{ code: 1 }, stdout]],
+  // 開発ツールを入れていない macOS の git は、使えないことを stderr だけに伝えて 1 を返す。
+  ['only says that it cannot be used', () => [{ code: 1 }, '']],
+  // check-ignore だけは、該当するパスがないときも 1 を返す。
+  [
+    'fails after it answered',
+    (_, stdout) => [{ code: 1 }, stdout],
+    { artifactsIncluded: 'effective' },
+  ],
   // 1つ目のパスについての答えは、1行か、パス、属性名、値の3つ。
   [
     'answers only a part',
     (error, stdout) => [error, /^(?:[^\0]*\0){3}|^.*\n/.exec(stdout)?.[0] ?? stdout],
   ],
-])('a Git that %s is not taken for an answer', async (_, answer) => {
+])('a Git that %s is not taken for an answer', async (_, answer, answered) => {
   const root = await effectiveRepository();
   expect(await inspect(root)).toEqual(EFFECTIVE);
   expect(await readGitState(root, gitEnvironment())).toBeDefined();
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
-  expect(await inspect(root)).toEqual(UNVERIFIED);
+  expect(await inspect(root)).toEqual({ ...UNVERIFIED, ...answered });
   expect(await readGitState(root, gitEnvironment())).toBeUndefined();
 });
 
@@ -88,10 +94,12 @@ test('Git is told that it gets no input', async () => {
   expect(started.filter(({ stdin }) => !stdin?.writableEnded)).toEqual([]);
 });
 
-const IGNORE_UNVERIFIED = { localFilesIgnored: 'unverified', artifactsIncluded: 'unverified' };
+const LOCAL_UNVERIFIED = { localFilesIgnored: 'unverified' };
+const IGNORE_UNVERIFIED = { ...LOCAL_UNVERIFIED, artifactsIncluded: 'unverified' };
 const ATTRIBUTES_UNVERIFIED = { generatedCollapsed: 'unverified', bytesPreserved: 'unverified' };
 test.each([
-  ['ls-files', { code: 128 }, IGNORE_UNVERIFIED],
+  ['ls-files', { code: 128 }, LOCAL_UNVERIFIED],
+  ['.veridia/index.sqlite', { code: 128 }, LOCAL_UNVERIFIED],
   ['check-ignore', { code: 128 }, IGNORE_UNVERIFIED],
   ['check-ignore', null, IGNORE_UNVERIFIED],
   ['check-attr', { code: 128 }, ATTRIBUTES_UNVERIFIED],

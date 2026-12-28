@@ -46,7 +46,7 @@ async function readPlace(cwd: string, env: Environment): Promise<Place | undefin
     throw unreadable();
   }
   if (location?.code !== 0) return undefined;
-  const prefix = /true\n([^]*)\n$/.exec(location.output)?.[1];
+  const prefix = /true\n([^]*)\n/.exec(location.output)?.[1];
   if (prefix === undefined) return undefined;
   const ignoreCase = await runGit(cwd, env, ['config', '--type=bool', 'core.ignorecase']);
   // 設定がないと 1 を返す。

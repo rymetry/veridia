@@ -17,20 +17,21 @@ type Cli = (argv: readonly string[], context: CliContext) => Promise<number>;
 export function createCli(commands: readonly NamedCommand[]): Cli {
   return async (argv, context) => {
     // 取り出すたびに答えが変わる context でも、始めに見張った出力先だけを使う。
-    const { stdout, stderr } = context;
+    const streams = attempt(() => ({ stdout: context.stdout, stderr: context.stderr }));
+    if (!streams) return EXIT_FAILURE;
     const json = argv.includes('--json');
     let command: string | null = null;
     // 出力先は、コマンドが動いている間に壊れることもある。
     const watches: (() => void)[] = [];
     try {
-      for (const stream of [stdout, stderr]) watches.push(watch(stream, () => {}));
+      for (const stream of Object.values(streams)) watches.push(watch(stream, () => {}));
       const { name, run } = selectCommand(commands, argv);
       command = name;
       const { exitCode, data, text } = await run(context);
       const output = json ? JSON.stringify({ ok: exitCode === 0, command, data }) : text;
-      return (await send(stdout, output)) ? exitCode : EXIT_FAILURE;
+      return (await send(streams.stdout, output)) ? exitCode : EXIT_FAILURE;
     } catch (error) {
-      return await reportFailure(error, { json, command }, { stdout, stderr });
+      return await reportFailure(error, { json, command }, streams);
     } finally {
       for (const stopWatching of watches) stopWatching();
     }

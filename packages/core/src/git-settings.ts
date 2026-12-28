@@ -108,6 +108,20 @@ async function checkIgnore(
   return result.output.split('\n').slice(0, -1);
 }
 
+/** paths のうち、Git が無視するもの。Git で確かめられなければ undefined。 */
+async function listIgnored(
+  cwd: string,
+  env: Environment,
+  paths: readonly string[],
+): Promise<readonly string[] | undefined> {
+  const [every, ignored] = await Promise.all([
+    checkIgnore(cwd, env, ['-v', '-n', ...paths]),
+    checkIgnore(cwd, env, paths),
+  ]);
+  // 動かない git も 0 や 1 を返すことがある。何も答えないことを「該当なし」と読んでよいのは、どのパスにも1行を返す問いに答えられたときだけ。
+  return every?.length === paths.length ? ignored : undefined;
+}
+
 /** パスごとに、names の順に並べた属性の値。Git で確かめられなければ undefined。どのパスにも必ず答えが返る。 */
 export async function readAttributes(
   cwd: string,
@@ -197,13 +211,12 @@ export async function inspectGitSettings(
   place: Place,
 ): Promise<GitSettings> {
   const off = ['unspecified', 'unset'];
-  const [answered, ignored, tracked, excluded, collapsed, preserved] = await Promise.all([
-    // どのパスにも必ず1行を返させる。
-    checkIgnore(cwd, env, ['-v', '-n', ...LOCAL_FILES]),
-    checkIgnore(cwd, env, LOCAL_FILES),
+  const settingsFiles = [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE];
+  const [ignored, tracked, excluded, collapsed, preserved] = await Promise.all([
+    listIgnored(cwd, env, LOCAL_FILES),
     // 一度追跡されたファイルは、無視の指定があっても追跡され続ける。
     listRecorded(cwd, env, place, ['.veridia']),
-    checkIgnore(cwd, env, [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE, ...ARTIFACTS]),
+    listIgnored(cwd, env, [...settingsFiles, ...ARTIFACTS]),
     haveAttributes(cwd, env, GENERATED, { 'linguist-generated': ['true', 'set'] }),
     // text のほかにも、取り出すときに中身を変える属性がある。
     haveAttributes(cwd, env, ARTIFACTS, {
@@ -213,13 +226,11 @@ export async function inspectGitSettings(
       'working-tree-encoding': off,
     }),
   ]);
-  // 動かない git も 0 や 1 を返すことがある。何も出力しないことを「該当なし」と読んでよいのは、必ず答えが返る問いに答えられたときだけ。
-  const answers = answered?.length === LOCAL_FILES.length ? tracked : undefined;
   return {
     localFilesIgnored: judge(
-      answers && ignored && ignored.length === LOCAL_FILES.length && answers.length === 0,
+      ignored && tracked && ignored.length === LOCAL_FILES.length && tracked.length === 0,
     ),
-    artifactsIncluded: judge(answers && excluded && excluded.length === 0),
+    artifactsIncluded: judge(excluded && excluded.length === 0),
     generatedCollapsed: judge(collapsed),
     bytesPreserved: judge(preserved),
   };
