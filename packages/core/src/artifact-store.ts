@@ -34,6 +34,7 @@ export interface ArtifactStore extends ArtifactReader {
   apply(changeSet: ChangeSet): Promise<readonly ManagedPath[]>;
 }
 export interface InitialStore extends ArtifactStore {
+  hasDirectory(path: string): Promise<boolean>;
   apply(
     changeSet: ChangeSet,
     directories?: readonly ArtifactDirectory[],
@@ -230,6 +231,7 @@ export async function createArtifactStore(
   return {
     read,
     list,
+    hasDirectory: (path) => exists(path, 'directory'),
     async apply({ writes, basis = [] }, directories = []) {
       for (const { before } of writes) {
         if (!isWritable(before.path)) {

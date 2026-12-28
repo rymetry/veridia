@@ -1,12 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { beforeEach, expect, test, vi } from 'vitest';
-import {
-  applicableByteSettings,
-  findRecordedVariants,
-  inspectGitSettings,
-} from '../src/git-settings.ts';
+import { inspectGitSettings, UNVERIFIED } from '../src/git-settings.ts';
+import { readGitState } from '../src/git-state.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
+import { everything } from './workspace.ts';
 
 type Failure = { readonly code: number | string } | null;
 type Answer = readonly [Failure, string];
@@ -30,23 +28,24 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...original, execFile };
 });
 
-const UNVERIFIED = {
-  localFilesIgnored: 'unverified',
-  artifactsIncluded: 'unverified',
-  generatedCollapsed: 'unverified',
-  bytesPreserved: 'unverified',
-};
 const EFFECTIVE = {
   localFilesIgnored: 'effective',
   artifactsIncluded: 'effective',
   generatedCollapsed: 'effective',
   bytesPreserved: 'effective',
 };
+const inspect = (root: string) =>
+  inspectGitSettings(root, gitEnvironment(), { prefix: '', ignoresCase: false });
 const effectiveRepository = () =>
   repositoryWith({
     '.gitignore': '/.veridia/**\n.veridia-tmp-*\n',
     '.gitattributes': '/qa/generated/** linguist-generated\n/qa/** -text\n',
   });
+
+/** args のどこかに name を含む問いにだけ、error と stdout で答える Git。 */
+function answerTo(name: string, ...answer: Answer): void {
+  alter.mockImplementation((args, ...original) => (args.includes(name) ? answer : original));
+}
 
 beforeEach(() => {
   alter.mockReset();
@@ -63,18 +62,18 @@ test.each<[string, (error: Failure, stdout: string) => Answer]>([
   ],
 ])('a Git that %s is not taken for an answer', async (_, answer) => {
   const root = await effectiveRepository();
-  expect(await inspectGitSettings(root, gitEnvironment())).toEqual(EFFECTIVE);
-  expect(await applicableByteSettings(root, gitEnvironment())).toHaveLength(10);
+  expect(await inspect(root)).toEqual(EFFECTIVE);
+  expect(await readGitState(root, gitEnvironment())).toBeDefined();
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
-  expect(await inspectGitSettings(root, gitEnvironment())).toEqual(UNVERIFIED);
-  expect(await applicableByteSettings(root, gitEnvironment())).toBeUndefined();
+  expect(await inspect(root)).toEqual(UNVERIFIED);
+  expect(await readGitState(root, gitEnvironment())).toBeUndefined();
 });
 
 // 入力を待つラッパーは、Windows では用意しにくい。
 test('Git is told that it gets no input', async () => {
   const root = await effectiveRepository();
   started.length = 0;
-  await inspectGitSettings(root, gitEnvironment());
+  await inspect(root);
   expect(started.length).toBeGreaterThan(0);
   expect(started.filter(({ stdin }) => !stdin?.writableEnded)).toEqual([]);
 });
@@ -83,10 +82,8 @@ test.each(['ls-files', 'check-ignore'])(
   'a single question that fails does not mean that nothing was found: %s',
   async (failing) => {
     const root = await effectiveRepository();
-    alter.mockImplementation(([command], ...answer) =>
-      command === failing ? [{ code: 128 }, ''] : answer,
-    );
-    expect(await inspectGitSettings(root, gitEnvironment())).toEqual({
+    answerTo(failing, { code: 128 }, '');
+    expect(await inspect(root)).toEqual({
       ...EFFECTIVE,
       localFilesIgnored: 'unverified',
       artifactsIncluded: 'unverified',
@@ -94,33 +91,48 @@ test.each(['ls-files', 'check-ignore'])(
   },
 );
 
-// 実行した人だけの設定で保たれていることもあるので、保たれていても、確かめられたとは言わない。
+const initialize = (root: string) => initializeWorkspace(root, gitEnvironment(), Buffer.from('x'));
+
+// 足してよいかが分からないまま足した設定は、効いていても、確かめられたとは言わない。
 test.each([
-  ['the attributes', '-c', ''],
-  ['the attributes, although they are effective', '-c', '/qa/** -text\n'],
-  ['the recorded names', 'ls-files -z', ''],
-  ['whether it ignores case', 'config', ''],
-])(
-  'when only a question before the first write fails, the bytes cannot be told: %s',
-  async (_, failing, attributes) => {
-    const root = await repositoryWith({ '.gitattributes': attributes });
-    alter.mockImplementation((args, ...answer) =>
-      args.join(' ').startsWith(failing) ? [{ code: 128 }, ''] : answer,
-    );
-    const { files, git } = await initializeWorkspace(root, gitEnvironment(), Buffer.from('x'));
+  ['crlf', { code: 128 }, ''],
+  ['crlf', null, 'qa/project.yaml\0text\0unset\0'],
+  ['--no-index', { code: 128 }, ''],
+  ['--no-index', null, '::\t.veridia/index.sqlite\n'],
+] as const)(
+  'when Git does not tell what the user decided, nothing is said to be effective: %s, %j',
+  async (name, error, stdout) => {
+    const root = await repositoryWith({ '.gitattributes': '/qa/** -text\n' });
+    answerTo(name, error, stdout);
+    const { files, git } = await initialize(root);
     expect(files.map(({ path }) => path)).toEqual([
       '.gitignore',
       '.gitattributes',
       'qa/project.yaml',
     ]);
-    expect(git).toEqual({ ...EFFECTIVE, bytesPreserved: 'unverified' });
+    expect(git).toEqual(UNVERIFIED);
+  },
+);
+
+test.each([
+  ['core.ignorecase', { code: 128 }],
+  ['--full-name', { code: 128 }],
+] as const)(
+  'when Git does not tell what it records, nothing is written: %s',
+  async (name, error) => {
+    const root = await repositoryWith({ '.gitignore': 'mine\n' });
+    answerTo(name, error, '');
+    await expect(initialize(root)).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message:
+        'Git に何が記録されているかを読めません。git status が動くようにしてから、もう一度実行してください。',
+    });
+    expect(await everything(root)).toEqual({ '.gitignore': 'mine\n' });
   },
 );
 
 test('a Git without the setting that ignores case tells the cases apart', async () => {
   const root = await repositoryWith({});
-  alter.mockImplementation(([command], ...answer) =>
-    command === 'config' ? [{ code: 1 }, ''] : answer,
-  );
-  expect(await findRecordedVariants(root, gitEnvironment())).toEqual([]);
+  answerTo('core.ignorecase', { code: 1 }, '');
+  expect((await readGitState(root, gitEnvironment()))?.place.ignoresCase).toBe(false);
 });

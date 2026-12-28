@@ -1,5 +1,6 @@
 import type { ChangeSet, FileChange, FileSnapshot } from './artifact-store.ts';
-import { ATTRIBUTE_SETTINGS, IGNORE_SETTINGS, type Setting } from './layout.ts';
+import type { ApplicableSettings } from './git-state.ts';
+import type { Setting } from './layout.ts';
 import { OperationError } from './operation-error.ts';
 import { isPrependable, prependMissingLines } from './prepend-lines.ts';
 
@@ -31,18 +32,18 @@ function withSettings(before: FileSnapshot, settings: readonly Setting[]): reado
  */
 export function planInitialization(
   { ignore, attributes, artifactAttributes, project }: InitialState,
-  byteSettings: readonly Setting[],
+  settings: ApplicableSettings,
   projectFile: Uint8Array,
 ): readonly [ChangeSet, ChangeSet] {
-  const first = withSettings(ignore, IGNORE_SETTINGS);
+  const first = withSettings(ignore, settings.ignore);
   const settled = first.map(({ before: { path }, bytes }) => ({ before: { path, bytes }, bytes }));
   return [
     { writes: first },
     {
       writes: [
         ...settled,
-        ...withSettings(attributes, ATTRIBUTE_SETTINGS),
-        ...withSettings(artifactAttributes, byteSettings),
+        ...withSettings(attributes, settings.attributes),
+        ...withSettings(artifactAttributes, settings.artifactAttributes),
         { before: project, bytes: project.bytes ?? projectFile },
       ],
     },

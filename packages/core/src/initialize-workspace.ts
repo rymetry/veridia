@@ -1,20 +1,29 @@
 import { openInitialStore } from './artifact-store.ts';
 import {
-  applicableByteSettings,
-  findRecordedVariants,
   inspectGitSettings,
+  UNVERIFIED,
   type Environment,
   type GitSettings,
 } from './git-settings.ts';
 import {
+  assertNotRecorded,
+  assertStandardNames,
+  assertVisible,
+  readGitState,
+  type ApplicableSettings,
+} from './git-state.ts';
+import {
   ARTIFACT_ATTRIBUTES_FILE,
   ARTIFACT_DIRECTORIES,
+  ATTRIBUTE_SETTINGS,
   ATTRIBUTES_FILE,
   IGNORE_FILE,
+  IGNORE_SETTINGS,
   PROJECT_FILE,
+  STANDARD_DIRECTORIES,
 } from './layout.ts';
 import { managedPath, type ManagedPath } from './managed-path.ts';
-import { interrupted, OperationError } from './operation-error.ts';
+import { interrupted } from './operation-error.ts';
 import { planInitialization, type InitialState } from './plan-initialization.ts';
 
 export type InitializedFile = {
@@ -27,33 +36,43 @@ export type Initialization = {
   readonly git: GitSettings;
 };
 
+/** Git で確かめられないときに足す設定。利用者が改行を決めているかもしれないので、改行の行は足さない。 */
+const SETTINGS_WITHOUT_GIT: ApplicableSettings = {
+  ignore: IGNORE_SETTINGS.map(({ setting }) => setting),
+  attributes: ATTRIBUTE_SETTINGS,
+  artifactAttributes: [],
+};
+
 export async function initializeWorkspace(
   cwd: string,
   env: Environment,
   projectFile: Uint8Array,
 ): Promise<Initialization> {
   const store = await openInitialStore(cwd);
-  const variants = await findRecordedVariants(cwd, env);
-  const [variant] = variants ?? [];
-  if (variant) {
-    const { standard, recorded } = variant;
-    throw new OperationError(
-      'WORKSPACE_CONFLICT',
-      `Git が ${standard} を ${recorded} という名前で記録しています。git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。`,
-      { path: recorded },
-    );
-  }
+  const { place, recorded = [], settings } = (await readGitState(cwd, env)) ?? {};
+  assertStandardNames(recorded);
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),
     attributes: await store.read(managedPath(ATTRIBUTES_FILE)),
     artifactAttributes: await store.read(managedPath(ARTIFACT_ATTRIBUTES_FILE)),
     project: await store.read(managedPath(PROJECT_FILE)),
   };
-  const byteSettings = variants && (await applicableByteSettings(cwd, env));
-  // 確かめられなければ、利用者が改行を決めているかもしれないので、改行の行は足さない。
-  const [first, rest] = planInitialization(state, byteSettings ?? [], projectFile);
+  const missingFiles = Object.values(state).filter(({ bytes }) => bytes === undefined);
+  assertNotRecorded(recorded, (path) =>
+    missingFiles.some((file) => `${path}/`.startsWith(`${file.path}/`)),
+  );
   // 2段目が必ず止まる状態なら、1段目も書かない。
-  for (const directory of ARTIFACT_DIRECTORIES) await store.list(directory);
+  for (const directory of STANDARD_DIRECTORIES) {
+    if (await store.hasDirectory(directory)) continue;
+    assertNotRecorded(recorded, (path) => path === directory);
+  }
+  const [first, rest] = planInitialization(state, settings ?? SETTINGS_WITHOUT_GIT, projectFile);
+  assertVisible(
+    recorded,
+    [...first.writes, ...rest.writes]
+      .filter(({ before, bytes }) => before.bytes !== bytes)
+      .map(({ before }) => before.path),
+  );
 
   const settled = await store.apply(first);
   const applied = await store.apply(rest, ARTIFACT_DIRECTORIES).catch((cause: unknown) => {
@@ -70,7 +89,7 @@ export async function initializeWorkspace(
       if (!written.includes(path)) return { path, status: 'unchanged' };
       return { path, status: bytes === undefined ? 'created' : 'updated' };
     });
-  const git = await inspectGitSettings(cwd, env);
-  // 改行の行を足すかを決められなかったときは、今の答えを使わない。実行した人だけの設定で保たれているのかもしれない。
-  return { files, git: byteSettings ? git : { ...git, bytesPreserved: 'unverified' } };
+  // 足してよいかを決められなかったときは、効いていても、確かめられたとは言わない。
+  const git = place && settings ? await inspectGitSettings(cwd, env, place) : UNVERIFIED;
+  return { files, git };
 }

@@ -16,6 +16,13 @@ export const ARTIFACT_EXAMPLES = {
 export type ArtifactDirectory = keyof typeof ARTIFACT_EXAMPLES;
 export const ARTIFACT_DIRECTORIES = Object.keys(ARTIFACT_EXAMPLES) as ArtifactDirectory[];
 
+/** init が作るディレクトリ。親から並べる。 */
+export const STANDARD_DIRECTORIES: readonly string[] = [
+  'qa',
+  'qa/generated',
+  ...ARTIFACT_DIRECTORIES,
+];
+
 export const PROJECT_FILE = 'qa/project.yaml';
 export const IGNORE_FILE = '.gitignore';
 export const ATTRIBUTES_FILE = '.gitattributes';
@@ -28,22 +35,35 @@ export type Setting = {
   readonly equivalents?: readonly string[];
 };
 
-export const IGNORE_SETTINGS: readonly Setting[] = [
+const TEMPORARY_EXAMPLE = `${TEMPORARY_PREFIX}example`;
+
+/** examples は、その設定が無視するものの例。 */
+export const IGNORE_SETTINGS: readonly {
+  readonly examples: readonly string[];
+  readonly setting: Setting;
+}[] = [
   {
-    // 中のファイルだけを無視する。ディレクトリまで無視すると、利用者が入れ子のファイルを例外にできない。
-    lines: ['/.veridia/**', '!/.veridia/**/'],
-    equivalents: [
-      '/.veridia/**',
-      '/.veridia/',
-      '.veridia/',
-      '/.veridia',
-      '.veridia',
-      '/.veridia/*',
-      '.veridia/*',
-      '.veridia/**',
-    ],
+    examples: ['.veridia/index.sqlite', '.veridia/index.sqlite-wal', '.veridia/index.sqlite-shm'],
+    setting: {
+      // 中のファイルだけを無視する。ディレクトリまで無視すると、利用者が入れ子のファイルを例外にできない。
+      lines: ['/.veridia/**', '!/.veridia/**/'],
+      equivalents: [
+        '/.veridia/**',
+        '/.veridia/',
+        '.veridia/',
+        '/.veridia',
+        '.veridia',
+        '/.veridia/*',
+        '.veridia/*',
+        '.veridia/**',
+      ],
+    },
   },
-  { lines: [`/${TEMPORARY_PREFIX}*`, `/qa/**/${TEMPORARY_PREFIX}*`] },
+  { examples: [TEMPORARY_EXAMPLE], setting: { lines: [`/${TEMPORARY_PREFIX}*`] } },
+  {
+    examples: STANDARD_DIRECTORIES.map((directory) => `${directory}/${TEMPORARY_EXAMPLE}`),
+    setting: { lines: [`/qa/**/${TEMPORARY_PREFIX}*`] },
+  },
 ];
 
 export const ATTRIBUTE_SETTINGS: readonly Setting[] = [

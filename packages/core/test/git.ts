@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Environment } from '../src/index.ts';
@@ -25,4 +26,18 @@ export async function repositoryWith(files: Files): Promise<string> {
   const root = await workspaceWith(files);
   git(root, 'init', '-q');
   return root;
+}
+
+/** 成果物の標準の名前。設計文書の「利用側リポジトリ内の境界」の表から読む。利用者は、この名前に合わせて指定を書く。 */
+export async function readStandardNames(): Promise<readonly string[]> {
+  const url = new URL('../../../docs/architecture/overview.md', import.meta.url);
+  const cells = (await readFile(url, 'utf8')).split('\n').map((line) => line.split('|')[1] ?? '');
+  const patternsIn = (start: string) =>
+    [...(cells.find((cell) => cell.startsWith(start)) ?? '').matchAll(/`([^`]*\*[^`]*)`/g)].map(
+      ([, pattern]) => pattern!,
+    );
+  return [
+    ...patternsIn(' `qa/project.yaml`'),
+    ...patternsIn(' `qa/generated/`').map((pattern) => `qa/generated/${pattern}`),
+  ];
 }

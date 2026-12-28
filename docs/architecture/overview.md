@@ -64,7 +64,7 @@ flowchart LR
 | `qa/project.yaml`, `qa/features/*.yaml`, `qa/exploratory/*.md`, `qa/questions/Q-*.yaml`, `qa/defects/BUG-*.yaml`, `qa/incompleteness/INC-*.yaml`, `qa/decisions/GATE*.yaml` | **Tier 1（人間の判断正本）** | Git 管理。機能単位の凝集ファイル（`features/*.yaml`）と運用イベント単位の1件1ファイル分割（`questions/`, `defects/`, `incompleteness/`, `decisions/`）により並列ブランチでのマージ競合をゼロ化する。`qa/decisions/**` は GitHub `CODEOWNERS` で決裁権限を統制する |
 | `qa/generated/`（`proofs/*.proof.json`, `briefs/*.brief.md`, `specs/*.scenarios.md`） | **Tier 2（機械導出レイヤ）** | `.gitattributes` で `linguist-generated=true` を指定して PR 差分を自動折りたたみ。**人間・エージェントによる手動編集禁止**。Tier 1 からいつでも決定論的に再生成可能 |
 | `qa/runs/RUN-*/`（`summary.json`, `run-info.json`, `manifest.sha256`） | **マイルストーン封印ラン** | マイルストーン封印ランのみ Git 記録する（日常の PR CI 結果は CI Artifacts のみ）。大容量の動画・トレース本体は Git に置かず、S3 / R2 / CI Artifacts の外部 URI と SHA-256 のみを記録する |
-| `.gitignore`, `.gitattributes`, `qa/.gitattributes` | **Git の設定** | `veridia init` が、足りない行だけを先頭に足す（後にある利用者の指定が優先される）。`qa/.gitattributes` は、成果物を Git の改行変換から外す（`-text`）。変換で中身が変わると、編集していない承認や生成物のハッシュが合わなくなるため |
+| `.gitignore`, `.gitattributes`, `qa/.gitattributes` | **Git の設定** | `veridia init` が、足りない行だけを先頭に足す（後にある利用者の指定が優先される）。ワークスペースより上のディレクトリが反対の指定をしている行は、足さずに警告する。`qa/.gitattributes` は、成果物を Git の改行変換から外す（`-text`）。変換で中身が変わると、編集していない承認や生成物のハッシュが合わなくなるため |
 | `.veridia/index.sqlite` | **ローカル派生検索キャッシュ** | **`.gitignore` 対象（Git 管理外）**。`node:sqlite`（WAL モード + `busy_timeout=5000`）で Tier 1/2 から自動同期され、削除しても再生成できる |
 
 ---

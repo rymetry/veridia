@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { nodeFileOps } from '../src/file-ops.ts';
 import { initializeWorkspace, managedPath, openArtifactReader } from '../src/index.ts';
 import { git, gitEnvironment, repositoryWith } from './git.ts';
-import { emptyWorkspace, everything, put, workspaceWith } from './workspace.ts';
+import { emptyWorkspace, everything, put, workspaceWith, type Files } from './workspace.ts';
 
 const PROJECT = 'schemaVersion: 1\n';
 const IGNORE = '/.veridia/**\n!/.veridia/**/\n/.veridia-tmp-*\n/qa/**/.veridia-tmp-*\n';
@@ -258,7 +258,7 @@ test.each([
     const before = await everything(root);
     await expect(start(root)).rejects.toMatchObject({
       code: 'WORKSPACE_CONFLICT',
-      message: `Git が ${standard} を ${recorded} という名前で記録しています。git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。`,
+      message: `Git が ${standard} を ${recorded} という名前で記録しています。リポジトリの最上位で、git mv で ${recorded} を別の名前に変え、もう一度 git mv で ${standard} に変えてください。`,
       details: { path: recorded },
     });
     expect(await everything(root)).toEqual(before);
@@ -291,6 +291,151 @@ test.each([
 ])('%s does not stop the run', async (_, recorded, renamed, ignoreCase) => {
   const root = await renamedOutsideGit(recorded, renamed, ignoreCase);
   expect((await initialize(root)).map(({ status }) => status)).toEqual(FILES.map(() => 'created'));
+});
+
+test('a name in another case below a directory in another case is told from the top of the repository', async () => {
+  const root = await renamedOutsideGit('App/QA/x', 'app/qa/x', 'yes');
+  const before = await everything(root);
+  await expect(start(join(root, 'app'))).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    message: `Git が App/qa を App/QA という名前で記録しています。リポジトリの最上位で、git mv で App/QA を別の名前に変え、もう一度 git mv で App/qa に変えてください。`,
+    details: { path: 'QA' },
+  });
+  expect(await everything(root)).toEqual(before);
+});
+
+test('only the directories above in another case do not stop the run, because everything stays together', async () => {
+  const root = await renamedOutsideGit('App/qa/x', 'app/qa/x', 'yes');
+  expect(await initialize(join(root, 'app'))).toHaveLength(FILES.length);
+});
+
+test.skipIf(process.platform === 'win32')(
+  'a line break in a name does not make two names of it',
+  async () => {
+    const root = await repositoryWith({ 'qa/notes\nQA': '' });
+    git(root, 'config', 'core.ignorecase', 'true');
+    git(root, 'add', '.');
+    expect(await initialize(root)).toHaveLength(FILES.length);
+  },
+);
+
+// Git に記録されていて、手元にないもの
+
+const OWN: Files = {
+  '.gitignore': 'mine/\n',
+  '.gitattributes': '*.png binary\n',
+  'qa/.gitattributes': '/private/** -diff\n',
+  'qa/project.yaml': 'schemaVersion: 1\nname: mine\n',
+};
+async function committed(files: Files): Promise<string> {
+  const root = await repositoryWith(files);
+  git(root, 'add', '--force', '.');
+  git(root, 'commit', '-qm', 'files');
+  return root;
+}
+async function expectMissing(root: string, path: string): Promise<void> {
+  const before = await everything(root);
+  await expect(start(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    message: `${path} は Git に記録されていますが、手元にありません。git restore や git sparse-checkout add で戻すか、要らなければ git rm で記録を消してから、もう一度実行してください。`,
+    details: { path },
+  });
+  expect(await everything(root)).toEqual(before);
+}
+
+test.each(FILES)('a recorded file that was deleted is not made again: %s', async (path) => {
+  const root = await committed(OWN);
+  await rm(join(root, path));
+  await expectMissing(root, path);
+  git(root, 'rm', '-q', '--cached', path);
+  expect((await initialize(root)).find((file) => file.path === path)?.status).toBe('created');
+});
+
+test.each([
+  ['qa', 'qa'],
+  ['qa/generated', 'qa/generated'],
+  ['qa/features', 'qa/features'],
+  ['.gitattributes/items', '.gitattributes'],
+  ['qa/project.yaml/items', 'qa/project.yaml'],
+])(
+  'something else that Git records in the place of a standard name is kept: %s',
+  async (path, name) => {
+    const root = await committed({ 'README.md': '', [path]: 'theirs' });
+    await rm(join(root, name), { recursive: true });
+    await expectMissing(root, path);
+  },
+);
+
+test('what a sparse checkout leaves out is not made again, and is kept once it is there', async () => {
+  const root = await committed({ ...OWN, 'src/a': '' });
+  git(root, 'sparse-checkout', 'set', '--cone', 'src');
+  await expectMissing(root, 'qa/.gitattributes');
+  git(root, 'sparse-checkout', 'add', 'qa');
+  await initialize(root);
+  const after = await everything(root);
+  expect(after['qa/project.yaml']).toBe(OWN['qa/project.yaml']);
+  expect(after['qa/.gitattributes']).toBe(`${ARTIFACT_ATTRIBUTES}${OWN['qa/.gitattributes']}`);
+});
+
+test('artifacts that are not there do not stop the run', async () => {
+  const root = await committed({ ...OWN, 'qa/features/a.yaml': '', 'qa/projects.yaml': '' });
+  await rm(join(root, 'qa/features'), { recursive: true });
+  await rm(join(root, 'qa/projects.yaml'));
+  expect(await initialize(root)).toHaveLength(FILES.length);
+});
+
+test.each([
+  ['.gitignore', ['--skip-worktree']],
+  ['.gitattributes', ['--assume-unchanged']],
+  ['qa/.gitattributes', ['--skip-worktree', '--assume-unchanged']],
+])('a change that Git would not see is not made: %s, %j', async (path, flags) => {
+  const root = await committed(OWN);
+  for (const flag of flags) git(root, 'update-index', flag, path);
+  const before = await everything(root);
+  await expect(start(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    message: `${path} の変更は、Git から見えない指定になっています。git update-index の --no-skip-worktree か --no-assume-unchanged で指定を外してから、もう一度実行してください。`,
+    details: { path },
+  });
+  expect(await everything(root)).toEqual(before);
+});
+
+test('files whose changes Git does not see do not stop a run that leaves them as they are', async () => {
+  const root = await committed(OWN);
+  git(root, 'update-index', '--skip-worktree', 'qa/project.yaml');
+  await initialize(root);
+  git(root, 'add', '.');
+  for (const path of FILES) git(root, 'update-index', '--assume-unchanged', path);
+  expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'unchanged' })));
+});
+
+// 上のディレクトリの指定
+
+test('what a directory above decided stays as it is, and is reported', async () => {
+  const root = await repositoryWith({
+    '.gitignore': '!/child/.veridia/**\n',
+    '.gitattributes': '/child/qa/generated/briefs/** linguist-generated=false\n',
+    'child/README.md': '',
+  });
+  const child = join(root, 'child');
+  const { files, git: states } = await start(child);
+  expect(files.map(({ path }) => path)).toEqual([
+    '.gitignore',
+    'qa/.gitattributes',
+    'qa/project.yaml',
+  ]);
+  expect(states).toEqual({
+    localFilesIgnored: 'overridden',
+    artifactsIncluded: 'effective',
+    generatedCollapsed: 'overridden',
+    bytesPreserved: 'effective',
+  });
+  await put(child, { '.veridia/index.sqlite': '', 'qa/generated/briefs/a.brief.md': '' });
+  git(root, 'add', '.');
+  expect(git(child, 'ls-files', '.veridia')).toBe('.veridia/index.sqlite\n');
+  expect(git(child, 'check-attr', 'linguist-generated', 'qa/generated/briefs/a.brief.md')).toBe(
+    'qa/generated/briefs/a.brief.md: linguist-generated: false\n',
+  );
 });
 
 // 1段目と2段目の間

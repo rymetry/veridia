@@ -53,6 +53,7 @@ test('what is absent has no content and no names', async () => {
   expect(await ops.names(root)).toEqual(['file']);
   expect(await ops.read(join(root, 'absent'))).toBeUndefined();
   expect(await ops.names(join(root, 'absent'))).toEqual([]);
+  expect(await ops.actualName(join(root, 'absent'))).toBeUndefined();
 });
 
 test('what cannot be read is not taken for absent', async () => {
