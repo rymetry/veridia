@@ -1,17 +1,12 @@
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { afterAll } from 'vitest';
-
-function findRepository(path: string): string | undefined {
-  const repository = join(path, '.git');
-  if (existsSync(repository)) return repository;
-  return dirname(path) === path ? undefined : findRepository(dirname(path));
-}
+import { findRepository } from './find-repository.ts';
 
 const outside = tmpdir();
-const repository = findRepository(realpathSync.native(outside));
+const repository = findRepository(outside);
 if (repository) {
   throw new Error(
     `${repository} があるので、リポジトリの外での動作を確かめられません。一時ディレクトリ（TMPDIR など）を、リポジトリの外に変えてください。`,
