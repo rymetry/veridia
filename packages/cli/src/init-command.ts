@@ -1,9 +1,4 @@
-import {
-  initializeWorkspace,
-  inspectGitSettings,
-  type GitSettings,
-  type GitSettingState,
-} from '@veridia/core';
+import { initializeWorkspace, type GitSettings, type GitSettingState } from '@veridia/core';
 import { SCHEMA_VERSION } from '@veridia/schema';
 import type { Command } from './command.ts';
 
@@ -29,12 +24,11 @@ function warningsFor(name: string, state: GitSettingState): readonly string[] {
 }
 
 export const initCommand: Command = async ({ cwd, env }) => {
-  const files = await initializeWorkspace(
+  const { files, git } = await initializeWorkspace(
     cwd,
     env,
     Buffer.from(`schemaVersion: ${SCHEMA_VERSION}\n`),
   );
-  const git = await inspectGitSettings(cwd, env);
   const warnings = [
     ...SETTING_NAMES.flatMap(([key, name]) => warningsFor(name, git[key])),
     ...(Object.values(git).includes('unverified') ? [RETRY_ADVICE] : []),

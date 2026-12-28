@@ -4,12 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { nodeFileOps } from '../src/file-ops.ts';
-import {
-  initializeWorkspace,
-  inspectGitSettings,
-  managedPath,
-  openArtifactReader,
-} from '../src/index.ts';
+import { initializeWorkspace, managedPath, openArtifactReader } from '../src/index.ts';
 import { git, gitEnvironment, repositoryWith } from './git.ts';
 import { emptyWorkspace, everything, put, workspaceWith } from './workspace.ts';
 
@@ -47,8 +42,8 @@ const INITIALIZED = {
   'qa/questions': null,
 };
 const FILES = ['.gitignore', '.gitattributes', 'qa/.gitattributes', 'qa/project.yaml'];
-const initialize = (root: string) =>
-  initializeWorkspace(root, gitEnvironment(), Buffer.from(PROJECT));
+const start = (root: string) => initializeWorkspace(root, gitEnvironment(), Buffer.from(PROJECT));
+const initialize = async (root: string) => (await start(root)).files;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -140,13 +135,15 @@ test('a workspace below the top of the repository gets settings that work there'
   const top = { '.gitattributes': '*.md text eol=lf\n' };
   const repository = await repositoryWith({ ...top, 'apps/shop/README.md': '' });
   const root = join(repository, 'apps/shop');
-  expect(await initialize(root)).toEqual(FILES.map((path) => ({ path, status: 'created' })));
-  expect(await inspectGitSettings(root, gitEnvironment())).toEqual({
-    localFilesIgnored: 'effective',
-    artifactsIncluded: 'effective',
-    generatedCollapsed: 'effective',
-    // 上のディレクトリで利用者が選んだ改行の設定は、そのまま残す。
-    bytesPreserved: 'overridden',
+  expect(await start(root)).toEqual({
+    files: FILES.map((path) => ({ path, status: 'created' })),
+    git: {
+      localFilesIgnored: 'effective',
+      artifactsIncluded: 'effective',
+      generatedCollapsed: 'effective',
+      // 上のディレクトリで利用者が選んだ改行の設定は、そのまま残す。
+      bytesPreserved: 'overridden',
+    },
   });
   const paths = ['qa/exploratory/a.md', 'qa/features/a.yaml'];
   expect(git(root, 'check-attr', 'text', '--', ...paths)).toBe(
@@ -232,6 +229,24 @@ test.each(FILES)('a file that disappears halfway stops the run: %s', async (path
   const { [path]: _, ...rest } = INITIALIZED as Record<string, string | null>;
   expect(await everything(root)).toEqual(rest);
 });
+
+test.each(['.gitignore', 'qa/project.yaml'])(
+  'a file that disappears while another is tried again stops the run: %s',
+  async (path) => {
+    const root = await repositoryWith({ 'qa/project.yaml': PROJECT });
+    const rename = nodeFileOps.rename;
+    vi.spyOn(nodeFileOps, 'rename')
+      .mockImplementationOnce(rename)
+      .mockRejectedValueOnce(new Error('EBUSY'));
+    vi.spyOn(nodeFileOps, 'wait').mockImplementationOnce(() => rm(join(root, path)));
+    await expect(initialize(root)).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message: `${path} が処理中に変更されました。`,
+      details: { path, applied: ['.gitignore'], leftovers: [] },
+    });
+    expect(await everything(root)).not.toHaveProperty(['.gitattributes']);
+  },
+);
 
 test('an edit made halfway is kept, and no directory is made', async () => {
   const root = await emptyWorkspace();

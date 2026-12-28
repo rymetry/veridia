@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { applicableByteSettings } from '../src/git-settings.ts';
-import { inspectGitSettings } from '../src/index.ts';
+import { applicableByteSettings, inspectGitSettings } from '../src/git-settings.ts';
+import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith } from './git.ts';
 
 type Failure = { readonly code: number | string } | null;
@@ -60,10 +60,10 @@ test.each<[string, (error: Failure, stdout: string) => Answer]>([
 ])('a Git that %s is not taken for an answer', async (_, answer) => {
   const root = await effectiveRepository();
   expect(await inspectGitSettings(root, gitEnvironment())).toEqual(EFFECTIVE);
-  expect(await applicableByteSettings(root, gitEnvironment())).not.toEqual([]);
+  expect(await applicableByteSettings(root, gitEnvironment())).toHaveLength(10);
   alter.mockImplementation((_command, error, stdout) => answer(error, stdout));
   expect(await inspectGitSettings(root, gitEnvironment())).toEqual(UNVERIFIED);
-  expect(await applicableByteSettings(root, gitEnvironment())).toEqual([]);
+  expect(await applicableByteSettings(root, gitEnvironment())).toBeUndefined();
 });
 
 // 入力を待つラッパーは、Windows では用意しにくい。
@@ -87,5 +87,23 @@ test.each(['ls-files', 'check-ignore'])(
       localFilesIgnored: 'unverified',
       artifactsIncluded: 'unverified',
     });
+  },
+);
+
+test.each([
+  ['cannot be told', '', 'unverified'],
+  ['are preserved anyway', '/qa/** -text\n', 'effective'],
+] as const)(
+  'when only the question before the first write fails, the bytes %s',
+  async (_, attributes, bytesPreserved) => {
+    const root = await repositoryWith({ '.gitattributes': attributes });
+    alter.mockImplementationOnce(() => [{ code: 128 }, '']);
+    const { files, git } = await initializeWorkspace(root, gitEnvironment(), Buffer.from('x'));
+    expect(files.map(({ path }) => path)).toEqual([
+      '.gitignore',
+      '.gitattributes',
+      'qa/project.yaml',
+    ]);
+    expect(git).toEqual({ ...EFFECTIVE, bytesPreserved });
   },
 );

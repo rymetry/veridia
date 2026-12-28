@@ -1,8 +1,13 @@
-import { chmod, copyFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, test } from 'vitest';
-import { applicableByteSettings, environmentForGit } from '../src/git-settings.ts';
-import { inspectGitSettings, type GitSettings } from '../src/index.ts';
+import {
+  applicableByteSettings,
+  environmentForGit,
+  inspectGitSettings,
+  type GitSettings,
+} from '../src/git-settings.ts';
+import { ARTIFACT_DIRECTORIES } from '../src/layout.ts';
 import { git, gitEnvironment, repositoryWith } from './git.ts';
 import { emptyWorkspace, put, workspaceWith } from './workspace.ts';
 
@@ -22,18 +27,25 @@ const UNVERIFIED: GitSettings = {
   generatedCollapsed: 'unverified',
   bytesPreserved: 'unverified',
 };
-/** 成果物の置き場所と、そこに置くファイルの拡張子。 */
-const ARTIFACTS = [
-  'qa/features/*.yaml',
-  'qa/exploratory/*.md',
-  'qa/questions/*.yaml',
-  'qa/defects/*.yaml',
-  'qa/incompleteness/*.yaml',
-  'qa/decisions/*.yaml',
-  'qa/generated/proofs/*.proof.json',
-  'qa/generated/briefs/*.brief.md',
-  'qa/generated/specs/*.scenarios.md',
-];
+/** 成果物の標準の名前。設計文書の「利用側リポジトリ内の境界」の表から読む。利用者は、この名前に合わせて指定を書く。 */
+async function readStandardNames(): Promise<readonly string[]> {
+  const url = new URL('../../../docs/architecture/overview.md', import.meta.url);
+  const cells = (await readFile(url, 'utf8')).split('\n').map((line) => line.split('|')[1] ?? '');
+  const patternsIn = (start: string) =>
+    [...(cells.find((cell) => cell.startsWith(start)) ?? '').matchAll(/`([^`]*\*[^`]*)`/g)].map(
+      ([, pattern]) => pattern!,
+    );
+  return [
+    ...patternsIn(' `qa/project.yaml`'),
+    ...patternsIn(' `qa/generated/`').map((pattern) => `qa/generated/${pattern}`),
+  ];
+}
+const ARTIFACTS = await readStandardNames();
+
+test('the standard names cover every directory of the artifacts', () => {
+  const directories = ARTIFACTS.map((pattern) => pattern.slice(0, pattern.lastIndexOf('/')));
+  expect(directories).toEqual(ARTIFACT_DIRECTORIES);
+});
 
 /** 効いている設定の後ろに、利用者の行を足したリポジトリ。 */
 function effectiveRepositoryWith(ignore: string, attributes = ''): Promise<string> {
@@ -306,8 +318,8 @@ const EVERY_LINE = [
   '/generated/briefs/** -text',
   '/generated/specs/** -text',
 ];
-async function linesFor(root: string): Promise<readonly string[]> {
-  return (await applicableByteSettings(root, gitEnvironment())).flatMap(({ lines }) => lines);
+async function linesFor(root: string): Promise<readonly string[] | undefined> {
+  return (await applicableByteSettings(root, gitEnvironment()))?.flatMap(({ lines }) => lines);
 }
 
 test.each([
@@ -345,12 +357,24 @@ test.each([
   expect(await linesFor(root)).toEqual(EVERY_LINE.filter((line) => !chosen.includes(line)));
 });
 
+test.each(['qa/project.yaml', ...ARTIFACTS].map((pattern, index) => [pattern, EVERY_LINE[index]!]))(
+  'line endings that the user chose by the standard name are left alone: %s',
+  async (pattern, line) => {
+    const root = await repositoryWith({ '.gitattributes': `${pattern} text eol=crlf\n` });
+    expect(await linesFor(root)).toEqual(EVERY_LINE.filter((other) => other !== line));
+  },
+);
+
 test('line endings that only the person who runs it chose do not change what everyone shares', async () => {
   const home = await workspaceWith({ 'config/git/attributes': '*.md text\n' });
   const settings = await applicableByteSettings(await repositoryWith({}), gitEnvironment(home));
-  expect(settings.flatMap(({ lines }) => lines)).toEqual(EVERY_LINE);
+  expect(settings?.flatMap(({ lines }) => lines)).toEqual(EVERY_LINE);
 });
 
-test('without a repository, the user may have chosen line endings, so nothing is turned off', async () => {
-  expect(await linesFor(await emptyWorkspace())).toEqual([]);
+test('without a repository, there is no answer about the line endings', async () => {
+  expect(await linesFor(await emptyWorkspace())).toBeUndefined();
+});
+
+test('when the user chose every line ending, there is nothing to turn off', async () => {
+  expect(await linesFor(await repositoryWith({ '.gitattributes': '* text\n' }))).toEqual([]);
 });

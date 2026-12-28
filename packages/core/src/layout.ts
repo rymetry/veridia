@@ -1,11 +1,14 @@
-/** 成果物の置き場所と、そこに作られるファイルの例。例は、Git の設定が効くかを調べるのに使う。 */
+/**
+ * 成果物の置き場所と、そこに作られるファイルの例。例は、Git の設定が効くかを調べるのに使う。
+ * 利用者は Q-*.yaml のような標準の名前で指定を書くので、例もその名前に合わせる。
+ */
 export const ARTIFACT_EXAMPLES = {
   'qa/features': 'example.yaml',
   'qa/exploratory': 'example.md',
-  'qa/questions': 'example.yaml',
-  'qa/defects': 'example.yaml',
-  'qa/incompleteness': 'example.yaml',
-  'qa/decisions': 'example.yaml',
+  'qa/questions': 'Q-000000.yaml',
+  'qa/defects': 'BUG-000000.yaml',
+  'qa/incompleteness': 'INC-000000.yaml',
+  'qa/decisions': 'GATE2-example.yaml',
   'qa/generated/proofs': 'example.proof.json',
   'qa/generated/briefs': 'example.brief.md',
   'qa/generated/specs': 'example.scenarios.md',

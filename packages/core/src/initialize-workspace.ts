@@ -1,5 +1,10 @@
 import { openInitialStore } from './artifact-store.ts';
-import { applicableByteSettings, type Environment } from './git-settings.ts';
+import {
+  applicableByteSettings,
+  inspectGitSettings,
+  type Environment,
+  type GitSettings,
+} from './git-settings.ts';
 import {
   ARTIFACT_ATTRIBUTES_FILE,
   ARTIFACT_DIRECTORIES,
@@ -16,11 +21,16 @@ export type InitializedFile = {
   readonly status: 'created' | 'updated' | 'unchanged';
 };
 
+export type Initialization = {
+  readonly files: readonly InitializedFile[];
+  readonly git: GitSettings;
+};
+
 export async function initializeWorkspace(
   cwd: string,
   env: Environment,
   projectFile: Uint8Array,
-): Promise<readonly InitializedFile[]> {
+): Promise<Initialization> {
   const store = await openInitialStore(cwd);
   const state: InitialState = {
     ignore: await store.read(managedPath(IGNORE_FILE)),
@@ -28,11 +38,9 @@ export async function initializeWorkspace(
     artifactAttributes: await store.read(managedPath(ARTIFACT_ATTRIBUTES_FILE)),
     project: await store.read(managedPath(PROJECT_FILE)),
   };
-  const [first, rest] = planInitialization(
-    state,
-    await applicableByteSettings(cwd, env),
-    projectFile,
-  );
+  const byteSettings = await applicableByteSettings(cwd, env);
+  // 確かめられなければ、利用者が改行を決めているかもしれないので、改行の行は足さない。
+  const [first, rest] = planInitialization(state, byteSettings ?? [], projectFile);
   // 2段目が必ず止まる状態なら、1段目も書かない。
   for (const directory of ARTIFACT_DIRECTORIES) await store.list(directory);
 
@@ -45,10 +53,14 @@ export async function initializeWorkspace(
   const written = [...settled, ...applied];
   // 同時に動いた別の処理が先に作ったファイルも、あるべきものとして報告する。
   const planned = rest.writes.map(({ before }) => before.path);
-  return Object.values(state)
+  const files = Object.values(state)
     .filter(({ path }) => planned.includes(path))
-    .map(({ path, bytes }) => {
+    .map(({ path, bytes }): InitializedFile => {
       if (!written.includes(path)) return { path, status: 'unchanged' };
       return { path, status: bytes === undefined ? 'created' : 'updated' };
     });
+  const git = await inspectGitSettings(cwd, env);
+  // 改行の行を足せなかっただけなのに、利用者の指定が打ち消していると伝えない。
+  const isUnknown = !byteSettings && git.bytesPreserved === 'overridden';
+  return { files, git: isUnknown ? { ...git, bytesPreserved: 'unverified' } : git };
 }

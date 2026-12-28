@@ -145,17 +145,16 @@ async function haveAttributes(
 /**
  * 改行変換から外す行のうち、足してよいもの。利用者が text や eol を決めている場所は、その指定を残すので含まない。
  * text=auto は、eol が一緒に書かれていても「Git に任せる」指定とみなして足す。中身が変わると、承認が失効する。
- * Git で確かめられなければ、決めているかもしれないので、どれも足さない。
+ * Git で確かめられなければ undefined。
  */
 export async function applicableByteSettings(
   cwd: string,
   env: Environment,
-): Promise<readonly Setting[]> {
+): Promise<readonly Setting[] | undefined> {
   // 足した行は全員で共有するので、実行した人だけの設定では変えない。
   // .git/info/attributes だけは、読ませない方法が Git にない。そこに指定があれば、足さずに警告することになる。
   const shared = ['-c', 'core.attributesFile='];
   const found = await readAttributes(cwd, env, ['text', 'eol', 'crlf'], ARTIFACTS, shared);
-  if (!found) return [];
   const isUndecided = ([text, eol, crlf]: readonly string[]) => {
     // crlf は text の古い名前で、text がないときだけ効く。
     const conversion = text === 'unspecified' ? crlf : text;
@@ -166,7 +165,7 @@ export async function applicableByteSettings(
       (conversion === 'unspecified' && eol === 'unspecified')
     );
   };
-  return found.flatMap((values, index) =>
+  return found?.flatMap((values, index) =>
     isUndecided(values) ? [BYTE_SETTINGS[index]!.setting] : [],
   );
 }
