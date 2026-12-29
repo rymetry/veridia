@@ -100,7 +100,7 @@ test.each([
   'when %s cannot be changed (%s), the group is still tried, and the file is written',
   async (_, code, times) => {
     fakeFile({ uid: 33, gid: 44 }, { chown: Array.from({ length: times }, () => failure(code)) });
-    await nodeFileOps.writeNew('new', content, attributes);
+    await expect(nodeFileOps.writeNew('new', content, attributes)).resolves.toBeUndefined();
     expect(calls).toEqual([
       ['open', 'new', 'wx', 0o600],
       ['chown', 11, 22],
