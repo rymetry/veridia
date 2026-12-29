@@ -36,7 +36,7 @@ CI（[ci.yml](.github/workflows/ci.yml)）と同じ検証を、以下のコマ�
 |---|---|---|
 | 変異テスト | `pnpm exec mutator --since origin/main` | 必要なときに、実装中に Node 24 で実行する（`pnpm build` の後）。CI では実行しない |
 
-変更した部分だけを調べる。検出できなかった変異があっても終了コードは 0 なので、報告の `Survived` と `NoCoverage` を読む。等価な変異は、`// mutator-disable-next-line <変異名>: <理由>` で除外する。全体を調べるときは `pnpm mutation` を使う。
+変更した部分だけを調べる。検出できなかった変異があっても終了コードは 0 なので、報告の `Survived` と `NoCoverage` を読む。等価な変異は、`// mutator-disable-next-line <変異名>: <理由>` で除外する。全体を調べるときは `pnpm mutation` を使う。こちらは、検出できなかった変異、時間切れや組み込みの例外だけで落ちた変異、理由のない除外が1件でもあれば失敗する。
 
 ## ルール
 
