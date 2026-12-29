@@ -1,7 +1,22 @@
 {
   "private": true,
+  "type": "module",
   "packageManager": "pnpm@10.8.0",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc",
+    "lint": "eslint . && depcruise packages/*/src",
+    "test": "vitest run",
+    "mutation": "node tooling/mutation/run.ts"
+  },
   "devDependencies": {
-    "@mizchi/mutator": "0.5.14"
+    "@mizchi/mutator": "0.5.14",
+    "@types/node": "22.20.8",
+    "dependency-cruiser": "18.9.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2"
   }
 }

@@ -1,0 +1,304 @@
+import { chmod, copyFile, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { expect, test } from 'vitest';
+import {
+  environmentForGit,
+  inspectGitSettings,
+  UNVERIFIED,
+  type Environment,
+  type GitSettings,
+} from '../src/git-settings.ts';
+import { ARTIFACT_DIRECTORIES } from '../src/layout.ts';
+import { git, gitEnvironment, readStandardNames, repositoryWith } from './git.ts';
+import { emptyWorkspace, put, workspaceWith } from './workspace.ts';
+
+const SETTINGS = {
+  '.gitignore': '/.veridia/**\n/.veridia-tmp-*\n/qa/**/.veridia-tmp-*\n',
+  '.gitattributes': '/qa/generated/** linguist-generated=true\n/qa/** -text\n',
+};
+const EFFECTIVE: GitSettings = {
+  localFilesIgnored: 'effective',
+  artifactsIncluded: 'effective',
+  generatedCollapsed: 'effective',
+  bytesPreserved: 'effective',
+};
+const ARTIFACTS = await readStandardNames();
+/** リポジトリの最上位で確かめる。 */
+const inspect = (root: string, env: Environment) =>
+  inspectGitSettings(root, env, { prefix: '', ignoresCase: false, isWorkspace: async () => true });
+
+test('the standard names cover every directory of the artifacts', () => {
+  const directories = ARTIFACTS.map((pattern) => pattern.slice(0, pattern.lastIndexOf('/')));
+  expect(directories).toEqual(ARTIFACT_DIRECTORIES);
+});
+
+/** 効いている設定の後ろに、利用者の行を足したリポジトリ。 */
+function effectiveRepositoryWith(ignore: string, attributes = ''): Promise<string> {
+  return repositoryWith({
+    '.gitignore': `${SETTINGS['.gitignore']}${ignore}\n`,
+    '.gitattributes': `${SETTINGS['.gitattributes']}${attributes}\n`,
+  });
+}
+
+test('settings that nothing overrides are effective', async () => {
+  expect(await inspect(await effectiveRepositoryWith(''), gitEnvironment())).toEqual(EFFECTIVE);
+});
+
+test.each([
+  '!*.sqlite',
+  '!*.sqlite-wal',
+  '!*.sqlite-shm',
+  '!/.veridia-tmp-*',
+  '!/qa/.veridia-tmp-*',
+  ...ARTIFACTS.map((pattern) => `!/${pattern.slice(0, pattern.lastIndexOf('/'))}/.veridia-tmp-*`),
+])('a local file that a user pattern brings back is reported: %s', async (pattern) => {
+  expect(await inspect(await effectiveRepositoryWith(pattern), gitEnvironment())).toEqual({
+    ...EFFECTIVE,
+    localFilesIgnored: 'overridden',
+  });
+});
+
+test('files that Git tracks elsewhere do not matter', async () => {
+  const root = await effectiveRepositoryWith('');
+  await put(root, { 'README.md': '', 'qa/features/a.yaml': '', 'packages/.veridia/a': '' });
+  git(root, 'add', '.');
+  expect(await inspect(root, gitEnvironment())).toEqual(EFFECTIVE);
+});
+
+test('a cache that Git already tracks is reported, although it is ignored', async () => {
+  const root = await effectiveRepositoryWith('');
+  await put(root, { '.veridia/old-cache': '' });
+  git(root, 'add', '--force', '.veridia');
+  expect(await inspect(root, gitEnvironment())).toEqual({
+    ...EFFECTIVE,
+    localFilesIgnored: 'overridden',
+  });
+});
+
+test.each([
+  ['.VERIDIA/prior.bin', true, 'overridden'],
+  ['.VERIDIA/prior.bin', false, 'effective'],
+  ['.veridia/prior.bin', false, 'overridden'],
+] as const)(
+  'a cache that Git tracks is reported in the case that Git records: %s, %s',
+  async (path, ignoresCase, localFilesIgnored) => {
+    const root = await effectiveRepositoryWith('');
+    await put(root, { [`Child/${path}`]: '', 'Child/.gitignore': SETTINGS['.gitignore'] });
+    git(root, 'add', '--force', `Child/${path}`);
+    const place = { prefix: 'Child/', ignoresCase, isWorkspace: async () => true };
+    expect(await inspectGitSettings(join(root, 'Child'), gitEnvironment(), place)).toMatchObject({
+      localFilesIgnored,
+    });
+  },
+);
+
+test.each([
+  '/.gitignore',
+  '/.gitattributes',
+  '/qa/.gitattributes',
+  '/qa/project.yaml',
+  ...ARTIFACTS,
+])(
+  'an artifact or a settings file that a user pattern ignores is reported: %s',
+  async (pattern) => {
+    expect(await inspect(await effectiveRepositoryWith(pattern), gitEnvironment())).toEqual({
+      ...EFFECTIVE,
+      artifactsIncluded: 'overridden',
+    });
+  },
+);
+
+test.each(ARTIFACTS.filter((pattern) => pattern.startsWith('qa/generated/')))(
+  'a generated file that a user pattern expands is reported: %s',
+  async (pattern) => {
+    const root = await effectiveRepositoryWith('', `${pattern} linguist-generated=false`);
+    expect(await inspect(root, gitEnvironment())).toEqual({
+      ...EFFECTIVE,
+      generatedCollapsed: 'overridden',
+    });
+  },
+);
+
+test.each([
+  ...['qa/project.yaml', ...ARTIFACTS].map((pattern) => `${pattern} text`),
+  'qa/features/* !text',
+  'qa/features/* text=auto',
+  'qa/features/* ident',
+  'qa/features/* filter=lfs',
+  'qa/features/* working-tree-encoding=UTF-16LE',
+])('a user pattern that lets Git change the bytes is reported: %s', async (attributes) => {
+  const root = await effectiveRepositoryWith('', attributes);
+  expect(await inspect(root, gitEnvironment())).toEqual({
+    ...EFFECTIVE,
+    bytesPreserved: 'overridden',
+  });
+});
+
+test.each([
+  'qa/generated/** linguist-generated',
+  'qa/features/* -ident -filter -working-tree-encoding',
+  'qa/features/* diff=yaml',
+  'docs/** text linguist-generated=false',
+])('a user pattern with the same or no effect is not reported: %s', async (attributes) => {
+  const root = await effectiveRepositoryWith('', attributes);
+  expect(await inspect(root, gitEnvironment())).toEqual(EFFECTIVE);
+});
+
+test('the settings of the person who runs it count, wherever they are', async () => {
+  const home = await workspaceWith({
+    'config/git/ignore': '*.yaml\n',
+    'elsewhere/ignore': '*.md\n',
+  });
+  const settings = `[core]\nexcludesFile = "${join(home, 'elsewhere/ignore').replaceAll('\\', '/')}"\n`;
+  await put(home, { 'elsewhere/config': settings });
+  const environments = [
+    gitEnvironment(home),
+    { ...gitEnvironment(), GIT_CONFIG_GLOBAL: join(home, 'elsewhere/config') },
+  ];
+  for (const env of environments) {
+    expect(await inspect(await effectiveRepositoryWith(''), env)).toEqual({
+      ...EFFECTIVE,
+      artifactsIncluded: 'overridden',
+    });
+  }
+});
+
+test.each(['ident', 'filter=lfs', 'working-tree-encoding=UTF-16LE'])(
+  'an attribute that only the person who runs it set, and that changes the bytes, is reported: %s',
+  async (attribute) => {
+    const home = await workspaceWith({ 'config/git/attributes': `*.md ${attribute}\n` });
+    expect(await inspect(await effectiveRepositoryWith(''), gitEnvironment(home))).toEqual({
+      ...EFFECTIVE,
+      bytesPreserved: 'overridden',
+    });
+  },
+);
+
+test.each([
+  ['GIT_DIR', '.'],
+  ['GIT_COMMON_DIR', '.'],
+  ['GIT_WORK_TREE', '.'],
+  ['GIT_INDEX_FILE', 'broken'],
+  ['GIT_OBJECT_DIRECTORY', 'absent'],
+])(
+  'another repository that a hook left in the environment is not asked: %s',
+  async (name, path) => {
+    const other = await workspaceWith({ broken: 'broken' });
+    const env = { ...gitEnvironment(), [name]: join(other, path) };
+    expect(await inspect(await effectiveRepositoryWith(''), env)).toEqual(EFFECTIVE);
+  },
+);
+
+test.each([
+  ['GIT_LITERAL_PATHSPECS', '1'],
+  ['GIT_ATTR_SOURCE', 'HEAD'],
+])('how the caller of a hook runs Git does not matter: %s', async (name, value) => {
+  const root = await effectiveRepositoryWith('');
+  git(root, 'commit', '-qm', 'empty', '--allow-empty');
+  const env = { ...gitEnvironment(), [name]: value };
+  expect(await inspect(root, env)).toEqual(EFFECTIVE);
+});
+
+test('Git gets the settings of the user, and nothing that the caller of a hook left', () => {
+  const settings = {
+    PATH: '/bin',
+    HOME: '/home/user',
+    GIT_CONFIG_GLOBAL: '/etc/other',
+    GIT_CONFIG_SYSTEM: '/etc/other',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'safe.directory',
+    GIT_CONFIG_VALUE_0: '*',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_CEILING_DIRECTORIES: '/home',
+    GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
+  };
+  const remains = {
+    // git rev-parse --local-env-vars が答える、リポジトリごとの変数。
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: '/other',
+    GIT_CONFIG: '/other',
+    GIT_CONFIG_PARAMETERS: "'attr.tree'='HEAD'",
+    GIT_OBJECT_DIRECTORY: '/other',
+    GIT_DIR: '/other',
+    GIT_WORK_TREE: '/other',
+    GIT_INDEX_FILE: '/other',
+    GIT_PREFIX: 'other/',
+    GIT_COMMON_DIR: '/other',
+    // 呼び出し元の Git の動き方。
+    GIT_LITERAL_PATHSPECS: '1',
+    GIT_ICASE_PATHSPECS: '1',
+    GIT_ATTR_SOURCE: 'HEAD',
+  };
+  expect(environmentForGit({ ...remains, ...settings })).toEqual(settings);
+});
+
+/** 起動はできるが、何を聞いても 1 を返す git を置く。 */
+async function putBrokenGit(directory: string): Promise<void> {
+  if (process.platform === 'win32') {
+    const { SystemRoot } = gitEnvironment();
+    await copyFile(join(SystemRoot!, 'System32/whoami.exe'), join(directory, 'git.exe'));
+  } else {
+    await writeFile(join(directory, 'git'), '#!/bin/sh\nexit 1\n');
+    await chmod(join(directory, 'git'), 0o755);
+  }
+}
+
+test('a program in the workspace is never run in the place of Git', async () => {
+  const root = await effectiveRepositoryWith('');
+  await putBrokenGit(root);
+  const { PATH, ...env } = gitEnvironment();
+  const withRelative = ['.', '', PATH].join(delimiter);
+  // PWD は、シェルが作業ディレクトリを入れる変数。
+  const variables = { PWD: root, ...env, PATH: withRelative };
+  expect(await inspect(root, variables)).toEqual(EFFECTIVE);
+});
+
+test('the first Git is the one that is asked, and is not taken for an answer when it does not work', async () => {
+  const directory = await emptyWorkspace();
+  await putBrokenGit(directory);
+  const { PATH, ...others } = gitEnvironment();
+  const env = { ...others, PATH: [directory, PATH].join(delimiter) };
+  expect(await inspect(await effectiveRepositoryWith(''), env)).toEqual(UNVERIFIED);
+});
+
+test.skipIf(process.platform === 'win32')(
+  'a wrapper of Git that waits for an answer from the user gets none, and goes on',
+  async () => {
+    const directory = await emptyWorkspace();
+    // 入力が終わっていれば 1 を返す。開いたままなら、1秒待って 128 より大きい値を返す。
+    const wrapper = '#!/usr/bin/env bash\nread -t 1 -r; [ $? -eq 1 ] || exit 128\n';
+    await writeFile(join(directory, 'git'), `${wrapper}PATH="\${PATH#*:}" exec git "$@"\n`);
+    await chmod(join(directory, 'git'), 0o755);
+    const { PATH, ...env } = gitEnvironment();
+    const root = await effectiveRepositoryWith('');
+    expect(await inspect(root, { ...env, PATH: [directory, PATH].join(delimiter) })).toEqual(
+      EFFECTIVE,
+    );
+  },
+);
+
+test('Git is found behind entries that do not have it, and by the name that Windows gives the variable', async () => {
+  const { PATH, ...env } = gitEnvironment();
+  const other = await workspaceWith({ file: 'not a directory', 'git/inner': 'not a program' });
+  const Path = [other, join(other, 'file'), join(other, 'absent'), PATH].join(delimiter);
+  const root = await effectiveRepositoryWith('');
+  expect(await inspect(root, { ...env, Path })).toEqual(EFFECTIVE);
+});
+
+test('what Git cannot answer is unverified', async () => {
+  const outside = await workspaceWith(SETTINGS);
+  expect(await inspect(outside, gitEnvironment())).toEqual(UNVERIFIED);
+  for (const withoutGit of [{ PATH: await emptyWorkspace() }, { PATH: undefined }, {}]) {
+    const root = await effectiveRepositoryWith('');
+    expect(await inspect(root, withoutGit)).toEqual(UNVERIFIED);
+  }
+});
+
+test('a repository whose index is broken is unverified, although the patterns can be read', async () => {
+  const root = await effectiveRepositoryWith('');
+  await writeFile(join(root, '.git/index'), 'broken');
+  expect(await inspect(root, gitEnvironment())).toMatchObject({
+    localFilesIgnored: 'unverified',
+    artifactsIncluded: 'unverified',
+  });
+});

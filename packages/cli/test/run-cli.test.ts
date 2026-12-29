@@ -1,0 +1,568 @@
+import { once } from 'node:events';
+import { createWriteStream } from 'node:fs';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Writable } from 'node:stream';
+import { expect, test } from 'vitest';
+import { OperationError } from '@veridia/core';
+import type { Command, CliContext } from '../src/command.ts';
+import { createCli, runCli } from '../src/run-cli.ts';
+import { contextFor, emptyWorkspace, parseLine, repository } from './streams.ts';
+
+async function run(cwd: string, ...argv: string[]) {
+  const context = contextFor(cwd);
+  const code = await runCli(argv, context);
+  return { code, stdout: context.stdout.text, stderr: context.stderr.text };
+}
+async function runJson(cwd: string, ...argv: string[]) {
+  const { stdout, ...rest } = await run(cwd, ...argv);
+  return { ...rest, output: parseLine(stdout) };
+}
+
+const UNVERIFIED = [
+  '.veridia/ と一時ファイルを Git に載せない設定が効いているかを、Git で確かめられませんでした。',
+  'qa/ の成果物と Git の設定ファイルを Git に載せることが効いているかを、Git で確かめられませんでした。',
+  'qa/generated/ を PR で折りたたむ設定が効いているかを、Git で確かめられませんでした。',
+  'qa/ の成果物の中身を Git に変えさせない設定が効いているかを、Git で確かめられませんでした。',
+  'Git で確かめられるようにしてから、もう一度 init を実行してください。改行の設定は、確かめられたときだけ足します。',
+];
+/** Git がないと、qa/.gitattributes は作られない。 */
+const FILES = ['.gitignore', '.gitattributes', 'qa/project.yaml'];
+
+test('init reports what it did as text', async () => {
+  const cwd = await emptyWorkspace();
+  const report = (status: string) =>
+    [
+      ...FILES.map((path) => `${status}\t${path}`),
+      ...UNVERIFIED.map((warning) => `警告\t${warning}`),
+      '',
+    ].join('\n');
+  expect(await run(cwd, 'init')).toEqual({ code: 0, stdout: report('created'), stderr: '' });
+  expect(await run(cwd, 'init')).toEqual({ code: 0, stdout: report('unchanged'), stderr: '' });
+  expect(await readFile(join(cwd, 'qa/project.yaml'), 'utf8')).toBe('schemaVersion: 1\n');
+});
+
+test.each([[['init', '--json']], [['--json', 'init']]])(
+  'init reports what it did as one line of JSON: %j',
+  async (argv) => {
+    expect(await runJson(await emptyWorkspace(), ...argv)).toEqual({
+      code: 0,
+      stderr: '',
+      output: {
+        ok: true,
+        command: 'init',
+        data: {
+          files: FILES.map((path) => ({ path, status: 'created' })),
+          git: {
+            localFilesIgnored: 'unverified',
+            artifactsIncluded: 'unverified',
+            generatedCollapsed: 'unverified',
+            bytesPreserved: 'unverified',
+          },
+          warnings: UNVERIFIED,
+        },
+      },
+    });
+  },
+);
+
+test.each([
+  [
+    'localFilesIgnored',
+    { '.gitignore': '!*.sqlite\n' },
+    '.veridia/ と一時ファイルを Git に載せない設定が、既存の Git の指定に打ち消されています。',
+  ],
+  [
+    'artifactsIncluded',
+    { '.gitignore': 'project.yaml\n' },
+    'qa/ の成果物と Git の設定ファイルを Git に載せることが、既存の Git の指定に打ち消されています。',
+  ],
+  [
+    'generatedCollapsed',
+    { '.gitattributes': 'qa/generated/** -linguist-generated\n' },
+    'qa/generated/ を PR で折りたたむ設定が、既存の Git の指定に打ち消されています。',
+  ],
+  [
+    'bytesPreserved',
+    { '.gitattributes': '*.yaml text\n' },
+    'qa/ の成果物の中身を Git に変えさせない設定が、既存の Git の指定に打ち消されています。',
+  ],
+])(
+  'init warns about a setting that the user overrides, and only about that one: %s',
+  async (name, files, warning) => {
+    const { cwd, env } = await repository();
+    for (const [path, content] of Object.entries(files)) await writeFile(join(cwd, path), content);
+    const context = { ...contextFor(cwd), env };
+    expect(await runCli(['init', '--json'], context)).toBe(0);
+    const { ok, data } = parseLine(context.stdout.text);
+    expect({ ok, git: data.git, warnings: data.warnings }).toEqual({
+      ok: true,
+      git: {
+        localFilesIgnored: 'effective',
+        artifactsIncluded: 'effective',
+        generatedCollapsed: 'effective',
+        bytesPreserved: 'effective',
+        [name]: 'overridden',
+      },
+      warnings: [warning],
+    });
+  },
+);
+
+const USAGE = '使い方: veridia init [--json]';
+
+test.each([[[]], [['unknown']], [['init', 'extra']], [['']]])(
+  'a wrong command is a usage error: %j',
+  async (argv) => {
+    const cwd = await emptyWorkspace();
+    expect(await run(cwd, ...argv)).toEqual({ code: 2, stdout: '', stderr: `USAGE: ${USAGE}\n` });
+    expect(await runJson(cwd, ...argv, '--json')).toEqual({
+      code: 2,
+      output: { ok: false, command: null, error: { code: 'USAGE', message: USAGE, details: {} } },
+      stderr: '',
+    });
+    expect(await readdir(cwd)).toEqual([]);
+  },
+);
+
+test.each([[['init', '--unknown']], [['init', '--json=yes']], [['init', '-x']]])(
+  'a wrong option is a usage error, and nothing is written: %j',
+  async (argv) => {
+    const cwd = await emptyWorkspace();
+    const { code, stdout, stderr } = await run(cwd, ...argv);
+    expect({ code, stdout }).toEqual({ code: 2, stdout: '' });
+    expect(stderr).toMatch(/^USAGE: (Unknown option|Option) '/);
+    expect(stderr).toContain(argv[1]!.split('=')[0]);
+    expect(await readdir(cwd)).toEqual([]);
+  },
+);
+
+test('a workspace that cannot be used is a failure with the reason', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFile(join(cwd, 'qa'), '');
+  const message = 'qa が通常のディレクトリではありません。';
+  expect(await run(cwd, 'init')).toEqual({
+    code: 3,
+    stdout: '',
+    stderr: `WORKSPACE_CONFLICT: ${message}\n`,
+  });
+  expect(await runJson(cwd, 'init', '--json')).toEqual({
+    code: 3,
+    output: {
+      ok: false,
+      command: 'init',
+      error: { code: 'WORKSPACE_CONFLICT', message, details: { path: 'qa' } },
+    },
+    stderr: '',
+  });
+  expect(await readdir(cwd)).toEqual(['qa']);
+});
+
+test('an unexpected error is a failure, never an exception', async () => {
+  const cwd = await emptyWorkspace();
+  await rm(cwd, { recursive: true });
+  expect(await runJson(cwd, 'init', '--json')).toEqual({
+    code: 3,
+    output: {
+      ok: false,
+      command: 'init',
+      error: { code: 'INTERNAL', message: expect.stringContaining('ENOENT'), details: {} },
+    },
+    stderr: '',
+  });
+});
+
+test('workspaces do not interfere in one process, one after another or at the same time', async () => {
+  const [first, second, third] = [
+    await emptyWorkspace(),
+    await emptyWorkspace(),
+    await emptyWorkspace(),
+  ];
+  await writeFile(join(first, '.gitignore'), 'first\n');
+  await writeFile(join(third, 'qa'), '');
+  const before = process.cwd();
+  const together = await Promise.all(
+    [first, second, third].map((cwd) => runJson(cwd, 'init', '--json')),
+  );
+  const statuses = ({ code, output }: Awaited<ReturnType<typeof runJson>>) => [
+    code,
+    output['data']?.files.map(({ status }: { status: string }) => status),
+  ];
+  expect(together.map(statuses)).toEqual([
+    [0, ['updated', 'created', 'created']],
+    [0, ['created', 'created', 'created']],
+    [3, undefined],
+  ]);
+  expect((await run(third, 'init')).code).toBe(3);
+  expect(statuses(await runJson(first, 'init', '--json'))).toEqual([
+    0,
+    FILES.map(() => 'unchanged'),
+  ]);
+  expect(await readFile(join(first, '.gitignore'), 'utf8')).toMatch(/\nfirst\n$/);
+  expect(await readFile(join(second, '.gitignore'), 'utf8')).not.toContain('first');
+  expect(await readdir(third)).toEqual(['qa']);
+  expect(process.cwd()).toBe(before);
+});
+
+// コマンドの表との約束
+
+test('a command gets the context it was started with', async () => {
+  const received: CliContext[] = [];
+  const cli = createCli([
+    {
+      name: 'other',
+      run: async (context) => {
+        received.push(context);
+        return { exitCode: 0, data: {}, text: '' };
+      },
+    },
+  ]);
+  const context = contextFor('here');
+  expect(await cli(['other'], context)).toBe(0);
+  expect(received).toEqual([context]);
+});
+
+test('a negative verdict is 1, and is not reported as a failure to run', async () => {
+  const negative: Command = async () => ({ exitCode: 1, data: { issues: 2 }, text: '2 issues' });
+  const cli = createCli([{ name: 'verify', run: negative }]);
+  const [text, json] = [contextFor('here'), contextFor('here')];
+  expect([await cli(['verify'], text), text.stdout.text]).toEqual([1, '2 issues\n']);
+  expect(await cli(['verify', '--json'], json)).toBe(1);
+  expect(parseLine(json.stdout.text)).toEqual({
+    ok: false,
+    command: 'verify',
+    data: { issues: 2 },
+  });
+  expect([text.stderr.text, json.stderr.text]).toEqual(['', '']);
+});
+
+test('a failure tells as text what was written before it, and what remains', async () => {
+  const details = {
+    path: 'c',
+    applied: ['a', 'b'],
+    leftovers: ['/work/qa/.veridia-tmp-1', '/work/qa/features'],
+  };
+  const cli = createCli([
+    {
+      name: 'broken',
+      run: () => Promise.reject(new OperationError('WRITE_FAILED', 'disk full', details)),
+    },
+  ]);
+  const [text, json] = [contextFor('here'), contextFor('here')];
+  expect([await cli(['broken'], text), await cli(['broken', '--json'], json)]).toEqual([3, 3]);
+  expect({ stdout: text.stdout.text, stderr: text.stderr.text }).toEqual({
+    stdout: '',
+    stderr: [
+      'WRITE_FAILED: disk full',
+      '書き込み済み\ta',
+      '書き込み済み\tb',
+      '消せずに残ったもの\t/work/qa/.veridia-tmp-1',
+      '消せずに残ったもの\t/work/qa/features',
+      '',
+    ].join('\n'),
+  });
+  expect(parseLine(json.stdout.text)).toEqual({
+    ok: false,
+    command: 'broken',
+    error: { code: 'WRITE_FAILED', message: 'disk full', details },
+  });
+});
+
+const incomplete = () =>
+  Object.assign(Object.create(OperationError.prototype), { message: 'cut off' });
+const revoked = Proxy.revocable({}, {});
+revoked.revoke();
+test.each([
+  ['a text', 'not an error', 'not an error'],
+  ['a value without a text', Object.create(null), '理由を読み取れない例外が起きました。'],
+  ['a value that cannot be looked at', revoked.proxy, '理由を読み取れない例外が起きました。'],
+  ['a failure without details', Object.assign(incomplete(), { code: 'USAGE' }), 'cut off'],
+  ['a failure without a code', Object.assign(incomplete(), { details: { path: 'a' } }), 'cut off'],
+])('%s that is thrown is a failure too', async (_, thrown, message) => {
+  const [text, json] = [contextFor('here'), contextFor('here')];
+  const cli = createCli([{ name: 'broken', run: () => Promise.reject(thrown) }]);
+  expect([await cli(['broken'], text), await cli(['broken', '--json'], json)]).toEqual([3, 3]);
+  expect(text.stderr.text).toBe(`INTERNAL: ${message}\n`);
+  expect(parseLine(json.stdout.text)).toEqual({
+    ok: false,
+    command: 'broken',
+    error: { code: 'INTERNAL', message, details: {} },
+  });
+});
+
+test('the usage names every command', async () => {
+  const done: Command = async () => ({ exitCode: 0, data: {}, text: '' });
+  const context = contextFor('here');
+  const cli = createCli([
+    { name: 'one', run: done },
+    { name: 'two', run: done },
+  ]);
+  expect(await cli([], context)).toBe(2);
+  expect(context.stderr.text).toBe('USAGE: 使い方: veridia one|two [--json]\n');
+});
+
+// 出力先の失敗
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const gone = () => {
+  throw new Error('gone');
+};
+const REQUESTS = [['init', '--json'], ['init'], ['unknown', '--json'], ['unknown']];
+
+test('an output that says it cannot be written to is not written to', async () => {
+  const context = contextFor(await emptyWorkspace());
+  Object.defineProperty(context.stdout, 'writable', { value: false });
+  expect(await runCli(['init'], context)).toBe(3);
+  expect(context.stdout.text).toBe('');
+});
+
+test.each(REQUESTS)(
+  'an output that fails is a failure, whatever the result was: %s %s',
+  async (...argv) => {
+    const broken = () =>
+      new Writable({ write: (_chunk, _encoding, done) => done(new Error('EPIPE')) });
+    const context = { ...contextFor(await emptyWorkspace()), stdout: broken(), stderr: broken() };
+    const code = await runCli(argv.filter(Boolean), context);
+    // error イベントが後から届いても、受け手がいなければプロセスごと落ちる。
+    await settle();
+    expect(code).toBe(3);
+  },
+);
+
+test.each(REQUESTS)('an output that throws at once is a failure: %s %s', async (...argv) => {
+  const throwing = () => {
+    const stream = new Writable();
+    stream.write = () => {
+      throw new Error('gone');
+    };
+    return stream;
+  };
+  const context = { ...contextFor(await emptyWorkspace()), stdout: throwing(), stderr: throwing() };
+  expect(await runCli(argv.filter(Boolean), context)).toBe(3);
+});
+
+/** name を読むと例外になる出力先。from 回目までは読める。 */
+function unreadable(name: string, from = 0): Writable {
+  const stream = new Writable({ write: (_chunk, _encoding, done) => done() });
+  const value: unknown = Reflect.get(stream, name);
+  let reads = 0;
+  return Object.defineProperty(stream, name, {
+    get: () => {
+      reads += 1;
+      if (reads > from) throw new Error('gone');
+      return value;
+    },
+  });
+}
+
+test.each([
+  ['writable', 0],
+  // 見張り始めるときには読めて、書く直前に読めなくなる。
+  ['writable', 1],
+  ['_isStdio', 0],
+  ['write', 0],
+  ['on', 0],
+] as const)(
+  'an output whose %s cannot be read is a failure, never an exception: from %i',
+  async (name, from) => {
+    for (const argv of REQUESTS) {
+      const context = {
+        ...contextFor(await emptyWorkspace()),
+        stdout: unreadable(name, from),
+        stderr: unreadable(name, from),
+      };
+      expect(await runCli(argv, context)).toBe(3);
+    }
+  },
+);
+
+test('an output that also throws while it is put away is a failure, never an exception', async () => {
+  const stream = Object.assign(new Writable(), { write: gone, destroy: gone });
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stream, stderr: stream };
+  expect(await runCli(['init'], context)).toBe(3);
+});
+
+test.each([
+  ['init', 1, 0],
+  ['unknown', 1, 2],
+  ['init', 0, 3],
+] as const)('outputs are taken once, or not at all: %s, %i', async (command, times, code) => {
+  const { stdout, stderr, ...rest } = contextFor(await emptyWorkspace());
+  const outputs = {
+    stdout: [stdout].slice(0, times),
+    stderr: [stderr].slice(0, times),
+  };
+  const take = (name: keyof typeof outputs) => outputs[name].pop() ?? gone();
+  const context = {
+    ...rest,
+    get stdout() {
+      return take('stdout');
+    },
+    get stderr() {
+      return take('stderr');
+    },
+  };
+  expect(await runCli([command], context)).toBe(code);
+});
+
+test('an output whose listeners cannot be removed does not change the result', async () => {
+  const context = contextFor(await emptyWorkspace());
+  Object.assign(context.stdout, { removeListener: gone });
+  expect(await runCli(['init'], context)).toBe(0);
+});
+
+const listeners = (stream: Writable) => [
+  stream.listenerCount('error'),
+  stream.listenerCount('close'),
+];
+
+test.each<[string, () => Writable]>([
+  [
+    'fails',
+    () =>
+      new Writable({
+        autoDestroy: false,
+        write: (_chunk, _encoding, done) => done(new Error('EPIPE')),
+      }),
+  ],
+  ['throws while it writes', () => new Writable({ write: gone })],
+  ['throws at once', () => Object.assign(new Writable(), { write: gone })],
+])('an output that %s fails every time, and does not pile up listeners', async (_, make) => {
+  const stopped = make();
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stopped, stderr: stopped };
+  const counts = [];
+  for (let round = 0; round < 3; round += 1) {
+    expect(await runCli(['init'], context)).toBe(3);
+    // 書けるように見えたままだと、次の実行が、来ない知らせを待ち続けることがある。
+    expect(stopped.writable).toBe(false);
+    await settle();
+    counts.push(listeners(stopped));
+  }
+  expect(counts).toEqual([counts[0], counts[0], counts[0]]);
+});
+
+/** process.stdout と同じく、閉じても書ける状態に戻る出力先。 */
+class Reopening extends Writable {
+  override _write(_chunk: unknown, _encoding: BufferEncoding, done: (error: Error) => void): void {
+    done(new Error('EPIPE'));
+  }
+  override _destroy(error: Error | null, done: (error: Error | null) => void): void {
+    done(error);
+    (this as unknown as { _undestroy(): void })._undestroy();
+  }
+}
+
+test('an output that can be written to again after a failure keeps no listener', async () => {
+  const reopening = new Reopening();
+  const context = { ...contextFor(await emptyWorkspace()), stdout: reopening, stderr: reopening };
+  const before = listeners(reopening);
+  for (let round = 0; round < 3; round += 1) {
+    expect(await runCli(['init'], context)).toBe(3);
+    await settle();
+    expect(reopening.writable).toBe(true);
+    expect(listeners(reopening)).toEqual(before);
+  }
+});
+
+test.each<[string, number, (stream: Writable, done: (error?: Error) => void) => void]>([
+  ['fails', 3, (_, done) => done(new Error('EPIPE'))],
+  ['throws', 3, gone],
+  [
+    'is closed right after the write',
+    0,
+    (stream, done) => {
+      done();
+      stream.destroy();
+    },
+  ],
+])('a late error event of an output that %s is received', async (_, code, write) => {
+  const stream: Writable = new Writable({
+    write: (_chunk, _encoding, done) => write(stream, done),
+  });
+  const context = { ...contextFor(await emptyWorkspace()), stdout: stream };
+  expect(await runCli(['init'], context)).toBe(code);
+  await settle();
+  // 受け手がいなければ、emit がその場で例外を投げる。実際のイベントでは、プロセスが落ちる。
+  expect(() => stream.emit('error', new Error('late'))).not.toThrow();
+});
+
+test.each([
+  ['stdout', 3],
+  ['stderr', 0],
+] as const)(
+  '%s that breaks while the command runs does not end the process',
+  async (name, code) => {
+    const context = contextFor('here');
+    let received = false;
+    const breaking: Command = async () => {
+      context[name].destroy();
+      // 受け手がいなければ、emit がその場で例外を投げる。実際のイベントでは、プロセスが落ちる。
+      received = context[name].emit('error', new Error('gone'));
+      return { exitCode: 0, data: {}, text: '' };
+    };
+    const result = await createCli([{ name: 'other', run: breaking }])(['other'], context);
+    expect({ result, received }).toEqual({ result: code, received: true });
+  },
+);
+
+test('stderr that breaks while a failure is reported to stdout does not end the process', async () => {
+  const context = contextFor('here');
+  let receivers = 0;
+  const slow = new Writable({
+    write: (_chunk, _encoding, done) =>
+      setImmediate(() => {
+        receivers = context.stderr.listenerCount('error');
+        done();
+      }),
+  });
+  expect(await runCli(['unknown', '--json'], { ...context, stdout: slow })).toBe(2);
+  expect(receivers).toBe(1);
+});
+
+test('a file that cannot be opened as the output is a failure', async () => {
+  const cwd = await emptyWorkspace();
+  const absent = createWriteStream(join(cwd, 'absent/report.json'));
+  expect(await runCli(['init', '--json'], { ...contextFor(cwd), stdout: absent })).toBe(3);
+});
+
+test('a file stream of the caller writes the report where the caller wants it', async () => {
+  const path = join(await emptyWorkspace(), 'report');
+  await writeFile(path, 'head');
+  const stream = createWriteStream(path, { flags: 'r+', start: 4 });
+  await once(stream, 'open');
+  expect(await runCli(['unknown'], { ...contextFor('here'), stderr: stream })).toBe(2);
+  expect(await readFile(path, 'utf8')).toBe(`headUSAGE: ${USAGE}\n`);
+});
+
+test.each([['init'], ['unknown']])('outputs that work keep no listener: %s', async (command) => {
+  const context = contextFor(await emptyWorkspace());
+  const both = () => [context.stdout, context.stderr].map(listeners);
+  const before = both();
+  await runCli([command], context);
+  expect(both()).toEqual(before);
+});
+
+test.each<[string, number, (stream: Writable, done: () => void) => void]>([
+  ['written', 0, (_, done) => done()],
+  ['destroyed without a reason', 3, (stream) => stream.destroy()],
+  ['destroyed with an error', 3, (stream) => stream.destroy(new Error('gone'))],
+])('the run waits for the output, and ends as soon as it is %s', async (_, code, end) => {
+  let finish = () => {};
+  const slow = new Writable({
+    write: (_chunk, _encoding, done) => {
+      finish = done;
+    },
+  });
+  const done: Command = async () => ({ exitCode: 0, data: {}, text: '' });
+  const cli = createCli([{ name: 'other', run: done }]);
+  const results: number[] = [];
+  // 終わらない誤りも比べて見つけるため、終わるのを待たずに結果を見る。
+  void cli(['other'], { ...contextFor('here'), stdout: slow }).then((result) => {
+    results.push(result);
+  });
+  await settle();
+  expect(results).toEqual([]);
+  end(slow, finish);
+  await settle();
+  expect(results).toEqual([code]);
+});
