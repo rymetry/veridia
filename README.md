@@ -105,7 +105,7 @@ bash .github/scripts/install-pre-push.sh --check
 | `bash .github/scripts/test-setup-repo.sh` | 一時リポジトリで初期セットアップスクリプトの挙動を検査する |
 | `bash .github/scripts/install-pre-push.sh --check` | 現在の clone で `pre-push` hook が有効になっているか確認する（未導入時は `--check` なしで実行） |
 
-変異テストは CI では実行しません。必要なときに、実装中に `pnpm exec mutator --since origin/main` で、変更した部分だけを調べます（Node.js 24 が必要）。全体を調べるときは `pnpm mutation` を使います。
+変異テストは CI では実行しません。必要なときに、実装中に `pnpm exec mutator --since origin/main` で、変更した部分を調べます（Node.js 24 が必要）。全体を調べるときは `pnpm mutation` を使います。
 
 ### `veridia init` を試す
 
