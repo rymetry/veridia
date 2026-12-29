@@ -15,23 +15,30 @@
 
 ## コマンド
 
-CI（[ci.yml](.github/workflows/ci.yml)）と同じ検証を、以下のコマンドで実行する。
-
 ### 必須検証
+
+CI（[ci.yml](.github/workflows/ci.yml)）と同じ検証を、以下のコマンドで実行する。
 
 | 検証 | コマンド | 実行条件 |
 |---|---|---|
 | ビルドとテスト | `pnpm build && pnpm test` | `packages/`・`tooling/`・ルートの設定ファイルの変更時、および PR 作成前。1ファイルだけなら `pnpm test <パス>` |
 | 型検査 | `pnpm typecheck` | 同上 |
 | Lint と依存の許可表 | `pnpm lint` | 同上。許可表は [tooling/package-rules.mjs](tooling/package-rules.mjs) |
-| 変異テスト | `pnpm mutation` | Node 24 で、`packages/`・`tooling/mutation/`・`mutator.config.json` の変更時、および PR 作成前（`pnpm build` の後）。全体を判定し、変わっていない結果は `.mutator/` から使い回す |
 | Hook 自己検査 | `bash .agents/hooks/self-test.sh` | `.agents/hooks/`・`.claude/`・`.codex/`・`.agents/skills/unit-integration-tests/` の変更時、および PR 作成前 |
 | pre-push 検査 | `bash .github/scripts/test-pre-push.sh` | `.agents/hooks/pre-push`・`.github/scripts/install-pre-push.sh`・`test-pre-push.sh` の変更時、および PR 作成前 |
 | setup-repo 検査 | `bash .github/scripts/test-setup-repo.sh` | `.github/scripts/setup-repo.sh`・`test-setup-repo.sh` の変更時、および PR 作成前 |
 | スキル同期検査 | `bash .github/scripts/sync-skills.sh --check` | `pnpm install --frozen-lockfile` 済み環境で `.agents/skills/`・`.claude/skills/`・`package.json`・`pnpm-lock.yaml`・`.github/scripts/sync-skills.sh` を変更したとき、および PR 作成前 |
 | pre-push 有効化確認 | `bash .github/scripts/install-pre-push.sh --check` | clone 後の初回確認、およびローカルからの push 前（未導入時は `--check` なしで導入） |
 
-`pnpm mutation` は、検出できなかった変異、時間切れや組み込みの例外だけで落ちた変異、理由のない除外が1件でもあれば失敗する。等価な変異は、`// mutator-disable-next-line <変異名>: <理由>` で除外する。作業中に差分だけを見るときは `pnpm exec mutator --since origin/main` を使う（合否の根拠にはしない）。
+### 追加検証
+
+| 検証 | コマンド | 実行条件 |
+|---|---|---|
+| 変異テスト | `pnpm exec mutator --since origin/main` | 必要なときに、実装中に Node 24 で実行する（`pnpm build` の後）。CI では実行しない |
+
+- **差分の実行**: `origin/main` から変更した部分を調べる。検出できなかった変異があっても終了コードは 0 なので、報告の `Survived` と `NoCoverage` を読む。検出していたテストがすべてなくなった変異は、手元の前回の結果を使えるときだけ、差分の外でも調べ直される。
+- **除外**: 等価な変異は、`// mutator-disable-next-line <変異名>: <理由>` で除外する。次の行にある同じ名前の変異がすべて除外されるので、等価でない変異が混ざっていないことを確かめる。
+- **全体の実行**: 全体を調べるときは `pnpm mutation` を使う。時間切れや例外だけで止まった変異は、ほかのテストで検出できるかを確かめ直す。そのうえで、検出できなかった変異、時間切れや組み込みの例外だけで落ちた変異、理由のない除外が1件でもあれば失敗する。
 
 ## ルール
 

@@ -72,7 +72,7 @@ flowchart TB
 
 ### 前提環境
 
-- Node.js 24（変異テストに必要。CLI 自体は Node.js `>=22.13.0` で動く）
+- Node.js 24（CI 標準。CLI 自体は Node.js `>=22.13.0` で動く）
 - `pnpm@10.8.0`（`package.json` の `packageManager` で固定）
 
 ### セットアップと検証コマンド
@@ -85,7 +85,6 @@ pnpm build
 pnpm test
 pnpm typecheck
 pnpm lint
-pnpm mutation
 bash .agents/hooks/self-test.sh
 bash .github/scripts/sync-skills.sh --check
 bash .github/scripts/test-pre-push.sh
@@ -100,12 +99,13 @@ bash .github/scripts/install-pre-push.sh --check
 | `pnpm test` | 単体・結合テストと、ビルド済み CLI の起動テストを実行する（先に `pnpm build` が必要） |
 | `pnpm typecheck` | 型検査を実行する |
 | `pnpm lint` | ESLint と、パッケージ間の依存の許可表（`tooling/package-rules.mjs`）による検査を実行する |
-| `pnpm mutation` | 変異テストを全パッケージに実行し、報告を検査する。変わっていない部分は前回の結果を使い回す |
 | `bash .agents/hooks/self-test.sh` | エージェント hook の動作・設定と自前スキル参照を自己検査する |
 | `bash .github/scripts/sync-skills.sh --check` | `.agents/skills/` の写しとインストール済みパッケージ同梱スキルの一致を検査する |
 | `bash .github/scripts/test-pre-push.sh` | 一時リポジトリで `pre-push` の導入と `main` 保護の挙動を検査する |
 | `bash .github/scripts/test-setup-repo.sh` | 一時リポジトリで初期セットアップスクリプトの挙動を検査する |
 | `bash .github/scripts/install-pre-push.sh --check` | 現在の clone で `pre-push` hook が有効になっているか確認する（未導入時は `--check` なしで実行） |
+
+変異テストは CI では実行しません。必要なときに、実装中に Node.js 24 で `pnpm build` を実行してから、`pnpm exec mutator --since origin/main` で変更した部分を調べます。検出できなかった変異があっても終了コードは 0 なので、報告の `Survived` と `NoCoverage` を確認してください。全体を調べるときは `pnpm mutation` を使います。
 
 ### `veridia init` を試す
 
