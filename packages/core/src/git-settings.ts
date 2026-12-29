@@ -177,12 +177,11 @@ export async function listRecorded(
   names: readonly string[],
 ): Promise<readonly RecordedFile[] | undefined> {
   const depth = prefix.split('/').length - 1;
-  // 上のディレクトリの名前も、前の綴りで記録されていることがある。同じ深さのものをすべて探して、後で場所を確かめる。
-  const paths = ignoresCase
-    ? names
-        .flatMap((name) => [name, `${name}/**`])
-        .map((name) => `:(top,glob,icase)${'*/'.repeat(depth)}${name}`)
-    : names.map((name) => `:(top,literal)${prefix}${name}`);
+  // 上のディレクトリの名前は、前の綴りで記録されていることがある。同じ深さのものをすべて探して、後で場所を確かめる。
+  const magic = ignoresCase ? 'top,glob,icase' : 'top,glob';
+  const paths = names
+    .flatMap((name) => [name, `${name}/**`])
+    .map((name) => `:(${magic})${'*/'.repeat(depth)}${name}`);
   const result = await runGit(cwd, env, ['ls-files', '-v', '-z', '--full-name', ...paths]);
   if (result?.code !== 0) return undefined;
   const files = fieldsOf(result).map((field) => {

@@ -371,20 +371,21 @@ test.each(FILES)('a recorded file that was deleted is not made again: %s', async
 });
 
 test.each([
-  ['App', 'app'],
+  ['App', 'app', 'true'],
+  ['App', 'app', 'false'],
   // macOS のファイルシステムは同じ名前とみなすが、小文字にそろえて比べても一致しない。
-  ['straße', 'strasse'],
+  ['straße', 'strasse', 'true'],
   // 濁点を分けた書き方。macOS の Git は、設定によって、この書き方のまま記録する。
-  ['デザイン'.normalize('NFD'), 'デザイン'.normalize('NFC')],
+  ['デザイン'.normalize('NFD'), 'デザイン'.normalize('NFC'), 'true'],
 ])(
-  'a missing file is told by the name that Git records from the top of the repository: %s',
-  async (recorded, actual) => {
+  'a missing file is told by the name that Git records from the top of the repository: %s, %s, core.ignorecase=%s',
+  async (recorded, actual, ignoreCase) => {
     const files = { [`${recorded}/README.md`]: '', [`${recorded}/qa/project.yaml`]: 'theirs' };
     const root = await repositoryWith(files);
     git(root, 'config', 'core.precomposeunicode', 'false');
     git(root, 'add', '.');
     git(root, 'config', 'core.precomposeunicode', 'true');
-    git(root, 'config', 'core.ignorecase', 'true');
+    git(root, 'config', 'core.ignorecase', ignoreCase);
     await rm(join(root, recorded, 'qa'), { recursive: true });
     await respell(root, recorded, actual);
     await expectMissing(root, 'qa/project.yaml', DELETED, [actual, `${recorded}/`]);

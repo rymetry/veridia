@@ -145,11 +145,11 @@ test('only the standard names of the workspace are read from what Git records', 
   const own = ['.gitignore', ...long.map((path) => path.slice('a/b/'.length)), 'qa/line\nbreak']
     .map((path) => ({ tag: 'H', prefix: 'a/b/', path }))
     .sort((one, other) => (one.path < other.path ? -1 : 1));
-  git(root, 'config', 'core.ignorecase', 'false');
-  expect(await readRecorded()).toEqual(own);
-  git(root, 'config', 'core.ignorecase', 'yes');
   await openAs(root, 'a/B', 'a/b');
-  expect(await readRecorded()).toEqual([{ tag: 'H', prefix: 'a/B/', path: 'qa/x' }, ...own]);
+  for (const ignoreCase of ['false', 'yes']) {
+    git(root, 'config', 'core.ignorecase', ignoreCase);
+    expect(await readRecorded()).toEqual([{ tag: 'H', prefix: 'a/B/', path: 'qa/x' }, ...own]);
+  }
 });
 
 test.each(['false', 'true'])(
