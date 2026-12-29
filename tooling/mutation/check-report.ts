@@ -13,8 +13,11 @@ export type MutationReport = {
   readonly files: Readonly<Record<string, { readonly mutants: readonly Mutant[] }>>;
 };
 
-/** 期待と比べた結果か、コードが自分で投げたもの。ほかの例外は、誤りを検出したのではなく、偶然落ちただけかもしれない。 */
-const DELIBERATE_ERRORS = new Set(['AssertionError', 'Error']);
+/**
+ * 期待と比べた結果か、コードが自分で投げたもの。ほかの例外は、誤りを検出したのではなく、偶然落ちただけかもしれない。
+ * OS や Node.js の例外にも名前が Error のものがあるので、Error は数えない。
+ */
+const DELIBERATE_ERRORS = new Set(['AssertionError', 'OperationError']);
 
 /** 期待と比べて落ちたのでなければ、ほかの例外が原因の失敗は、包まれていても偶然とみなす。 */
 function isAccidental([name = '', ...causes]: readonly string[]): boolean {

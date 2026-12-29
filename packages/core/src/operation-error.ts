@@ -10,6 +10,7 @@ export type ErrorDetails = {
 
 /** 利用者に伝える失敗。これ以外の例外は、想定外の誤りとして扱う。 */
 export class OperationError extends Error {
+  override readonly name = 'OperationError';
   readonly code: ErrorCode;
   readonly details: ErrorDetails;
 

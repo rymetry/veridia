@@ -17,9 +17,8 @@ export const KILL_REASONS_FILE = fileURLToPath(
 /** 例外の名前と、その原因の名前を、外側から順に並べる。 */
 export function namesOf(error: unknown): readonly string[] {
   if (typeof error !== 'object' || error === null) return [];
-  const { name, cause, syscall } = error as { name?: unknown; cause?: unknown; syscall?: unknown };
-  // OS の例外も名前は Error なので、コードが自分で投げたものと見分けられるようにする。
-  return [syscall === undefined ? String(name ?? '') : 'SystemError', ...namesOf(cause)];
+  const { name, cause } = error as { name?: unknown; cause?: unknown };
+  return [String(name ?? ''), ...namesOf(cause)];
 }
 
 /** 2回以上出てくる名前。同じ名前のテストが落ちると、どちらの記録か分からない。 */

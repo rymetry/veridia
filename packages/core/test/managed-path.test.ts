@@ -63,6 +63,7 @@ test.each([
   for (const path of paths) {
     expect(() => managedPath(path)).toThrow(
       expect.objectContaining({
+        name: 'OperationError',
         code: 'WORKSPACE_CONFLICT',
         message: `管理対象のパスではありません: ${path}`,
         details: { path },

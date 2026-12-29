@@ -1,4 +1,3 @@
-import { readdir } from 'node:fs/promises';
 import { expect, test } from 'vitest';
 import {
   findAccidentalKills,
@@ -84,14 +83,14 @@ const FOUND = { file: FILE, id: 'm1' };
 
 test.each([
   ['an assertion', [record(['AssertionError'])]],
-  ['an error of the code', [record(['Error'])]],
+  ['an error of the code', [record(['OperationError'])]],
   ['an assertion after an accident', [record(['TypeError', 'AssertionError'])]],
   [
     'an assertion of another test',
     [record(['TypeError']), record(['AssertionError'], { test: 'x.test.ts#second' })],
   ],
-  ['an error of the code with a cause', [record([['Error', 'Error']])]],
-  ['an assertion that the code wrapped', [record([['Error', 'AssertionError']])]],
+  ['an error of the code with a cause', [record([['OperationError', 'OperationError']])]],
+  ['an assertion that the code wrapped', [record([['OperationError', 'AssertionError']])]],
   // 例外を期待と比べた結果。
   ['an assertion about an accident', [record([['AssertionError', 'Error', 'TypeError']])]],
 ])('a mutant that %s detected is not a problem', (_, records) => {
@@ -99,7 +98,7 @@ test.each([
   expect(findAccidentalKills(reportOf(killed), records)).toEqual([]);
 });
 
-test.each(['TypeError', 'AggregateError', 'DataCloneError', 'SystemError'])(
+test.each(['Error', 'TypeError', 'AggregateError', 'DataCloneError'])(
   'a mutant that only a built-in error stopped is a problem: %s',
   (name) => {
     expect(findProblems(reportOf(killed), [record([name])])).toEqual(
@@ -110,10 +109,10 @@ test.each(['TypeError', 'AggregateError', 'DataCloneError', 'SystemError'])(
 );
 
 test('a built-in error counts as one, also when the code wrapped it', () => {
-  const wrapped = [record([['Error', 'Error', 'TypeError'], 'RangeError'])];
+  const wrapped = [record([['OperationError', 'OperationError', 'Error'], 'RangeError'])];
   expect(findProblems(reportOf(killed), wrapped)).toEqual(
     problem(
-      '組み込みの例外（Error の原因は Error の原因は TypeError, RangeError）で落ちただけです。',
+      '組み込みの例外（OperationError の原因は OperationError の原因は Error, RangeError）で落ちただけです。',
     ),
   );
   expect(findAccidentalKills(reportOf(killed), wrapped)).toEqual([FOUND]);
@@ -144,11 +143,6 @@ test('the names of an error and of its causes are listed from the outside', () =
   expect(namesOf(error)).toEqual(['Error', 'Error', 'TypeError']);
   expect(namesOf(new RangeError('x', { cause: 'text' }))).toEqual(['RangeError']);
   expect(namesOf({ message: 'thrown as it is' })).toEqual(['']);
-});
-
-test('an error of the operating system is told apart from one that the code throws', async () => {
-  const failure = await readdir('absent').catch((error: unknown) => error);
-  expect(namesOf(new Error('x', { cause: failure }))).toEqual(['Error', 'SystemError']);
 });
 
 test('a name that is used more than once is found', () => {
