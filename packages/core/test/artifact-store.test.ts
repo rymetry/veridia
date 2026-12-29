@@ -14,14 +14,17 @@ import {
   openArtifactReader,
   openArtifactStore,
   type ArtifactDirectory,
+  type ManagedPath,
 } from '../src/index.ts';
 import { emptyWorkspace, everything, put, workspaceWith, type Files } from './workspace.ts';
 
 const onWindows = process.platform === 'win32';
-const a = managedPath('qa/features/a.yaml');
-const b = managedPath('qa/features/b.yaml');
-const decision = managedPath('qa/decisions/gate-1.yaml');
-const proof = managedPath('qa/generated/proofs/a.proof.json');
+// 読み込むときに managedPath を呼ぶと、変異テストが制限時間を短く見積もり、時間切れになることがある。
+const a = 'qa/features/a.yaml' as ManagedPath;
+const b = 'qa/features/b.yaml' as ManagedPath;
+const c = 'qa/features/c.yaml' as ManagedPath;
+const decision = 'qa/decisions/gate-1.yaml' as ManagedPath;
+const proof = 'qa/generated/proofs/a.proof.json' as ManagedPath;
 const bytes = (text: string) => Buffer.from(text);
 
 const INITIAL: Files = { [a]: 'old a', [b]: 'old b' };
@@ -769,8 +772,6 @@ test.each<[string, (root: string) => Promise<unknown>, string]>([
     expect(await everything(root)).not.toHaveProperty('qa/decisions');
   }
 });
-
-const c = managedPath('qa/features/c.yaml');
 
 test.each([
   ['a new file', c],
