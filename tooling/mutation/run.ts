@@ -3,8 +3,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  findAccidentalKills,
   findProblems,
+  findUndecided,
   mutantsOf,
   replaceMutants,
   type MutationReport,
@@ -39,17 +39,17 @@ function readRecords(): readonly KillRecord[] {
 }
 
 let report = runMutator('.mutator/report', []);
-// 最初に落ちたテストが例外で止まっただけでも、ほかのテストは期待と比べて検出するかもしれない。残りのテストも動かして確かめる。
-const accidental = findAccidentalKills(report, readRecords());
-if (accidental.length > 0) {
+// 最初に落ちたテストが例外で止まっただけなら、残りのテストも動かして、期待と比べて検出するかを確かめる。
+const undecided = findUndecided(report, readRecords());
+if (undecided.length > 0) {
   // --only だけで動かすと、全体のキャッシュが失われる。--include を付けると、別のキャッシュが使われる。
-  const files = [...new Set(accidental.map(({ file }) => file))];
+  const files = [...new Set(undecided.map(({ file }) => file))];
   const complete = runMutator('.mutator/report-every-test', [
     '--kill-matrix',
     ...files.flatMap((file) => ['--include', file]),
-    ...accidental.flatMap(({ id }) => ['--only', id]),
+    ...undecided.flatMap(({ id }) => ['--only', id]),
   ]);
-  report = replaceMutants(report, complete, accidental);
+  report = replaceMutants(report, complete, undecided);
 }
 
 // 終了コードだけでは足りない。子プロセスが関わる生存や、時間切れ・例外による検出は、失敗に数えられない。

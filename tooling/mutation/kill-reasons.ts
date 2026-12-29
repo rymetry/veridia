@@ -17,8 +17,10 @@ export const KILL_REASONS_FILE = fileURLToPath(
 /** 例外の名前と、その原因の名前を、外側から順に並べる。 */
 export function namesOf(error: unknown): readonly string[] {
   if (typeof error !== 'object' || error === null) return [];
-  const { name, cause } = error as { name?: unknown; cause?: unknown };
-  return [String(name ?? ''), ...namesOf(cause)];
+  const { name, code, cause } = error as { name?: unknown; code?: unknown; cause?: unknown };
+  // Web Crypto の例外にも OperationError という名前のものがある。code は、自分たちのものだけが文字列。
+  const isForeign = name === 'OperationError' && typeof code !== 'string';
+  return [isForeign ? 'Error' : String(name ?? ''), ...namesOf(cause)];
 }
 
 /** 2回以上出てくる名前。同じ名前のテストが落ちると、どちらの記録か分からない。 */

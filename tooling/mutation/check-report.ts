@@ -34,14 +34,18 @@ function errorsOf(mutant: Mutant, records: readonly KillRecord[]): KillRecord['e
     .filter(([name = '']) => /^\w*Error$/.test(name));
 }
 
-/** 組み込みの例外だけで落ちた変異。ほかのテストが、期待と比べて検出するかもしれない。 */
-export function findAccidentalKills(
+/**
+ * 例外や時間切れで止まっただけの変異。ほかのテストが、期待と比べて検出するかもしれない。
+ * テストは分けて同時に動くので、どれが先に終わるかで、止まり方は実行のたびに変わる。
+ */
+export function findUndecided(
   report: MutationReport,
   records: readonly KillRecord[],
 ): readonly { readonly file: string; readonly id: string }[] {
   return Object.entries(report.files).flatMap(([file, { mutants }]) =>
     mutants
       .filter((mutant) => {
+        if (['RuntimeError', 'Timeout'].includes(mutant.status)) return true;
         const errors = errorsOf(mutant, records);
         return mutant.status === 'Killed' && errors.length > 0 && errors.every(isAccidental);
       })

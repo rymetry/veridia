@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest';
+import { OperationError } from '../../packages/core/src/operation-error.ts';
 import {
-  findAccidentalKills,
   findProblems,
+  findUndecided,
   replaceMutants,
   type Mutant,
   type MutationReport,
@@ -95,7 +96,7 @@ test.each([
   ['an assertion about an accident', [record([['AssertionError', 'Error', 'TypeError']])]],
 ])('a mutant that %s detected is not a problem', (_, records) => {
   expect(findProblems(reportOf(killed), records)).toEqual([]);
-  expect(findAccidentalKills(reportOf(killed), records)).toEqual([]);
+  expect(findUndecided(reportOf(killed), records)).toEqual([]);
 });
 
 test.each(['Error', 'TypeError', 'AggregateError', 'DataCloneError'])(
@@ -104,7 +105,7 @@ test.each(['Error', 'TypeError', 'AggregateError', 'DataCloneError'])(
     expect(findProblems(reportOf(killed), [record([name])])).toEqual(
       problem(`組み込みの例外（${name}）で落ちただけです。`),
     );
-    expect(findAccidentalKills(reportOf(killed), [record([name])])).toEqual([FOUND]);
+    expect(findUndecided(reportOf(killed), [record([name])])).toEqual([FOUND]);
   },
 );
 
@@ -115,14 +116,21 @@ test('a built-in error counts as one, also when the code wrapped it', () => {
       '組み込みの例外（OperationError の原因は OperationError の原因は Error, RangeError）で落ちただけです。',
     ),
   );
-  expect(findAccidentalKills(reportOf(killed), wrapped)).toEqual([FOUND]);
+  expect(findUndecided(reportOf(killed), wrapped)).toEqual([FOUND]);
 });
+
+test.each(['RuntimeError', 'Timeout'])(
+  'a mutant that stopped the run is tried with the other tests: %s',
+  (status) => {
+    expect(findUndecided(reportOf(mutant(status)), [])).toEqual([FOUND]);
+  },
+);
 
 test('only what a built-in error stopped is tried with the other tests', () => {
   const accident = record(['TypeError']);
-  expect(findAccidentalKills(reportOf({ ...killed, status: 'Survived' }), [accident])).toEqual([]);
-  expect(findAccidentalKills(reportOf(killed), [])).toEqual([]);
-  expect(findAccidentalKills(reportOf(killed), [record([''])])).toEqual([]);
+  expect(findUndecided(reportOf({ ...killed, status: 'Survived' }), [accident])).toEqual([]);
+  expect(findUndecided(reportOf(killed), [])).toEqual([]);
+  expect(findUndecided(reportOf(killed), [record([''])])).toEqual([]);
 });
 
 test('only the mutants that were tried again get the new result', () => {
@@ -143,6 +151,12 @@ test('the names of an error and of its causes are listed from the outside', () =
   expect(namesOf(error)).toEqual(['Error', 'Error', 'TypeError']);
   expect(namesOf(new RangeError('x', { cause: 'text' }))).toEqual(['RangeError']);
   expect(namesOf({ message: 'thrown as it is' })).toEqual(['']);
+});
+
+test('an error of the platform is not taken for one of the code that has the same name', () => {
+  const own = new OperationError('USAGE', 'x', {}, { cause: new Error('y') });
+  expect(namesOf(own)).toEqual(['OperationError', 'Error']);
+  expect(namesOf(new DOMException('x', 'OperationError'))).toEqual(['Error']);
 });
 
 test('a name that is used more than once is found', () => {
