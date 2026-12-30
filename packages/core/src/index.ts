@@ -8,6 +8,12 @@ export {
   type FileChange,
   type FileSnapshot,
 } from './artifact-store.ts';
+export {
+  checkWorkspace,
+  type CheckResult,
+  type Diagnostic,
+  type FileCounts,
+} from './check-workspace.ts';
 export type { Environment, GitSettings, GitSettingState } from './git-settings.ts';
 export {
   initializeWorkspace,

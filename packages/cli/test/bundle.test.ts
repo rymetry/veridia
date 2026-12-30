@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
@@ -53,9 +53,112 @@ test('the bundle exits with 2 for a usage error', async () => {
   expect({ status, stdout, stderr }).toEqual({
     status: 2,
     stdout: '',
-    stderr: 'USAGE: 使い方: veridia init [--json]\n',
+    stderr: 'USAGE: 使い方: veridia init|check [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test('the bundle runs check --json on valid and failing workspaces', async () => {
+  const validCwd = await emptyWorkspace();
+  await mkdir(join(validCwd, 'qa/features'), { recursive: true });
+  await writeFile(
+    join(validCwd, 'qa/project.yaml'),
+    [
+      'schemaVersion: 1',
+      'valueProfile:',
+      '  impact:',
+      '    1: 表示の乱れ',
+      '    2: 操作のやり直し',
+      '    3: 一部の機能が使えない',
+      '    4: 多くの利用者が使えない',
+      '    5: 金額の誤請求',
+      'allowedEnvironments: []',
+      'commonAssumptions: []',
+      'exitCriteria: []',
+      '',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(validCwd, 'qa/features/light-banner.yaml'),
+    [
+      'schemaVersion: 1',
+      'featureId: FEAT-light-banner',
+      'title: お知らせバナー表示',
+      'watchPaths:',
+      '  - src/banner/**',
+      'tailoring: light-brief',
+      'requirements:',
+      '  - id: REQ-banner-01',
+      '    summary: バナー文言を表示する',
+      '    risk:',
+      '      impact: 1',
+      '      probability: 2',
+      '',
+    ].join('\n'),
+  );
+
+  const passed = start(validCwd, 'check', '--json');
+  expect({ status: passed.status, stderr: passed.stderr }).toEqual({ status: 0, stderr: '' });
+  expect(parseLine(passed.stdout)).toEqual({
+    ok: true,
+    command: 'check',
+    data: {
+      checked: {
+        project: 1,
+        features: 1,
+        exploratory: 0,
+        questions: 0,
+        defects: 0,
+        incompleteness: 0,
+        decisions: 0,
+      },
+      diagnostics: [],
+    },
+  });
+
+  await mkdir(join(validCwd, 'qa/questions'), { recursive: true });
+  await writeFile(
+    join(validCwd, 'qa/questions/Q-missing.yaml'),
+    [
+      'schemaVersion: 1',
+      'id: Q-missing',
+      'feature: FEAT-light-banner',
+      'requirements:',
+      '  - REQ-nonexistent',
+      'scope: plan',
+      'source: undefined_spec',
+      'question: バナーを閉じるボタンは必要か',
+      'status: open',
+      '',
+    ].join('\n'),
+  );
+
+  const failed = start(validCwd, 'check', '--json');
+  expect({ status: failed.status, stderr: failed.stderr }).toEqual({ status: 1, stderr: '' });
+  expect(parseLine(failed.stdout)).toEqual({
+    ok: false,
+    command: 'check',
+    data: {
+      checked: {
+        project: 1,
+        features: 1,
+        exploratory: 0,
+        questions: 1,
+        defects: 0,
+        incompleteness: 0,
+        decisions: 0,
+      },
+      diagnostics: [
+        {
+          code: 'undefined_reference',
+          path: 'qa/questions/Q-missing.yaml',
+          line: 5,
+          pointer: '/requirements/0',
+          message: expect.any(String),
+        },
+      ],
+    },
+  });
 });
 
 test.skipIf(process.platform === 'win32')('the bundle can be started by its name', async () => {
