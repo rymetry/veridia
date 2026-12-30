@@ -1657,14 +1657,14 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       }).ok,
     ).toBe(false);
 
-    // 同じ非循環オブジェクト／配列を複数箇所で共有（DAG）しても、2回目の参照も正しくスナップショットされる。
+    // 同じ非循環オブジェクト／配列を複数箇所で共有（DAG）しても、スナップショットは1回だけ評価して再利用する。
     let sharedRiskReads = 0;
     const sharedRisk = {
       impact: 5,
       probability: 2,
       get level() {
         sharedRiskReads += 1;
-        if (sharedRiskReads > 2) throw new TypeError('must not re-evaluate shared risk getter');
+        if (sharedRiskReads > 1) throw new TypeError('must not re-evaluate shared risk getter');
         return 'Low';
       },
     };
@@ -1679,7 +1679,7 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { id: 'REQ-2', summary: 'second', risk: sharedRisk },
       ],
     });
-    expect(sharedRiskReads).toBe(2);
+    expect(sharedRiskReads).toBe(1);
     expect(dagPlan.ok).toBe(false);
     if (!dagPlan.ok) {
       expect(dagPlan.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
@@ -1690,8 +1690,18 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ]);
     }
 
-    const sharedBadReqs = ['BAD-REQ'];
+    let sharedArrayReads = 0;
+    const sharedBadReqs: unknown[] = ['BAD-REQ'];
+    Object.defineProperty(sharedBadReqs, 0, {
+      enumerable: true,
+      get() {
+        sharedArrayReads += 1;
+        if (sharedArrayReads > 1) throw new TypeError('must not re-evaluate shared array getter');
+        return 'BAD-REQ';
+      },
+    });
     Object.defineProperty(sharedBadReqs, 'entries', { value: function* () {} });
+    const nullProtoArray = Object.setPrototypeOf([], null);
     const dagDesign = parseDesign({
       schemaVersion: SCHEMA_VERSION,
       designModes: [
@@ -1708,12 +1718,15 @@ describe('feature schemas: parsePlan and parseDesign', () => {
           risks: ['RISK-SPEC-1'],
         },
       ],
+      exploratoryCharters: nullProtoArray,
     });
+    expect(sharedArrayReads).toBe(1);
     expect(dagDesign.ok).toBe(false);
     if (!dagDesign.ok) {
       expect(dagDesign.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
         { code: 'traceability_bypass', pointer: '/designModes/0/requirements/0' },
         { code: 'traceability_bypass', pointer: '/designModes/1/requirements/0' },
+        { code: 'invalid_value', pointer: '/exploratoryCharters' },
       ]);
     }
   });

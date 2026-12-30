@@ -27,7 +27,7 @@ interface RelativeProblem {
 }
 
 export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
@@ -36,28 +36,31 @@ export function isPlainArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype;
 }
 
-export function snapshotPlainTree(value: unknown, seen = new Set<object>()): unknown {
+export function snapshotPlainTree(
+  value: unknown,
+  seen = new Map<object, unknown>(),
+): unknown {
   if (isPlainArray(value)) {
-    if (seen.has(value)) return value;
-    seen.add(value);
+    const existing = seen.get(value);
+    if (existing !== undefined) return existing;
     const copied: unknown[] = [];
+    seen.set(value, copied);
     for (const index of Array(value.length).keys()) {
       copied.push(snapshotPlainTree(value[index], seen));
     }
-    seen.delete(value);
     return copied;
   }
   if (isPlainRecord(value)) {
-    if (seen.has(value)) return value;
-    seen.add(value);
+    const existing = seen.get(value);
+    if (existing !== undefined) return existing;
     const copied: Record<string, unknown> = {};
+    seen.set(value, copied);
     for (const key of Object.keys(value)) {
       Object.defineProperty(copied, key, {
         value: snapshotPlainTree(value[key], seen),
         enumerable: true,
       });
     }
-    seen.delete(value);
     return copied;
   }
   return value;

@@ -97,16 +97,18 @@ export function requiresProof(
 export function requiresAudit(
   input: Pick<GovernanceInput, 'tailoring' | 'requirements' | 'gate'>,
 ): boolean {
-  if (input.gate === 'gate1') {
-    return input.tailoring === 'formal-critical';
+  const { tailoring, gate } = input;
+  if (gate === 'gate1') {
+    return tailoring === 'formal-critical';
   }
-  if (input.tailoring === 'formal-critical' || input.tailoring === 'standard-e2e') {
+  if (tailoring === 'formal-critical' || tailoring === 'standard-e2e') {
     return true;
   }
-  if (input.tailoring === 'exploratory-first') {
-    return snapshotRequirements(input.requirements).some(
-      (requirement) => requirement.level === 'High' || requirement.level === 'Medium',
-    );
+  if (tailoring === 'exploratory-first') {
+    return snapshotRequirements(input.requirements).some((requirement) => {
+      const { level } = requirement;
+      return level === 'High' || level === 'Medium';
+    });
   }
   return false;
 }

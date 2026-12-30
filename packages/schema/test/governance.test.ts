@@ -371,5 +371,34 @@ describe('4-axis independent governance and Tailoring constraints', () => {
         requirements: tamperedRequirements,
       }),
     ).toEqual(['light_brief_with_high_risk']);
+
+    let levelReads = 0;
+    const flippingLevelReq: RequirementRisk = {
+      id: 'REQ-flip',
+      get level(): RiskLevel {
+        levelReads += 1;
+        return levelReads === 1 ? 'Medium' : 'High';
+      },
+    };
+    expect(
+      requiresAudit({
+        tailoring: 'exploratory-first',
+        requirements: [flippingLevelReq],
+        gate: 'gate2',
+      }),
+    ).toBe(true);
+    expect(levelReads).toBe(1);
+
+    let tailoringReads = 0;
+    const flippingTailoringInput = {
+      get tailoring(): TailoringProfile {
+        tailoringReads += 1;
+        return tailoringReads === 1 ? 'standard-e2e' : 'light-brief';
+      },
+      requirements: [{ id: 'REQ-low', level: 'Low' as const }],
+      gate: 'gate2' as const,
+    };
+    expect(requiresAudit(flippingTailoringInput)).toBe(true);
+    expect(tailoringReads).toBe(1);
   });
 });

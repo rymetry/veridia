@@ -735,5 +735,20 @@ describe('parseDecision', () => {
         'qa/features/a.yaml': 'a'.repeat(64),
       });
     }
+
+    const nullProtoArrayHashes = parseDecision({
+      ...validGate2Approved(),
+      inputHashes: Object.setPrototypeOf([], null),
+    });
+    expect(nullProtoArrayHashes).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
   });
 });

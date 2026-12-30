@@ -75,22 +75,19 @@ describe('parseDefect', () => {
     for (const priority of DEFECT_PRIORITIES) {
       expect(parseDefect({ ...validMinimalDefect(), priority }).ok).toBe(true);
     }
+    let odcCombinations = 0;
     for (const source of ODC_SOURCES) {
-      expect(
-        parseDefect({
-          ...validMinimalDefect(),
-          odc: { source, trigger: ODC_TRIGGERS[0] },
-        }).ok,
-      ).toBe(true);
+      for (const trigger of ODC_TRIGGERS) {
+        odcCombinations += 1;
+        expect(
+          parseDefect({
+            ...validMinimalDefect(),
+            odc: { source, trigger },
+          }).ok,
+        ).toBe(true);
+      }
     }
-    for (const trigger of ODC_TRIGGERS) {
-      expect(
-        parseDefect({
-          ...validMinimalDefect(),
-          odc: { source: ODC_SOURCES[0], trigger },
-        }).ok,
-      ).toBe(true);
-    }
+    expect(odcCombinations).toBe(64);
   });
 
   test('rejects non-record and unsupported schemaVersion', () => {
