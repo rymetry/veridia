@@ -267,7 +267,10 @@ test.each([
     db.prepare(`${sql} WHERE ${key}=?`).run(QUESTION);
     db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, QUESTION), QUESTION);
   });
+  const path = join(root, INDEX);
+  const inode = (await stat(path)).ino;
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  if (sql.startsWith('UPDATE definitions')) expect((await stat(path)).ino).not.toBe(inode);
   await expectPublished(root);
 });
 

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { open, readFile, readdir, rename, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -29,10 +30,17 @@ vi.mock('node:child_process', async (original) => {
     ...child,
     execFile: vi.fn((file: string, args: string[], options: { encoding: 'buffer' },
       done: (error: Error | null, data?: Buffer) => void) => {
-      if (os.ioError || (!os.dd && file.endsWith('/dd'))) done(new Error('read failed'));
-      else if (os.header) done(null, os.header);
-      else return child.execFile(file, args, options, done);
-      return { stdin: null };
+      const error = os.ioError || (!os.dd && file.endsWith('/dd'));
+      if (!error && !os.header) return child.execFile(file, args, options, done);
+      const stdout = new EventEmitter();
+      let ended = false;
+      const stdin = { end() { ended = true; } };
+      queueMicrotask(() => {
+        if (!ended) return done(new Error('stdin still open'));
+        if (!error) stdout.emit('data', os.header);
+        done(error ? new Error('read failed') : null);
+      });
+      return { stdin, stdout };
     }),
   };
 });
@@ -51,7 +59,7 @@ test.each(['WORKSPACE_CONFLICT', 'WRITE_FAILED'])('a completed POSIX reader sett
   os.header = bytes;
   os.ioError = code === 'WRITE_FAILED';
   const root = await workspaceWith({ ...files, [INDEX]: bytes });
-  // 子プロセスは同期的に応答済み。コールバックの結果を捨てて待ち続けるケースも検出する。
+  // 入力の終了を待つ子プロセスでも、応答を受け取って処理を終えられることを確かめる。
   const controller = new AbortController();
   try {
     const pending = setTimeout(1500, 'pending', { signal: controller.signal });
@@ -120,6 +128,18 @@ test('a Windows header read error closes the handle and preserves the index', as
   expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
 });
 
+test('a failed Windows header close prevents opening SQLite', async () => {
+  os.platform = 'win32';
+  const root = await workspaceWith({ ...files, [INDEX]: Buffer.alloc(100) });
+  const cause = new Error('close failed');
+  vi.mocked(open).mockResolvedValueOnce({
+    read: async () => ({ bytesRead: 0 }),
+    close: async () => { throw cause; },
+  } as unknown as FileHandle);
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ ...failure, cause });
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+});
+
 test.each([99, 100])('Windows reads to EOF or byte 100 over multiple reads (%d bytes)', async (size) => {
   os.platform = 'win32';
   const root = await workspaceWith({ ...files, [INDEX]: Buffer.alloc(100) });
@@ -128,7 +148,7 @@ test.each([99, 100])('Windows reads to EOF or byte 100 over multiple reads (%d b
   const close = vi.fn();
   let position = 0;
   const read = async (target: Buffer, start: number, length: number) => {
-    if (length <= 0 || position > input.length) throw new Error('read past the requested header');
+    if (length <= 0 || start + length > target.length) throw new RangeError('invalid read length');
     const copied = input.copy(target, start, position, position + Math.min(47, length));
     position += copied;
     return { bytesRead: copied };
@@ -180,10 +200,26 @@ test.each([
     throw cause;
   });
   const root = await workspaceWith({ ...files, [INDEX]: 'broken' });
+  const start = performance.now();
   await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: expected, cause });
+  if (expected === 'SQLITE_LOCK_CONFLICT') expect(performance.now() - start).toBeGreaterThanOrEqual(300);
   expect(rename).toHaveBeenCalledTimes(expected === 'SQLITE_LOCK_CONFLICT' ? 7 : 1);
   expect(await readFile(join(root, INDEX), 'utf8')).toBe('broken');
   expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+});
+
+test('unexpected decoder errors are reported without replacing the database', async () => {
+  const root = await workspaceWith({ 'qa/questions/Q-1.yaml': 'schemaVersion: 1\nfeature: FEAT-one\n' });
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  const inode = (await stat(join(root, INDEX))).ino;
+  const cause = new RangeError('decoder failure');
+  const parse = JSON.parse;
+  vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+    if (text === '"FEAT-one"') throw cause;
+    return parse(text, reviver);
+  });
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ ...failure, cause });
+  expect((await stat(join(root, INDEX))).ino).toBe(inode);
 });
 
 test.each([5, 6, 261, 262])('SQLite lock code %i retains the original failure', async (errcode) => {

@@ -215,12 +215,15 @@ async function ownership(root: string, locked: boolean): Promise<Ownership> {
   return 'owned';
 }
 
-function binaryOutput(file: string, args: string[]): Promise<Buffer> {
-  const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
-  const child = execFile(file, args, { encoding: 'buffer' },
-    (error, output) => error ? reject(error) : resolve(output));
+async function binaryOutput(file: string, args: string[]): Promise<Buffer> {
+  const { promise, resolve } = Promise.withResolvers<Error | null>();
+  const child = execFile(file, args, { encoding: 'buffer' }, resolve);
+  const chunks: Buffer[] = [];
+  child.stdout!.on('data', (chunk: Buffer) => chunks.push(chunk));
   child.stdin?.end();
-  return promise;
+  const error = await promise;
+  if (error) throw error;
+  return Buffer.concat(chunks);
 }
 
 async function readHeader(path: string): Promise<Buffer> {

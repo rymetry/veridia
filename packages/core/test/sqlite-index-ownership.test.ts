@@ -27,6 +27,30 @@ test.each([
   await expectProtected(await workspaceWith({ ...files, [path]: '1' }));
 });
 
+test.each(['.Veridia', '.veridia/.GIT', '.veridia/Index.sqlite', '.veridia/index.lock-WAL'])(
+  'a conflicting cache entry is named in the diagnostic (%s)', async (path) => {
+    const root = await workspaceWith({ ...files, [path]: 'reserved' });
+    await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({
+      ...conflict, details: { path }, message: `${path} をインデックスに使用できません。`,
+    });
+    expect(await readFile(join(root, path), 'utf8')).toBe('reserved');
+  },
+);
+
+test('a nonempty lock file is rejected before SQLite can contend for it', async () => {
+  const root = await workspaceWith({ ...files, [LOCK]: '' });
+  const holder = new DatabaseSync(join(root, LOCK));
+  try {
+    holder.exec('CREATE TABLE personal(data TEXT); BEGIN EXCLUSIVE');
+    await expect(syncWorkspaceIndex(root, { faultHooks: { busyTimeoutMs: 0 } }))
+      .rejects.toMatchObject({ ...conflict, details: { path: LOCK } });
+    holder.exec('ROLLBACK');
+  } finally {
+    holder.close();
+  }
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.lock']);
+});
+
 test.each(['-wal', '-shm', '-journal'])('a lock sidecar always conflicts, even when empty (%s)', async (suffix) => {
   const root = await workspaceWith({ ...files, [LOCK]: '', [LOCK + suffix]: '' });
   await expectProtected(root);

@@ -4793,6 +4793,12 @@ describe('workspace scope', () => {
     await expect(queryWorkspaceStatus(root, options)).resolves.toMatchObject({ openQuestions: 0 });
     const db = new DatabaseSync(join(root, '.veridia/index.sqlite'), { readOnly: true });
     try {
+      const kinds = db.prepare("SELECT id, kind FROM definitions WHERE id IN ('SES-inline','MODEL-a') ORDER BY id");
+      expect(kinds.all()).toEqual([
+        { id: 'MODEL-a', kind: 'model' }, { id: 'SES-inline', kind: 'inlineSession' },
+      ]);
+      const declarations = db.prepare("SELECT metadata_json FROM files WHERE path = 'qa/features/a.yaml'").get();
+      expect(JSON.parse(String(declarations?.metadata_json)).externalCharters).toEqual(['SES-external']);
       const edges = db.prepare(`
         SELECT source_id, pointer, target_id_json, check_cross_ref FROM trace_edges
         WHERE source_path IN ('qa/features/a.yaml', 'qa/defects/BUG-a.yaml')

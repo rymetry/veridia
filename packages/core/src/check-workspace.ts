@@ -411,9 +411,9 @@ function inspect(scan: WorkspaceScan, files: readonly FileFacts[], options: Chec
       else {
         features.add(file.ownerFeatureId);
         // ID が重複して参照解決に失敗しても、各機能の宣言は有効。
-        for (const id of metadata.externalCharters ?? []) {
+        metadata.externalCharters?.forEach((id) => {
           declaredCharters.add(`${file.ownerFeatureId}\0${id}`);
-        }
+        });
       }
     }
   }
