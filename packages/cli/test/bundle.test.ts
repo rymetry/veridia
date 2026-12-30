@@ -3,11 +3,16 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { emptyWorkspace, parseLine, repository } from './streams.ts';
 
 // ビルド済みの CLI を、別のプロセスとして起動する。先に pnpm build が必要。
 const bundle = fileURLToPath(new URL('../dist/veridia.mjs', import.meta.url));
+const direct = [
+  '--experimental-strip-types',
+  fileURLToPath(new URL('./run-directly.ts', import.meta.url)),
+];
 const { PATH, SystemRoot } = process.env;
 const env = { PATH, SystemRoot };
 const start = (cwd: string, ...argv: string[]) =>
@@ -19,23 +24,61 @@ test('the bundle is below the size limit, and does not refer to development asse
   expect(code.length).toBeGreaterThan(0);
   expect(code.length).toBeLessThan(600_000);
   expect(text).not.toMatch(/\.(agents|claude|codex)\b/);
-  // 単独で動くこと。標準モジュール以外の import / require を含まず、yaml のデバッグ環境変数も参照しない。
-  const staticImports = [...text.matchAll(/^import\b[^;\n]*from\s*"([^"]+)";$/gm)].map(
-    ([, name]) => name!,
+
+  // 構文解析でバンドル内の全外部依存（複数行 import / 動的 import / require）とデバッグ環境変数参照を検証する。
+  const sourceFile = ts.createSourceFile(
+    'veridia.mjs',
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
   );
-  const dynamicImports = [...text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map(
-    ([, name]) => name!,
-  );
-  const requires = [...text.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map(
-    ([, name]) => name!,
-  );
-  expect(staticImports.length).toBeGreaterThan(0);
-  expect(staticImports.filter((name) => !isBuiltin(name))).toEqual([]);
-  expect(dynamicImports.filter((name) => !isBuiltin(name))).toEqual([]);
-  expect(requires.filter((name) => !isBuiltin(name))).toEqual([]);
-  expect(text).not.toContain('createRequire');
-  expect(text).not.toContain('LOG_STREAM');
-  expect(text).not.toContain('LOG_TOKENS');
+  const externalSpecifiers: string[] = [];
+  const dynamicOrComputedErrors: string[] = [];
+  const forbiddenDebugAccesses: string[] = [];
+
+  const visit = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      externalSpecifiers.push(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node)) {
+      if (
+        node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+      ) {
+        const [arg] = node.arguments;
+        if (arg !== undefined && ts.isStringLiteralLike(arg)) {
+          externalSpecifiers.push(arg.text);
+        } else {
+          dynamicOrComputedErrors.push(node.getText(sourceFile));
+        }
+      } else if (ts.isIdentifier(node.expression) && node.expression.text === 'createRequire') {
+        forbiddenDebugAccesses.push(node.getText(sourceFile));
+      }
+    } else if (
+      ts.isPropertyAccessExpression(node) &&
+      (node.name.text === 'LOG_STREAM' || node.name.text === 'LOG_TOKENS')
+    ) {
+      forbiddenDebugAccesses.push(node.getText(sourceFile));
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      ts.isStringLiteralLike(node.argumentExpression) &&
+      (node.argumentExpression.text === 'LOG_STREAM' ||
+        node.argumentExpression.text === 'LOG_TOKENS')
+    ) {
+      forbiddenDebugAccesses.push(node.getText(sourceFile));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  expect(externalSpecifiers.length).toBeGreaterThan(0);
+  expect(externalSpecifiers.filter((name) => !isBuiltin(name))).toEqual([]);
+  expect(dynamicOrComputedErrors).toEqual([]);
+  expect(forbiddenDebugAccesses).toEqual([]);
 });
 
 test('the bundle initializes the directory it is started in', async () => {
@@ -134,13 +177,40 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
   const standaloneDir = await emptyWorkspace();
   const standaloneBundle = join(standaloneDir, 'veridia.mjs');
   await copyFile(bundle, standaloneBundle);
+  const debugEnv = { ...env, LOG_STREAM: '1', LOG_TOKENS: '1' };
   const isolated = spawnSync(process.execPath, [standaloneBundle, 'check', '--json'], {
     cwd: validCwd,
-    env: { ...env, LOG_STREAM: '1', LOG_TOKENS: '1' },
+    env: debugEnv,
     encoding: 'utf8',
   });
   expect({ status: isolated.status, stderr: isolated.stderr }).toEqual({ status: 0, stderr: '' });
   expect(parseLine(isolated.stdout)).toEqual(expectedValidOutput);
+
+  // ソース実行の runCli と公開 checkWorkspace API でも LOG_STREAM / LOG_TOKENS による標準出力露出が起きない。
+  const directRun = spawnSync(process.execPath, [...direct, 'check', '--json'], {
+    cwd: validCwd,
+    env: debugEnv,
+    encoding: 'utf8',
+  });
+  expect({ status: directRun.status, stderr: directRun.stderr }).toEqual({ status: 0, stderr: '' });
+  expect(parseLine(directRun.stdout)).toEqual(expectedValidOutput);
+
+  const coreEntry = new URL('../../core/src/index.ts', import.meta.url).href;
+  const apiProbe = spawnSync(
+    process.execPath,
+    [
+      '--experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      `import { checkWorkspace, openArtifactReader } from ${JSON.stringify(coreEntry)}; const r = await checkWorkspace(await openArtifactReader(process.cwd())); if (r.diagnostics.length !== 0) process.exit(1);`,
+    ],
+    { cwd: validCwd, env: debugEnv, encoding: 'utf8' },
+  );
+  expect({ status: apiProbe.status, stdout: apiProbe.stdout, stderr: apiProbe.stderr }).toEqual({
+    status: 0,
+    stdout: '',
+    stderr: '',
+  });
 
   await mkdir(join(validCwd, 'qa/questions'), { recursive: true });
   await writeFile(
@@ -216,10 +286,6 @@ test.skipIf(process.platform === 'win32')(
   },
 );
 
-const direct = [
-  '--experimental-strip-types',
-  fileURLToPath(new URL('./run-directly.ts', import.meta.url)),
-];
 test.skipIf(process.platform === 'win32').each([
   ['the bundle, stdout', [bundle], 'printf %01000d 0; "$@" init --json', '>'],
   ['the bundle, stderr', [bundle], 'printf %01000d 0 >&2; "$@" unknown', '2>'],

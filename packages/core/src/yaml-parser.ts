@@ -1,13 +1,13 @@
 import { TextDecoder } from 'node:util';
 import {
   Composer,
+  CST,
   isAlias,
   isScalar,
   isSeq,
   LineCounter,
   Parser,
   Scalar,
-  type CST,
   type Document,
   type ParsedNode,
   type YAMLError,
@@ -83,8 +83,11 @@ export function isExactSafeIntegerSource(source: string): boolean {
   const expPart = match.groups.exp;
   const digits = `${intPart}${fracPart}`.replace(/^0+/, '');
   if (digits.length === 0) return true;
-  const trimmed = digits.replace(/0+$/, '');
-  const trailingZeros = digits.length - trimmed.length;
+  let trailingZeros = 0;
+  for (const ch of digits) {
+    trailingZeros = ch === '0' ? trailingZeros + 1 : 0;
+  }
+  const trimmed = digits.slice(0, digits.length - trailingZeros);
   const exp = expPart === undefined ? 0n : BigInt(expPart);
   const powerOfTen = exp - BigInt(fracPart.length) + BigInt(trailingZeros);
   if (powerOfTen < 0n) return false;
@@ -152,6 +155,29 @@ function findForbiddenDirective(
   return null;
 }
 
+function findExplicitTag(
+  tokens: readonly CST.Token[],
+  lineCounter: LineCounter,
+): TextYamlParseResult | null {
+  let found: CST.SourceToken | undefined;
+  for (const token of tokens) {
+    if (token.type !== 'document') continue;
+    CST.visit(token, (item) => {
+      const sources = item.sep === undefined ? item.start : [...item.start, ...item.sep];
+      found = sources.find((source) => source.type === 'tag');
+      if (found !== undefined) return CST.visit.BREAK;
+    });
+    if (found !== undefined) {
+      return {
+        ok: false,
+        line: offsetToLine(lineCounter, found.offset),
+        message: `明示的なタグ ${found.source} は許可されていません`,
+      };
+    }
+  }
+  return null;
+}
+
 function firstYamlIssue(
   errors: readonly YAMLError[],
   warnings: readonly YAMLWarning[],
@@ -167,24 +193,12 @@ function firstYamlIssue(
 }
 
 function isEmptyScalar(contents: ParsedNode): boolean {
-  return (
-    isScalar(contents) &&
-    contents.value === null &&
-    contents.type === Scalar.PLAIN &&
-    contents.source === ''
-  );
+  return isScalar(contents) && contents.value === null && contents.source === '';
 }
 
 function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): WalkResult {
   if (node === null) {
     return { ok: true, value: null };
-  }
-  if (node.tag !== undefined) {
-    return {
-      ok: false,
-      line: nodeLine(node, ctx.lineCounter),
-      message: `明示的なタグ ${node.tag} は許可されていません`,
-    };
   }
   if (isAlias(node)) {
     const aliasLine = nodeLine(node, ctx.lineCounter);
@@ -255,13 +269,6 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
       const keyNode = pair.key as Scalar.Parsed;
       const entryLine = nodeLine(keyNode, ctx.lineCounter);
 
-      if (keyNode.tag !== undefined) {
-        return {
-          ok: false,
-          line: entryLine,
-          message: `明示的なタグ ${keyNode.tag} は許可されていません`,
-        };
-      }
       if (keyNode.type === Scalar.PLAIN && PLAIN_NULL_KEY.test(keyNode.source)) {
         return {
           ok: false,
@@ -325,6 +332,9 @@ function parseYamlText(
 
   const issue = firstYamlIssue(doc!.errors, doc!.warnings, lineCounter);
   if (issue !== null) return issue;
+
+  const explicitTagFailure = findExplicitTag(tokens, lineCounter);
+  if (explicitTagFailure !== null) return explicitTagFailure;
 
   if (doc!.contents === null || isEmptyScalar(doc!.contents)) {
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };

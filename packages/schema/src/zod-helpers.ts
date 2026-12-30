@@ -27,7 +27,9 @@ interface RelativeProblem {
 }
 
 export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 export function expectedPrefixLabel(kind: IdKind): string {
@@ -370,6 +372,12 @@ export function optionalArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly str
   );
 }
 
+function isValidInputHashKey(key: string): boolean {
+  if (key.includes('\0')) return false;
+  const pathPart = key.endsWith('#plan') ? key.slice(0, -'#plan'.length) : key;
+  return isNonBlankString(pathPart);
+}
+
 export function inputHashesSchema(): z.ZodMiniType<Readonly<Record<string, string>>> {
   return z.pipe(
     z.unknown().check(
@@ -379,8 +387,8 @@ export function inputHashesSchema(): z.ZodMiniType<Readonly<Record<string, strin
           return;
         }
         for (const [key, hash] of Object.entries(value)) {
-          if (!isNonBlankString(key)) {
-            addCustomProblem(ctx, 'invalid_value', '空白以外のキーが必要です', [key]);
+          if (!isValidInputHashKey(key)) {
+            addCustomProblem(ctx, 'invalid_value', '有効なパスキーが必要です', [key]);
             continue;
           }
           if (typeof hash !== 'string' || !isSha256Hex(hash)) {

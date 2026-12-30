@@ -369,7 +369,7 @@ function parseDesignModes(
       problems.push({
         code: 'unknown_design_mode',
         pointer: joinPointer([...basePath, 'mode']),
-        message: `未定義の設計モードです: ${mode}`,
+        message: '未定義の設計モードです',
       });
       continue;
     }
@@ -466,7 +466,7 @@ function parseDesignModes(
           problems.push({
             code: 'invalid_value',
             pointer: joinPointer([...basePath, 'externalCharter']),
-            message: `externalCharter が重複しています: ${entry.externalCharter as string}`,
+            message: 'externalCharter が重複しています',
           });
         } else {
           seenExternalCharters.add(normalized);

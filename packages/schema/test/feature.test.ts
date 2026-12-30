@@ -636,7 +636,7 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         {
           code: 'unknown_design_mode',
           pointer: '/designModes/0/mode',
-          message: '未定義の設計モードです: mutation-testing',
+          message: '未定義の設計モードです',
         },
       ],
     });
@@ -696,7 +696,7 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         {
           code: 'invalid_value',
           pointer: '/designModes/5/externalCharter',
-          message: 'externalCharter が重複しています: SES-billing-01',
+          message: 'externalCharter が重複しています',
         },
       ],
     });

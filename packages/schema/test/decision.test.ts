@@ -271,7 +271,7 @@ describe('parseDecision', () => {
     expect(
       parseDecision({
         ...validGate2Approved(),
-        inputHashes: { 'qa/features/billing-coupon.yaml#plan': VALID_SHA256 },
+        inputHashes: { 'a.yml': VALID_SHA256, 'qa/features/billing-coupon.yaml#plan': VALID_SHA256 },
       }).ok,
     ).toBe(true);
 
@@ -307,7 +307,16 @@ describe('parseDecision', () => {
 
     const blankKey = parseDecision({
       ...validGate2Approved(),
-      inputHashes: { '   ': VALID_SHA256, '': VALID_SHA256, 'qa/a.yaml': 123 },
+      inputHashes: {
+        '   ': VALID_SHA256,
+        '': VALID_SHA256,
+        '\0': VALID_SHA256,
+        'qa/features/\0bad.yaml': VALID_SHA256,
+        '#plan': VALID_SHA256,
+        '   #plan': VALID_SHA256,
+        '\u0085#plan': VALID_SHA256,
+        'qa/a.yaml': 123,
+      },
     });
     expect(blankKey).toEqual({
       ok: false,
@@ -315,12 +324,37 @@ describe('parseDecision', () => {
         {
           code: 'invalid_value',
           pointer: '/inputHashes/   ',
-          message: '空白以外のキーが必要です',
+          message: '有効なパスキーが必要です',
         },
         {
           code: 'invalid_value',
           pointer: '/inputHashes/',
-          message: '空白以外のキーが必要です',
+          message: '有効なパスキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/\0',
+          message: '有効なパスキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/qa~1features~1\0bad.yaml',
+          message: '有効なパスキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/#plan',
+          message: '有効なパスキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/   #plan',
+          message: '有効なパスキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/\u0085#plan',
+          message: '有効なパスキーが必要です',
         },
         {
           code: 'invalid_value',
@@ -330,20 +364,61 @@ describe('parseDecision', () => {
       ],
     });
 
-    const nonObject = parseDecision({
+    const badAuditInputHashes = parseDecision({
       ...validGate2Approved(),
-      inputHashes: ['not-a-record'],
+      audit: {
+        role: 'redteam-auditor',
+        iterationCount: 1,
+        inputHashes: { '\0': VALID_SHA256, '#plan': VALID_SHA256 },
+        unresolvedFindings: { P0: 0, P1: 0, minor: 0 },
+      },
     });
-    expect(nonObject).toEqual({
+    expect(badAuditInputHashes).toEqual({
       ok: false,
       problems: [
         {
           code: 'invalid_value',
-          pointer: '/inputHashes',
+          pointer: '/audit/inputHashes/\0',
+          message: '有効なパスキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/audit/inputHashes/#plan',
+          message: '有効なパスキーが必要です',
+        },
+      ],
+    });
+
+    for (const nonRecord of [['not-a-record'], new Map([['qa/a.yaml', 'invalid']]), new Date(), new Set()]) {
+      const parsedNonRecord = parseDecision({
+        ...validGate2Approved(),
+        inputHashes: nonRecord,
+      });
+      expect(parsedNonRecord).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: '/inputHashes',
+            message: 'オブジェクトである必要があります',
+          },
+        ],
+      });
+    }
+
+    expect(parseDecision(new Map())).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '',
           message: 'オブジェクトである必要があります',
         },
       ],
     });
+
+    const nullProtoRecord = Object.assign(Object.create(null) as Record<string, unknown>, validGate2Approved());
+    expect(parseDecision(nullProtoRecord).ok).toBe(true);
   });
 
   test('validates baseline XOR (commit only, digest only, both, neither, unknown key)', () => {

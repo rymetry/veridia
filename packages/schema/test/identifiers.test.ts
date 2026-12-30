@@ -231,6 +231,9 @@ describe('date, timestamp, hash, and string validators', () => {
     '2028-02-29T23:59:59.999+23:59',
     '2027-01-15T09:00:00.5Z',
     '2027-01-15T09:00:00.123456-23:59',
+    '2027-01-15T09:00Z',
+    '2027-12-01T13:00+09:00',
+    '2027-01-15T09:00-05:30',
   ])('accepts valid ISO timestamp with timezone: %s', (value) => {
     expect(isIsoTimestampWithTimezone(value)).toBe(true);
     expect(isRevisitAt(value)).toBe(true);
@@ -240,6 +243,7 @@ describe('date, timestamp, hash, and string validators', () => {
     '',
     '2027-01-15',
     '2027-01-15T09:00:00',
+    '2027-01-15T09:00',
     '2027-02-29T09:00:00Z',
     '2027-04-31T09:00:00+09:00',
     '2027-01-15T24:00:00Z',
@@ -252,7 +256,7 @@ describe('date, timestamp, hash, and string validators', () => {
     '2027-01-15T09:00:00z',
     '2027-01-15 09:00:00Z',
     '2027-01-15T09:00:00.Z',
-    '2027-01-15T09:00Z',
+    '2027-01-15T09:00.5Z',
     '2027-01-15T09:00:00+0900',
     ' 2027-01-15T09:00:00Z',
     '2027-01-15T09:00:00Z ',
@@ -282,13 +286,17 @@ describe('date, timestamp, hash, and string validators', () => {
     expect(isSha256Hex('')).toBe(false);
   });
 
-  test('validates non-blank strings', () => {
+  test('validates non-blank strings including Unicode White_Space and BOM', () => {
     expect(isNonBlankString('a')).toBe(true);
     expect(isNonBlankString(' a ')).toBe(true);
     expect(isNonBlankString('0')).toBe(true);
+    expect(isNonBlankString('\u0085a')).toBe(true);
     expect(isNonBlankString('')).toBe(false);
     expect(isNonBlankString(' ')).toBe(false);
     expect(isNonBlankString('   ')).toBe(false);
     expect(isNonBlankString('\t\n\r ')).toBe(false);
+    expect(isNonBlankString('\u0085')).toBe(false);
+    expect(isNonBlankString('\uFEFF')).toBe(false);
+    expect(isNonBlankString(' \u0085\uFEFF\u3000 ')).toBe(false);
   });
 });

@@ -44,6 +44,21 @@ function memoryReader(
         unexpected: [...(unexpectedByDir[directory] ?? [])],
       };
     },
+    async caseVariants(targetPath) {
+      const slash = targetPath.lastIndexOf('/');
+      const parent = targetPath.slice(0, slash);
+      const name = targetPath.slice(slash + 1);
+      const prefix = `${parent}/`;
+      const variants: string[] = [];
+      for (const path of bytesByPath.keys()) {
+        if (!path.startsWith(prefix)) continue;
+        const entry = path.slice(prefix.length);
+        if (!entry.includes('/') && entry !== name && entry.toLowerCase() === name.toLowerCase()) {
+          variants.push(path);
+        }
+      }
+      return variants.sort();
+    },
   };
 }
 
@@ -386,6 +401,12 @@ describe('checkWorkspace: design modes, undeclared models, and tailoring', () =>
           ].join('\n'),
         },
         expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/f.yaml',
+            line: 11,
+            pointer: '/designModes/0/mode',
+          },
           {
             code: 'invalid_value',
             path: 'qa/features/f.yaml',
@@ -1511,6 +1532,12 @@ describe('checkWorkspace: envelope risks', () => {
         path: 'qa/features/sm.yaml',
         line: 31,
         pointer: '/designModes/3/mode',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/sm.yaml',
+        line: 35,
+        pointer: '/designModes/4/mode',
       },
       {
         code: 'invalid_value',
@@ -3019,6 +3046,9 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
         }
         return { path: directory, files: [], unexpected: [] };
       },
+      async caseVariants() {
+        return [];
+      },
     };
     const line1BeforeNull = await checkWorkspace(duplicateListedReader);
     expect(summarize(line1BeforeNull)).toEqual([
@@ -3914,6 +3944,9 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
       async list(directory) {
         return { path: directory, files: [], unexpected: [] };
       },
+      async caseVariants() {
+        return [];
+      },
     };
     await expect(checkWorkspace(parentConflictReader)).rejects.toThrow(OperationError);
 
@@ -3923,6 +3956,9 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
       },
       async list(directory) {
         return { path: directory, files: [], unexpected: [] };
+      },
+      async caseVariants() {
+        return [];
       },
     };
     await expect(checkWorkspace(otherCodeReader)).rejects.toThrow(OperationError);
@@ -3934,7 +3970,152 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
       async list(directory) {
         return { path: directory, files: [], unexpected: [] };
       },
+      async caseVariants() {
+        return [];
+      },
     };
     await expect(checkWorkspace(ioErrorReader)).rejects.toThrow('EACCES');
+  });
+
+  test('M7: detects case-only sibling of qa/project.yaml on case-sensitive filesystems without inspecting unknown directories', async () => {
+    const root = await workspaceWith({
+      'qa/project.yaml': VALID_PROJECT,
+      'qa/features/light.yaml': lightFeature('FEAT-light', ['REQ-1']),
+    });
+    const store = await createArtifactStore(
+      root,
+      {
+        ...nodeFileOps,
+        names: async (directory) =>
+          directory === join(root, 'qa')
+            ? ['project.yaml', 'Project.yaml', 'unknown-dir', 'features']
+            : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+
+    const result = await checkWorkspace(store);
+    expect(result.checked.project).toBe(1);
+    expect(summarize(result)).toEqual([
+      { code: 'unexpected_file', path: 'qa/Project.yaml', line: null, pointer: '' },
+    ]);
+  });
+
+  test('M8/M9/M10/L3/L4: rejects empty verbatim tag, Unicode NEL safetyNet, invalid inputHashes keys, non-object design bodies, and accepts minute-precision revisitAt', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT.replace('schemaVersion: 1', 'schemaVersion: !<> 1'),
+        'qa/features/nonobj.yaml': lightFeature(
+          'FEAT-nonobj',
+          ['REQ-1'],
+          [
+            'designModes:',
+            '  - mode: formal-z3-mr',
+            '    id: MODEL-f',
+            '    requirements: [REQ-1]',
+            '    risks: [RISK-REQ-1]',
+            '  - mode: structured-model',
+            '    id: MODEL-s',
+            '    requirements: [REQ-1]',
+            '    risks: [RISK-REQ-1]',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-e',
+            '    requirements: [REQ-1]',
+            '    risks: [RISK-REQ-1]',
+            'formalModel: []',
+            'structuredModel: 123',
+            'exploratoryCharters:',
+            '  SES-e: []',
+          ],
+        ),
+        'qa/incompleteness/INC-nel.yaml': [
+          'schemaVersion: 1',
+          'id: INC-nel',
+          'feature: FEAT-nonobj',
+          'scope: plan',
+          'description: 空白安全網の検証',
+          'safetyNet: "\\N"',
+          'revisitAt: "2027-12-01T13:00+09:00"',
+          'status: proposed',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-keys.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-keys',
+          'gate: gate1',
+          'feature: FEAT-nonobj',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-12-01T13:00+09:00"',
+          'inputHashes:',
+          `  "\\0": ${VALID_HASH}`,
+          `  "#plan": ${VALID_HASH}`,
+          '',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE1-keys.yaml',
+        line: 9,
+        pointer: '/inputHashes/\0',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE1-keys.yaml',
+        line: 10,
+        pointer: '/inputHashes/#plan',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/nonobj.yaml',
+        line: 14,
+        pointer: '/designModes/0/mode',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/nonobj.yaml',
+        line: 18,
+        pointer: '/designModes/1/mode',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/nonobj.yaml',
+        line: 22,
+        pointer: '/designModes/2/mode',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/nonobj.yaml',
+        line: 26,
+        pointer: '/formalModel',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/nonobj.yaml',
+        line: 27,
+        pointer: '/structuredModel',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/nonobj.yaml',
+        line: 29,
+        pointer: '/exploratoryCharters/SES-e',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/incompleteness/INC-nel.yaml',
+        line: 6,
+        pointer: '/safetyNet',
+      },
+      {
+        code: 'yaml_syntax',
+        path: 'qa/project.yaml',
+        line: 1,
+        pointer: '',
+      },
+    ]);
   });
 });

@@ -94,7 +94,7 @@ function checkDuplicateEnvironmentKeys(
       problems.push({
         code: 'invalid_value',
         pointer: joinPointer(['allowedEnvironments', index, 'key']),
-        message: `環境キーが重複しています: ${entry.key}`,
+        message: '環境キーが重複しています',
       });
     } else {
       seen.add(entry.key);

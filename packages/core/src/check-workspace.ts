@@ -303,6 +303,16 @@ async function readAndValidateFiles(
     }
   }
 
+  for (const variant of await reader.caseVariants(managedPath(PROJECT_FILE))) {
+    diagnostics.push({
+      code: 'unexpected_file',
+      path: variant,
+      line: null,
+      pointer: '',
+      message: '大文字と小文字だけが違う重複ファイル名です',
+    });
+  }
+
   for (const spec of TIER1_DIRECTORIES) {
     const snapshot = await reader.list(spec.directory);
     for (const unexpectedPath of snapshot.unexpected) {
@@ -710,21 +720,21 @@ function judgeCrossReferences(
     doc: ParsedDocument,
     modePointer: string,
   ): void {
-    if (isPlainRecord(body)) {
-      pushDiagnostic(
-        diagnostics,
-        'design_mode_unimplemented',
-        doc,
-        modePointer,
-        `設計モード ${mode} はまだ実装されていません`,
-      );
-    } else if (body === undefined || body === null) {
+    if (body === undefined || body === null) {
       pushDiagnostic(
         diagnostics,
         'design_model_missing',
         doc,
         modePointer,
         `${mode} に対応するモデル本体がありません`,
+      );
+    } else {
+      pushDiagnostic(
+        diagnostics,
+        'design_mode_unimplemented',
+        doc,
+        modePointer,
+        `設計モード ${mode} はまだ実装されていません`,
       );
     }
   }
@@ -836,21 +846,21 @@ function judgeCrossReferences(
           const body = isPlainRecord(doc.raw.exploratoryCharters)
             ? doc.raw.exploratoryCharters[entry.id]
             : undefined;
-          if (isPlainRecord(body)) {
-            pushDiagnostic(
-              diagnostics,
-              'design_mode_unimplemented',
-              doc,
-              modePointer,
-              '設計モード exploratory-sbtm はまだ実装されていません',
-            );
-          } else if (body === undefined || body === null) {
+          if (body === undefined || body === null) {
             pushDiagnostic(
               diagnostics,
               'design_model_missing',
               doc,
               modePointer,
               `exploratory-sbtm（${entry.id}）に対応するチャーター本体がありません`,
+            );
+          } else {
+            pushDiagnostic(
+              diagnostics,
+              'design_mode_unimplemented',
+              doc,
+              modePointer,
+              '設計モード exploratory-sbtm はまだ実装されていません',
             );
           }
         }

@@ -39,8 +39,10 @@ export const ID_PREFIXES = {
 const ID_BODY = /^[A-Za-z0-9._-]+$/;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIMESTAMP =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+// Unicode White_Space（U+0085 NEL 等を含む）と BOM を空白として扱う。
+const NON_BLANK_CHAR = /[^\p{White_Space}\uFEFF]/u;
 
 export function isValidId(value: string, kind: IdKind): boolean {
   return ID_PREFIXES[kind].some(
@@ -88,8 +90,10 @@ export function isIsoTimestampWithTimezone(value: string): boolean {
   const day = Number(match[3]);
   const hour = Number(match[4]);
   const minute = Number(match[5]);
-  const second = Number(match[6]);
-  if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) {
+  if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59) {
+    return false;
+  }
+  if (match[6] !== undefined && !(Number(match[6]) <= 59)) {
     return false;
   }
   if (match[7] !== undefined) {
@@ -107,5 +111,5 @@ export function isSha256Hex(value: string): boolean {
 }
 
 export function isNonBlankString(value: string): boolean {
-  return value.trim().length > 0;
+  return NON_BLANK_CHAR.test(value);
 }

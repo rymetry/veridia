@@ -158,10 +158,10 @@ describe('parseIncompleteness', () => {
     }
   });
 
-  test('verifies all 4 safetyNet cases (valid, empty, whitespace, omitted)', () => {
+  test('verifies all 4 safetyNet cases (valid, empty, whitespace including Unicode NEL/BOM, omitted)', () => {
     expect(parseIncompleteness(validBase()).ok).toBe(true);
 
-    for (const bad of ['', '   \t\n ', undefined]) {
+    for (const bad of ['', '   \t\n ', '\u0085', '\uFEFF', undefined]) {
       const input: Record<string, unknown> = { ...validBase(), safetyNet: bad };
       if (bad === undefined) delete input.safetyNet;
       const parsed = parseIncompleteness(input);
@@ -178,6 +178,9 @@ describe('parseIncompleteness', () => {
     expect(parseIncompleteness({ ...validBase(), revisitAt: '2027-03-31' }).ok).toBe(true);
     expect(
       parseIncompleteness({ ...validBase(), revisitAt: '2027-03-31T09:00:00+09:00' }).ok,
+    ).toBe(true);
+    expect(
+      parseIncompleteness({ ...validBase(), revisitAt: '2027-12-01T13:00+09:00' }).ok,
     ).toBe(true);
     expect(parseIncompleteness({ ...validBase(), revisitAt: '2028-02-29T00:00:00Z' }).ok).toBe(
       true,

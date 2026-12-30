@@ -517,10 +517,19 @@ describe('parseYamlBytes: rejections', () => {
     ['explicit standard !!str tag on value', 'a: 1\nb: !!str 123\n', 2, '明示的なタグ'],
     ['non-specific ! tag', 'a: ! 123\n', 1, '明示的なタグ'],
     ['explicit !!str tag on key', '!!str a: 1\n', 1, '明示的なタグ'],
-    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 2, '明示的なタグ'],
+    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 1, '明示的なタグ'],
     ['explicit !!seq tag on sequence', 'items: !!seq [1, 2]\n', 1, '明示的なタグ'],
     ['explicit !!str tag on empty plain root scalar', '---\n!!str\n', 2, '明示的なタグ'],
     ['explicit !!null tag on empty quoted root scalar', '!!null ""\n', 1, '明示的なタグ'],
+    ['empty verbatim tag on value', 'schemaVersion: !<> 1\n', 1, '明示的なタグ !<>'],
+    ['empty verbatim tag on key', '!<> schemaVersion: 1\n', 1, '明示的なタグ !<>'],
+    ['empty verbatim tag on sequence item', 'items:\n  - !<> a\n', 2, '明示的なタグ !<>'],
+    ['empty verbatim tag on flow map', 'obj: !<> { a: 1 }\n', 1, '明示的なタグ !<>'],
+    ['empty verbatim tag on flow seq', 'seq: !<> [1, 2]\n', 1, '明示的なタグ !<>'],
+    ['empty verbatim tag on flow key', 'flow: { !<> a: 1 }\n', 1, '明示的なタグ !<>'],
+    ['empty verbatim tag on block scalar', 'a: !<> |\n  hello\n', 1, '明示的なタグ !<>'],
+    ['empty verbatim tag on root collection', '# comment\n!<> { a: 1 }\n', 2, '明示的なタグ !<>'],
+    ['first explicit tag reported when multiple tags appear', 'a: !<> 1\nb: !!str 2\n', 1, '明示的なタグ !<>'],
   ])('rejects explicit or custom tag (%s)', (_, yaml, expectedLine, expectedMessage) => {
     const result = parseYamlBytes(toBytes(yaml));
     expect(result).toEqual({
@@ -828,6 +837,13 @@ describe('parseFrontmatterBytes', () => {
     });
   });
 
+  test('allows empty quoted root scalar as empty string rather than empty document', () => {
+    const result = parseYamlBytes(toBytes('""\n'));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.document.value).toBe('');
+  });
+
   test('allows YAML 1.2.2 printable characters, escaped controls, and block scalars with %YAML', () => {
     const yaml = [
       'escaped: "a\\0b\\x1bc"',
@@ -837,6 +853,8 @@ describe('parseFrontmatterBytes', () => {
       'block: |',
       '  %YAML 1.2',
       '  %TAG !! tag:yaml.org,2002:',
+      '  !<> not-a-tag',
+      'quotedTag: "!<> not-a-tag"',
       '...',
       '# trailing comment only',
       '',
@@ -849,7 +867,8 @@ describe('parseFrontmatterBytes', () => {
       tab: 'a\tb',
       nel: 'a\u0085b',
       nbsp: 'a\u00a0b',
-      block: '%YAML 1.2\n%TAG !! tag:yaml.org,2002:\n',
+      block: '%YAML 1.2\n%TAG !! tag:yaml.org,2002:\n!<> not-a-tag\n',
+      quotedTag: '!<> not-a-tag',
     });
   });
 
@@ -882,6 +901,7 @@ describe('parseFrontmatterBytes', () => {
     ['negative zero decimal', '-0.0', true],
     ['zero with negative exp', '0.0e-9999', true],
     ['plain int', '5', true],
+    ['int containing internal zero', '101', true],
     ['two-digit int above 90 prefix', '99', true],
     ['plus int', '+5', true],
     ['negative int', '-5', true],
@@ -903,6 +923,7 @@ describe('parseFrontmatterBytes', () => {
     ['hex int', '0x5', true],
     ['hex MAX_SAFE_INTEGER', '0x1fffffffffffff', true],
     ['1.00000000000000001 rounds to 1', '1.00000000000000001', false],
+    ['long zero run before trailing non-zero digit stays linear', `1.${'0'.repeat(20_000)}1`, false],
     ['5.0000000000000001 rounds to 5', '5.0000000000000001', false],
     ['0.9999999999999999999 rounds to 1', '0.9999999999999999999', false],
     ['-1e-9999 underflows to -0', '-1e-9999', false],

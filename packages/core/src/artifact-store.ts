@@ -28,6 +28,8 @@ export type ChangeSet = {
 export interface ArtifactReader {
   read(path: ManagedPath): Promise<FileSnapshot>;
   list(directory: ArtifactDirectory): Promise<DirectorySnapshot>;
+  /** 指定したパスと大文字・小文字だけが異なる兄弟エントリを昇順で返す。 */
+  caseVariants(path: ManagedPath): Promise<readonly string[]>;
 }
 export interface ArtifactStore extends ArtifactReader {
   /** 置き換えたファイルを返す。すでに bytes と同じ内容だったものは、触らないので含まない。 */
@@ -46,8 +48,8 @@ export interface InitialStore extends ArtifactStore {
 }
 
 export async function openArtifactReader(cwd: string): Promise<ArtifactReader> {
-  const { read, list } = await openArtifactStore(cwd, []);
-  return { read, list };
+  const { read, list, caseVariants } = await openArtifactStore(cwd, []);
+  return { read, list, caseVariants };
 }
 
 /** 書けるのは directories の直下のファイルだけ。開いてよいのは、コマンドを起動する側だけ（Lint で検査する）。 */
@@ -165,6 +167,17 @@ export async function createArtifactStore(
     return { path, bytes: await ops.read(join(root, path)) };
   }
 
+  async function caseVariants(path: ManagedPath): Promise<readonly string[]> {
+    const parent = posix.dirname(path);
+    const name = posix.basename(path);
+    if (!(await exists(parent, 'directory'))) return [];
+    const names = await ops.names(join(root, parent));
+    return names
+      .filter((entry) => entry !== name && entry.toLowerCase() === name.toLowerCase())
+      .sort()
+      .map((entry) => `${parent}/${entry}`);
+  }
+
   async function list(directory: ArtifactDirectory): Promise<DirectorySnapshot> {
     const files: ManagedPath[] = [];
     const unexpected: string[] = [];
@@ -257,6 +270,7 @@ export async function createArtifactStore(
   return {
     read,
     list,
+    caseVariants,
     hasDirectory: (path) => exists(path, 'directory'),
     isWorkspace: (path) => ops.leadsTo(root, join(root, path)),
     async findUpward(name) {

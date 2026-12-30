@@ -229,12 +229,12 @@ describe('parseProject', () => {
         {
           code: 'invalid_value',
           pointer: '/allowedEnvironments/1/key',
-          message: '環境キーが重複しています: staging',
+          message: '環境キーが重複しています',
         },
         {
           code: 'invalid_value',
           pointer: '/allowedEnvironments/2/key',
-          message: '環境キーが重複しています: staging',
+          message: '環境キーが重複しています',
         },
       ],
     });
