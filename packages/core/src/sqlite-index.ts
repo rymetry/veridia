@@ -8,6 +8,8 @@ import { setTimeout } from 'node:timers/promises';
 import { normalizeId } from '@veridia/schema';
 import { openIndexReader, type ArtifactReader, type IndexReader } from './artifact-store.ts';
 import {
+  checkScope,
+  clockTime,
   evaluateWorkspace,
   extractFile,
   scanWorkspace,
@@ -20,8 +22,10 @@ import {
 } from './check-workspace.ts';
 import type { Environment } from './git-settings.ts';
 import { canUseIndex } from './git-state.ts';
+import { validDiagnostics, validMetadata } from './index-json.ts';
 import { indexPaths, TEMPORARY_PREFIX } from './layout.ts';
-import { OperationError } from './operation-error.ts';
+import { interrupted, OperationError, type ErrorDetails } from './operation-error.ts';
+import type { FileMetadata } from './workspace-facts.ts';
 
 export type IndexFaultHooks = {
   readonly busyTimeoutMs?: number;
@@ -41,16 +45,19 @@ export async function checkWorkspaceWithIndex(
   cwd: string,
   options: IndexedCheckOptions,
 ): Promise<CheckResult> {
+  const nowMs = clockTime(options?.now);
+  const scope = checkScope(options.scope);
   const { scan, files } = await snapshot(cwd, options);
-  return evaluateWorkspace(scan, files, options);
+  return evaluateWorkspace(scan, files, { scope, nowMs });
 }
 
 export async function queryWorkspaceStatus(
   cwd: string,
   options: IndexedStatusOptions,
 ): Promise<WorkspaceStatus> {
+  const nowMs = clockTime(options?.now);
   const { scan, files } = await snapshot(cwd, options);
-  return summarizeWorkspace(scan, files, options.now);
+  return summarizeWorkspace(scan, files, nowMs);
 }
 
 export async function syncWorkspaceIndex(
@@ -68,10 +75,16 @@ function inMemory(scan: WorkspaceScan): Snapshot {
   return { scan, files: scan.files.map(extractFile) };
 }
 
+type IndexOptions = SyncOptions & { readonly timeout: number };
+
 async function snapshot(cwd: string, options: SyncOptions): Promise<Snapshot> {
+  const { busyTimeoutMs: timeout = 5000 } = options.faultHooks ?? {};
+  if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 2147483647) {
+    throw new OperationError('USAGE', 'ロック待機時間が範囲外です。');
+  }
   if (options.reader) return inMemory(await scanWorkspace(options.reader));
   const root = await realpath(cwd);
-  return serialize(pending, root, () => readWorkspace(root, options));
+  return serialize(pending, root, () => readWorkspace(root, { ...options, timeout }));
 }
 
 // 同じイベントループ上での同期待機は、先にロックを取った側の再開も止めてしまう。
@@ -89,16 +102,13 @@ export async function serialize<T>(
   }
 }
 
-async function readWorkspace(root: string, options: SyncOptions): Promise<Snapshot> {
+async function readWorkspace(root: string, options: IndexOptions): Promise<Snapshot> {
   const reader = await openIndexReader(root);
   const scan = await scanWorkspace(reader);
   try {
     return await synchronize(root, reader, scan, options);
   } catch (error) {
-    if (error instanceof OperationError) throw error;
-    const code = sqliteCode(error);
-    if (code === 5 || code === 6) throw lockConflict(error);
-    throw new OperationError('WRITE_FAILED', 'インデックスの同期に失敗しました。', {}, { cause: error });
+    throw synchronizationError(error);
   }
 }
 
@@ -107,13 +117,22 @@ const LOCK = '.veridia/index.lock';
 const INDEX = '.veridia/index.sqlite';
 const SIDECARS = ['-wal', '-shm', '-journal'];
 const APPLICATION_ID = 0x56524449;
-const EXTRACTOR_VERSION = '1';
+const EXTRACTOR_VERSION = '2';
 
-function lockConflict(cause: unknown): OperationError {
+function synchronizationError(cause: unknown, details: ErrorDetails = {}): OperationError {
+  if (cause instanceof OperationError) {
+    return details.leftovers ? interrupted(cause, [], details.leftovers) : cause;
+  }
+  const code = sqliteCode(cause);
+  if (code === 5 || code === 6) return lockConflict(cause, details);
+  return new OperationError('WRITE_FAILED', 'インデックスの同期に失敗しました。', details, { cause });
+}
+
+function lockConflict(cause: unknown, details: ErrorDetails = {}): OperationError {
   return new OperationError(
     'SQLITE_LOCK_CONFLICT',
     'インデックスのロックを取得できませんでした。ほかの処理の終了後に再実行してください。',
-    {},
+    details,
     { cause },
   );
 }
@@ -133,7 +152,7 @@ async function synchronize(
   root: string,
   reader: IndexReader,
   scan: WorkspaceScan,
-  options: SyncOptions,
+  options: IndexOptions,
 ): Promise<Snapshot> {
   const temporary = `${DIRECTORY}/${TEMPORARY_PREFIX}${randomUUID()}`;
   const paths = indexPaths(temporary);
@@ -156,11 +175,7 @@ async function synchronize(
   await ownership(root, false);
   const { DatabaseSync } = await import('node:sqlite');
   const hooks = options.faultHooks;
-  const timeout = hooks?.busyTimeoutMs ?? 5000;
-  if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 2147483647) {
-    throw new OperationError('USAGE', 'ロック待機時間が範囲外です。');
-  }
-  const busy = `PRAGMA busy_timeout = ${timeout};`;
+  const busy = `PRAGMA busy_timeout = ${options.timeout};`;
   const gate = new DatabaseSync(join(root, LOCK));
   try {
     gate.exec(`${busy} PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE;`);
@@ -211,6 +226,9 @@ async function ownership(root: string, locked: boolean): Promise<Ownership> {
   }
   if (length < 100) return 'corrupt';
   const header = await readHeader(join(root, INDEX));
+  if (header.length > 100) {
+    throw new OperationError('WRITE_FAILED', 'インデックスのヘッダー読み取り結果が 100 バイトを超えました。', { path: INDEX });
+  }
   if (header.length < 100 || !header.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) {
     return 'corrupt';
   }
@@ -222,15 +240,12 @@ async function ownership(root: string, locked: boolean): Promise<Ownership> {
   return 'owned';
 }
 
-async function binaryOutput(file: string, args: string[]): Promise<Buffer> {
-  const { promise, resolve } = Promise.withResolvers<Error | null>();
-  const child = execFile(file, args, { encoding: 'buffer' }, resolve);
-  const chunks: Buffer[] = [];
-  child.stdout!.on('data', (chunk: Buffer) => chunks.push(chunk));
+function binaryOutput(file: string, args: string[], options: { env?: Environment } = {}): Promise<Buffer> {
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
+  const child = execFile(file, args, { encoding: 'buffer', ...options },
+    (error, stdout) => error ? reject(error) : resolve(stdout));
   child.stdin?.end();
-  const error = await promise;
-  if (error) throw error;
-  return Buffer.concat(chunks);
+  return promise;
 }
 
 async function readHeader(path: string): Promise<Buffer> {
@@ -257,6 +272,9 @@ async function readHeader(path: string): Promise<Buffer> {
       // dd が使えない環境でも、最後の Node プロセスの読み取りエラーは呼び出し側へ返す。
     }
   }
+  // プリロードの標準出力がヘッダーに混ざると、別用途の DB を破損と誤認する。
+  const nodeEnv = { ...env };
+  delete nodeEnv.NODE_OPTIONS;
   return binaryOutput(execPath, [
     '--no-warnings',
     '-e',
@@ -273,7 +291,7 @@ async function readHeader(path: string): Promise<Buffer> {
        process.stdout.write(data.subarray(0, offset));
      } finally { fs.closeSync(fd); }`,
     path,
-  ]);
+  ], { env: nodeEnv });
 }
 
 type Session = {
@@ -318,9 +336,15 @@ async function rebuild(root: string, temporary: string, session: Session): Promi
     await publish(root, path);
     return files;
   } catch (error) {
+    const leftovers: string[] = [];
     for (const suffix of ['', ...SIDECARS]) {
-      if ((await size(root, temporary + suffix)) !== undefined) await unlink(path + suffix);
+      try {
+        if ((await size(root, temporary + suffix)) !== undefined) await unlink(path + suffix);
+      } catch {
+        leftovers.push(path + suffix);
+      }
     }
+    if (leftovers.length) throw synchronizationError(error, { leftovers });
     throw error;
   }
 }
@@ -419,10 +443,11 @@ const DDL = [
 function validSchema(db: DatabaseSync): boolean {
   if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) return false;
   // 未知の CHECK 式を integrity_check に実行させない。
-  const schema = readRows(db.prepare('SELECT name, CAST(sql AS BLOB) AS sql FROM sqlite_schema'))
-    .filter(({ name }) => !String(name).startsWith('sqlite_'));
+  const schema = readRows(db.prepare('SELECT CAST(name AS BLOB) AS name, CAST(sql AS BLOB) AS sql FROM sqlite_schema'));
   const expected = new Set(DDL);
-  for (const { sql } of schema) {
+  for (const { name, sql } of schema) {
+    if (typeof name !== 'string' || name.includes('\0')) return false;
+    if (name.startsWith('sqlite_')) continue;
     if (typeof sql !== 'string' || !expected.delete(sql)) return false;
   }
   if (expected.size !== 0) return false;
@@ -433,7 +458,7 @@ function validSchema(db: DatabaseSync): boolean {
 }
 
 function records(facts: FileFacts) {
-  const { path, tier, category, categoryRank, sha256, ownerFeatureId, metadataJson } = facts;
+  const { path, tier, category, categoryRank, sha256, ownerFeatureId, metadata } = facts;
   return {
     file: {
       path,
@@ -442,7 +467,7 @@ function records(facts: FileFacts) {
       category_rank: categoryRank,
       sha256,
       owner_feature_id: ownerFeatureId,
-      metadata_json: metadataJson,
+      metadata_json: tier === 1 ? JSON.stringify(metadata) : null,
       diagnostics_json: JSON.stringify(facts.diagnostics),
     },
     definitions: facts.definitions.map(({ id, kind, featureId, line, pointer }, ordinal) => ({
@@ -558,6 +583,15 @@ function load(db: DatabaseSync): ReadonlyMap<string, FileFacts> | undefined {
 function restoreVerifiedRows(rows: ReturnType<typeof records>): FileFacts | undefined {
   const { file, definitions } = rows;
   try {
+    const diagnostics: unknown = JSON.parse(file.diagnostics_json);
+    if (!validDiagnostics(diagnostics, file.path)) return undefined;
+    if ((file.tier === 1) !== (file.metadata_json !== null)) return undefined;
+    let metadata: FileMetadata = {};
+    if (file.metadata_json !== null) {
+      const value: unknown = JSON.parse(file.metadata_json);
+      if (!validMetadata(value, file.path)) return undefined;
+      metadata = value;
+    }
     const edges = [];
     for (const edge of rows.edges) {
       const targetId: unknown = JSON.parse(edge.target_id_json);
@@ -580,8 +614,8 @@ function restoreVerifiedRows(rows: ReturnType<typeof records>): FileFacts | unde
       categoryRank: file.category_rank,
       sha256: file.sha256,
       ownerFeatureId: file.owner_feature_id,
-      metadataJson: file.metadata_json,
-      diagnostics: JSON.parse(file.diagnostics_json),
+      metadata,
+      diagnostics,
       definitions: definitions.map(({ id, kind, feature_id, line, pointer }) => ({
         id, kind, featureId: feature_id, line, pointer,
       })),

@@ -1,5 +1,5 @@
 import { finished, type Writable } from 'node:stream';
-import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
+import { parseArgs, type ParseArgsOptionsType } from 'node:util';
 import { OperationError, type ErrorDetails } from '@veridia/core';
 import { isValidId } from '@veridia/schema';
 import type { CliContext, Command, CommandOptions } from './command.ts';
@@ -12,17 +12,22 @@ const EXIT_USAGE = 2;
 export const EXIT_FAILURE = 3;
 
 const JSON_OPTION = { json: { type: 'boolean' } } as const;
-const SCOPE_OPTION = { scope: { type: 'string' } } as const;
-const ALL_OPTIONS = { ...JSON_OPTION, ...SCOPE_OPTION };
 
+type OptionDefinitions = Record<string, { readonly type: ParseArgsOptionsType }>;
 type NamedCommand = {
   readonly name: string;
   readonly run: Command;
-  readonly options?: typeof SCOPE_OPTION;
+  readonly options?: Readonly<OptionDefinitions>;
 };
 type Streams = Pick<CliContext, 'stdout' | 'stderr'>;
 type Request = { readonly json: boolean; readonly command: string | null };
 type Cli = (argv: readonly string[], context: CliContext) => Promise<number>;
+
+const COMMANDS: readonly NamedCommand[] = [
+  { name: 'init', run: initCommand },
+  { name: 'check', run: checkCommand, options: { scope: { type: 'string' } } },
+  { name: 'status', run: statusCommand },
+];
 
 /** コマンドの表から CLI を作る。できた CLI は例外を投げず、どの失敗も終了コードで返す。 */
 export function createCli(commands: readonly NamedCommand[]): Cli {
@@ -30,13 +35,15 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
     // 取り出すたびに答えが変わる context でも、始めに見張った出力先だけを使う。
     const streams = attempt(() => ({ stdout: context.stdout, stderr: context.stderr }));
     if (!streams) return EXIT_FAILURE;
-    const json = wantsJsonOutput(argv);
+    let json = false;
     let command: string | null = null;
     // 出力先は、コマンドが動いている間に壊れることもある。
     const watches: (() => void)[] = [];
     try {
+      const candidate = findCommand(commands, argv);
+      json = wantsJsonOutput(argv, candidate);
       for (const stream of Object.values(streams)) watches.push(watch(stream, () => {}));
-      const { name, run, options } = selectCommand(commands, argv);
+      const { name, run, options } = selectCommand(commands, argv, candidate.command);
       command = name;
       const { exitCode, data, text } = await run(context, options);
       const output = json ? JSON.stringify({ ok: exitCode === 0, command, data }) : text;
@@ -49,18 +56,26 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
   };
 }
 
-export const runCli = createCli([
-  { name: 'init', run: initCommand },
-  { name: 'check', run: checkCommand, options: SCOPE_OPTION },
-  { name: 'status', run: statusCommand },
-]);
+export const runCli = createCli(COMMANDS);
 
-export function wantsJsonOutput(argv: readonly string[]): boolean {
+function findCommand(commands: readonly NamedCommand[], argv: readonly string[]) {
+  const allOptions: OptionDefinitions = { ...JSON_OPTION };
+  for (const { options } of commands) Object.assign(allOptions, options);
+  const { positionals } = parseCommandArgs([...argv], allOptions, false);
+  const command = commands.find(({ name }) => name === positionals[0]);
+  return { command, allOptions };
+}
+
+export function wantsJsonOutput(
+  argv: readonly string[],
+  { command, allOptions } = findCommand(COMMANDS, argv),
+): boolean {
+  const options = command ? command.options : allOptions;
   let expectsValue = false;
   for (const arg of argv) {
     if (arg === '--') break;
     if (!expectsValue && arg === '--json') return true;
-    expectsValue = !expectsValue && arg === '--scope';
+    expectsValue = !expectsValue && arg.startsWith('--') && options?.[arg.slice(2)]?.type === 'string';
   }
   return false;
 }
@@ -105,13 +120,11 @@ function describeFailure(error: unknown, { json, command }: Request): Failure {
 function selectCommand(
   commands: readonly NamedCommand[],
   argv: readonly string[],
+  command: NamedCommand | undefined,
 ): { readonly name: string; readonly run: Command; readonly options: CommandOptions } {
-  const args = [...argv];
-  const first = parseCommandArgs(args, ALL_OPTIONS, false);
-  const command = commands.find(({ name }) => name === first.positionals[0]);
   const { positionals, values, tokens } = parseCommandArgs(
-    args,
-    command?.options ? ALL_OPTIONS : JSON_OPTION,
+    [...argv],
+    { ...command?.options, ...JSON_OPTION },
     true,
   );
   if (!command || positionals.length > 1) {
@@ -121,14 +134,15 @@ function selectCommand(
   if (tokens.filter((token) => token.kind === 'option' && token.name === 'scope').length > 1) {
     throw new OperationError('USAGE', '--scope は一度だけ指定できます。');
   }
-  const scope = values['scope'];
+  const { json: _json, ...options } = values;
+  const scope = options['scope'];
   if (scope !== undefined && (typeof scope !== 'string' || !isValidId(scope, 'feature'))) {
     throw new OperationError('USAGE', '--scope には有効な FEAT-* の ID を指定してください。');
   }
-  return { name: command.name, run: command.run, options: scope === undefined ? {} : { scope } };
+  return { name: command.name, run: command.run, options };
 }
 
-function parseCommandArgs(args: string[], options: ParseArgsOptionsConfig, strict: boolean) {
+function parseCommandArgs(args: string[], options: OptionDefinitions, strict: boolean) {
   try {
     return parseArgs({ args, options, strict, allowPositionals: true, tokens: true });
   } catch (error) {

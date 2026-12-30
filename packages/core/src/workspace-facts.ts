@@ -4,6 +4,7 @@ import {
   computeRiskLevel,
   DESIGN_MODES,
   evaluateRisk,
+  isNonBlankString,
   isRevisitAt,
   isRiskLevel,
   isRiskScore,
@@ -30,6 +31,7 @@ import {
   type SchemaProblem,
   type TailoringProfile,
 } from '@veridia/schema';
+import type { FileSnapshot } from './artifact-store.ts';
 import type { ManagedPath } from './managed-path.ts';
 import { parseFrontmatterBytes, parseYamlBytes } from './yaml-parser.ts';
 
@@ -78,14 +80,20 @@ export type IndexedArtifactHash = {
   readonly sha256: string;
 };
 
-export type FileInput = IndexedArtifactHash & {
+export const TIER2_CATEGORIES = ['proofs', 'briefs', 'specs'] as const;
+
+export type FileCategory =
+  | { readonly tier: 1; readonly category: Category }
+  | { readonly tier: 2; readonly category: (typeof TIER2_CATEGORIES)[number] };
+
+export type FileInput = Pick<IndexedArtifactHash, 'path' | 'sha256'> & FileCategory & {
   readonly categoryRank: number;
   readonly bytes: Uint8Array;
 };
 
 type Definition = {
   readonly id: string;
-  readonly kind: string;
+  readonly kind: DefinitionKind;
   readonly featureId: string | null;
   readonly line: number;
   readonly pointer: string;
@@ -96,7 +104,7 @@ type TraceEdge = {
   readonly sourceFeatureId: string | null;
   readonly relation: string;
   readonly targetId: string;
-  readonly expectedKind: string;
+  readonly expectedKind: ReferenceKind;
   readonly checkCrossRef: boolean;
   readonly line: number;
   readonly pointer: string;
@@ -105,7 +113,7 @@ type TraceEdge = {
 export type FileFacts = IndexedArtifactHash & {
   readonly categoryRank: number;
   readonly ownerFeatureId: string | null;
-  readonly metadataJson: string | null;
+  readonly metadata: FileMetadata;
   readonly diagnostics: readonly Diagnostic[];
   readonly definitions: readonly Definition[];
   readonly edges: readonly TraceEdge[];
@@ -142,6 +150,16 @@ type DefinitionKind =
   | 'decisionGate1'
   | 'decisionOther'
   | 'defect';
+
+type ReferenceKind =
+  | 'feature'
+  | 'externalSession'
+  | 'requirement'
+  | 'risk'
+  | 'defeater'
+  | 'decisionGate1'
+  | 'question'
+  | 'incompleteness';
 
 const SINGLE_PARSERS: Readonly<
   Record<Exclude<Category, 'features'>, (raw: unknown) => Parsed<unknown>>
@@ -231,7 +249,7 @@ export function extractFile(input: FileInput): FileFacts {
   let owner: string | null = null;
 
   if (hash.tier === 1) {
-    const category = hash.category as Category;
+    const { category } = hash;
     const yaml =
       category === 'exploratory'
         ? parseFrontmatterBytes(bytes, STRICT_INTEGER_YAML_OPTIONS)
@@ -277,7 +295,7 @@ export function extractFile(input: FileInput): FileFacts {
   return {
     ...hash,
     ownerFeatureId: owner,
-    metadataJson: hash.tier === 1 ? JSON.stringify(metadata) : null,
+    metadata,
     diagnostics,
     definitions,
     edges,
@@ -295,6 +313,43 @@ type Document = {
   edges: TraceEdge[];
   metadata: FileMetadata;
 };
+
+export function extractDuplicateWarning({ path, bytes }: FileSnapshot): RevisitAtWarning | undefined {
+  if (bytes === undefined) return;
+  const yaml = parseYamlBytes(bytes, STRICT_INTEGER_YAML_OPTIONS);
+  if (!yaml.ok) return;
+  const { value: raw, lines } = yaml.document;
+  if (!isPlainRecord(raw) || raw.schemaVersion !== SCHEMA_VERSION) return;
+  return revisitWarning(
+    { path, raw, lines, owner: validId(raw.feature, 'feature') },
+    validId(raw.id, 'incompleteness'),
+  );
+}
+
+function revisitWarning(
+  { path, raw, lines, owner }: Pick<Document, 'path' | 'raw' | 'lines' | 'owner'>,
+  id: string | null,
+): RevisitAtWarning | undefined {
+  const { status, revisitAt } = raw;
+  if (
+    id === null ||
+    owner === null ||
+    (status !== 'approved' && status !== 'proposed') ||
+    typeof revisitAt !== 'string' ||
+    !isRevisitAt(revisitAt)
+  ) return;
+  return {
+    code: 'revisit_at_due',
+    id,
+    feature: owner,
+    status,
+    revisitAt,
+    path,
+    line: resolveLine(lines, '/revisitAt'),
+    pointer: '/revisitAt',
+    message: '再評価期限に達しました',
+  };
+}
 
 function collect(doc: Document): void {
   const { path, category, raw, lines, owner, definitions, edges, diagnostics, metadata } = doc;
@@ -314,15 +369,7 @@ function collect(doc: Document): void {
     value: unknown,
     base: string,
     relation: string,
-    expectedKind:
-      | 'feature'
-      | 'externalSession'
-      | 'requirement'
-      | 'risk'
-      | 'defeater'
-      | 'decisionGate1'
-      | 'question'
-      | 'incompleteness',
+    expectedKind: ReferenceKind,
     enabled = true,
   ): void {
     const scalar =
@@ -390,7 +437,7 @@ function collect(doc: Document): void {
       define(owner, 'feature', '/featureId');
       metadata.feature = {
         featureId: owner,
-        title: typeof raw.title === 'string' ? raw.title : null,
+        title: typeof raw.title === 'string' && isNonBlankString(raw.title) ? raw.title : null,
         tailoring: tailoring ?? null,
         risks: countRisks(raw.requirements),
       };
@@ -414,9 +461,10 @@ function collect(doc: Document): void {
       if (!isDesignMode(mode)) continue;
       modes.add(mode);
       if (external) {
-        if (typeof externalCharter !== 'string') continue;
+        const charter = validId(externalCharter, 'session');
+        if (charter === null) continue;
         metadata.externalCharters ??= [];
-        metadata.externalCharters.push(externalCharter);
+        metadata.externalCharters.push(charter);
         whenResolved(
           [`${base}/externalCharter`],
           diagnostic(
@@ -429,12 +477,10 @@ function collect(doc: Document): void {
       }
       define(id, exploratory ? 'inlineSession' : 'model', `${base}/id`);
       let body: unknown;
-      let label: string = mode;
       if (exploratory) {
         if (id === null) continue;
         inlineCharters.add(id);
         body = isPlainRecord(raw.exploratoryCharters) ? raw.exploratoryCharters[id] : undefined;
-        label = `exploratory-sbtm（${id}）`;
       } else {
         body = mode === 'formal-z3-mr' ? raw.formalModel : raw.structuredModel;
       }
@@ -443,7 +489,9 @@ function collect(doc: Document): void {
           ? diagnostic(
               'design_model_missing',
               modePointer,
-              `${label} に対応する${exploratory ? 'チャーター' : 'モデル'}本体がありません`,
+              exploratory
+                ? `exploratory-sbtm（${id}）に対応するチャーター本体がありません`
+                : `${mode} に対応するモデル本体がありません`,
             )
           : diagnostic(
               'design_mode_unimplemented',
@@ -561,25 +609,6 @@ function collect(doc: Document): void {
   if (category === 'questions' && raw.status === 'open') metadata.openQuestion = true;
   if (category === 'incompleteness') {
     reference(id, raw.defeaters, '', 'defeaters', 'defeater', raw.scope !== 'plan');
-    const { status, revisitAt } = raw;
-    if (
-      id !== null &&
-      owner !== null &&
-      (status === 'approved' || status === 'proposed') &&
-      typeof revisitAt === 'string' &&
-      isRevisitAt(revisitAt)
-    ) {
-      metadata.revisit = {
-        code: 'revisit_at_due',
-        id,
-        feature: owner,
-        status,
-        revisitAt,
-        path,
-        line: resolveLine(lines, '/revisitAt'),
-        pointer: '/revisitAt',
-        message: '再評価期限に達しました',
-      };
-    }
+    metadata.revisit = revisitWarning(doc, id);
   }
 }

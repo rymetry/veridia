@@ -5,19 +5,28 @@ type Host = Pick<typeof process, 'argv' | 'cwd' | 'env' | 'stdin' | 'stdout' | '
   exitCode?: number | string | null | undefined;
 };
 
-let sqliteWarningSuppressed = false;
+const SQLITE_WARNING = 'SQLite is an experimental feature and might change at any time';
+const warningFilters = new WeakSet<typeof process.emitWarning>();
+
+function isSqliteWarning(warning: string | Error, type: unknown): boolean {
+  // Node は Error が渡されたとき、第2引数より Error 自身の name を優先する。
+  if (warning instanceof Error) {
+    return warning.message === SQLITE_WARNING && warning.name === 'ExperimentalWarning';
+  }
+  if (warning !== SQLITE_WARNING) return false;
+  return type === 'ExperimentalWarning' || (
+    typeof type === 'object' && type !== null && 'type' in type && type.type === 'ExperimentalWarning'
+  );
+}
 
 function suppressSqliteWarning(): void {
-  if (sqliteWarningSuppressed) return;
   const emitWarning = process.emitWarning;
+  if (warningFilters.has(emitWarning)) return;
   process.emitWarning = function (this: typeof process, warning: string | Error, ...args: unknown[]) {
-    if (
-      warning === 'SQLite is an experimental feature and might change at any time' &&
-      args[0] === 'ExperimentalWarning'
-    ) return;
+    if (isSqliteWarning(warning, args[0])) return;
     Reflect.apply(emitWarning, this, [warning, ...args]);
   };
-  sqliteWarningSuppressed = true;
+  warningFilters.add(process.emitWarning);
 }
 
 /** 実際のプロセスと runCli をつなぐ。作業ディレクトリや端末がなくなっているときの例外も、ここで終了コードにする。 */

@@ -12,8 +12,11 @@ import { PROJECT_FILE, type ArtifactDirectory } from './layout.ts';
 import { managedPath } from './managed-path.ts';
 import { OperationError } from './operation-error.ts';
 import {
+  extractDuplicateWarning,
   extractFile,
+  TIER2_CATEGORIES,
   type Diagnostic,
+  type FileCategory,
   type FileCounts,
   type FileFacts,
   type FileInput,
@@ -89,7 +92,7 @@ export type WorkspaceStatus = {
 export type WorkspaceScan = {
   readonly files: readonly FileInput[];
   readonly walkDiagnostics: readonly Diagnostic[];
-  readonly duplicates: ReadonlySet<string>;
+  readonly duplicateWarnings: readonly WorkspaceWarning[];
 };
 
 type DirectorySpec = {
@@ -107,7 +110,6 @@ const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
   { category: 'decisions', directory: 'qa/decisions', pattern: /^GATE.*\.yaml$/ },
   { category: 'defects', directory: 'qa/defects', pattern: /^BUG-.*\.yaml$/ },
 ];
-const TIER2_CATEGORIES = ['proofs', 'briefs', 'specs'] as const;
 
 function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -129,13 +131,13 @@ function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
 export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceScan> {
   const files: FileInput[] = [];
   const diagnostics: Diagnostic[] = [];
-  const duplicates = new Set<string>();
+  const duplicateWarnings: WorkspaceWarning[] = [];
 
-  function add(snapshot: FileSnapshot, tier: 1 | 2, category: string, categoryRank: number): void {
+  function add(snapshot: FileSnapshot, kind: FileCategory, categoryRank: number): void {
     const { path, bytes } = snapshot;
     if (bytes === undefined) return;
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    files.push({ path, tier, category, categoryRank, bytes, sha256 });
+    files.push({ path, ...kind, categoryRank, bytes, sha256 });
   }
 
   let projectSnapshot: FileSnapshot | undefined;
@@ -173,7 +175,7 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
         message: `${PROJECT_FILE} が見つかりません`,
       });
     } else {
-      add(projectSnapshot, 1, 'project', 0);
+      add(projectSnapshot, { tier: 1, category: 'project' }, 0);
     }
   }
 
@@ -200,7 +202,7 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
     }
 
     const sortedFiles = [...snapshot.files].sort(compareCodeUnit);
-    const firstByLower = new Map<string, string>();
+    const lastByLower = new Map<string, string>();
 
     for (const file of sortedFiles) {
       const name = file.slice(spec.directory.length + 1);
@@ -217,8 +219,9 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
 
       // mutator-disable-next-line MethodExpression: 管理パスは ASCII のため、大文字にそろえても重複判定は変わらない。
       const lower = file.toLowerCase();
-      const first = firstByLower.get(lower);
-      if (first !== undefined) {
+      const previous = lastByLower.get(lower);
+      lastByLower.set(lower, file);
+      if (previous !== undefined) {
         diagnostics.push({
           code: 'unexpected_file',
           path: file,
@@ -226,31 +229,30 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
           pointer: '',
           message: '大文字と小文字だけが違う重複ファイル名です',
         });
-        if (first === file) continue;
-        duplicates.add(file);
-      } else {
-        firstByLower.set(lower, file);
+        if (previous !== file && spec.category === 'incompleteness') {
+          const warning = extractDuplicateWarning(await reader.read(file));
+          if (warning) duplicateWarnings.push(warning);
+        }
+        continue;
       }
-      // 後順位のファイルも期限警告と、先頭が消えた後の再判定に必要。
-      add(await reader.read(file), 1, spec.category, index + 1);
+      add(await reader.read(file), { tier: 1, category: spec.category }, index + 1);
     }
   }
 
   for (const [index, category] of TIER2_CATEGORIES.entries()) {
     const snapshot = await reader.list(`qa/generated/${category}`);
     for (const file of [...snapshot.files].sort(compareCodeUnit)) {
-      add(await reader.read(file), 2, category, TIER1_DIRECTORIES.length + index + 1);
+      add(await reader.read(file), { tier: 2, category }, TIER1_DIRECTORIES.length + index + 1);
     }
   }
-  return { files, walkDiagnostics: diagnostics, duplicates };
+  return { files, walkDiagnostics: diagnostics, duplicateWarnings };
 }
 
-type Document = FileFacts & { readonly metadata: FileMetadata };
 type Definition = FileFacts['definitions'][number] & { readonly path: string };
 type ReferenceTarget = Pick<Definition, 'kind' | 'featureId'>;
 
 function collectDefinitions(
-  docs: readonly Document[],
+  docs: readonly FileFacts[],
   scope: string | null,
   included: ReadonlySet<string>,
 ) {
@@ -306,7 +308,7 @@ function collectDefinitions(
 }
 
 function judgeCrossReferences(
-  doc: Document,
+  doc: FileFacts,
   byExact: ReadonlyMap<string, ReferenceTarget>,
   declaredCharters: ReadonlySet<string>,
 ): Diagnostic[] {
@@ -366,7 +368,7 @@ function judgeCrossReferences(
   return diagnostics;
 }
 
-function inboundDiagnosticPointers(doc: Document, targetsScope: (id: string) => boolean) {
+function inboundDiagnosticPointers(doc: FileFacts, targetsScope: (id: string) => boolean) {
   const pointers = new Set<string>();
   for (const edge of doc.edges) {
     if (!targetsScope(edge.targetId)) continue;
@@ -380,36 +382,35 @@ function inboundDiagnosticPointers(doc: Document, targetsScope: (id: string) => 
   return pointers;
 }
 
-function inspect(scan: WorkspaceScan, files: readonly FileFacts[], options: CheckOptions) {
-  const { scope = null, now } = options;
-  if (scope !== null && (typeof scope !== 'string' || !isValidId(scope, 'feature'))) {
+export function checkScope(scope: string | undefined): string | null {
+  if (scope === undefined) return null;
+  if (typeof scope !== 'string' || !isValidId(scope, 'feature')) {
     throw new OperationError('USAGE', 'スコープには機能 ID を指定してください');
   }
-  const nowMs = now?.getTime();
-  if (now !== undefined && !Number.isSafeInteger(nowMs)) {
+  return scope;
+}
+
+export function clockTime(now: Date): number {
+  const nowMs = now instanceof Date ? now.getTime() : NaN;
+  if (!Number.isSafeInteger(nowMs)) {
     throw new OperationError('USAGE', '基準時刻が不正です');
   }
+  return nowMs;
+}
 
-  const warnings: WorkspaceWarning[] = [];
-  const docs: Document[] = [];
+type Inspection = { readonly scope: string | null; readonly nowMs: number | undefined };
+
+function inspect(scan: WorkspaceScan, files: readonly FileFacts[], { scope, nowMs }: Inspection) {
+  const candidates = [...scan.duplicateWarnings];
+  const docs: FileFacts[] = [];
   const features = new Set<string>();
   const declaredCharters = new Set<string>();
   let unidentified = scan.walkDiagnostics.some(({ path }) => path.startsWith('qa/features/'));
   for (const file of files) {
     if (file.tier !== 1) continue;
-    const metadata: FileMetadata = JSON.parse(file.metadataJson!);
-    const warning = metadata.revisit;
-    if (
-      warning &&
-      nowMs !== undefined &&
-      (scope === null || warning.feature === scope) &&
-      isRevisitAtDue(warning.revisitAt, nowMs)
-    ) {
-      // 期限警告は incompleteness の走査順（パス昇順）で、1ファイルにつき最大1件。
-      warnings.push(warning);
-    }
-    if (scan.duplicates.has(file.path)) continue;
-    docs.push({ ...file, metadata });
+    const { metadata } = file;
+    if (metadata.revisit) candidates.push(metadata.revisit);
+    docs.push(file);
     if (file.category === 'features') {
       if (file.ownerFeatureId === null) unidentified = true;
       else {
@@ -455,13 +456,18 @@ function inspect(scan: WorkspaceScan, files: readonly FileFacts[], options: Chec
     }
   }
   diagnostics.sort(compareDiagnostics);
+  const warnings = candidates.filter((warning) =>
+    nowMs !== undefined &&
+    (scope === null || warning.feature === scope) &&
+    isRevisitAtDue(warning.revisitAt, nowMs),
+  ).sort((a, b) => compareCodeUnit(a.path, b.path));
   return { docs, result: { scope, checked, diagnostics, warnings } };
 }
 
 export function evaluateWorkspace(
   scan: WorkspaceScan,
   files: readonly FileFacts[],
-  options: CheckOptions,
+  options: Inspection,
 ): CheckResult {
   return inspect(scan, files, options).result;
 }
@@ -470,8 +476,10 @@ export async function checkWorkspace(
   reader: ArtifactReader,
   options: CheckOptions = {},
 ): Promise<CheckResult> {
+  const scope = checkScope(options.scope);
+  const nowMs = options.now === undefined ? undefined : clockTime(options.now);
   const scan = await scanWorkspace(reader);
-  return evaluateWorkspace(scan, scan.files.map(extractFile), options);
+  return evaluateWorkspace(scan, scan.files.map(extractFile), { scope, nowMs });
 }
 
 function gateStatus(recorded: RecordedDecisionCounts): GateStatus {
@@ -481,12 +489,12 @@ function gateStatus(recorded: RecordedDecisionCounts): GateStatus {
 export function summarizeWorkspace(
   scan: WorkspaceScan,
   files: readonly FileFacts[],
-  now: Date,
+  nowMs: number,
 ): WorkspaceStatus {
   const {
     docs,
     result: { diagnostics, warnings },
-  } = inspect(scan, files, { now });
+  } = inspect(scan, files, { scope: null, nowMs });
   const project: ProjectFileStatus = diagnostics.some((item) => item.code === 'project_missing')
     ? 'missing'
     : diagnostics.some(({ path }) => path.toLowerCase() === PROJECT_FILE)
