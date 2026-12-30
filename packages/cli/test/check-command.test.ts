@@ -291,6 +291,36 @@ test('check reports exact JSON and text for a failing workspace with determinist
   expect(lines).toHaveLength(6);
 });
 
+test('check keeps syntax errors and an independent High risk in the same report', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, {
+    'qa/project.yaml': VALID_PROJECT,
+    'qa/features/duplicate.yaml': 'a: 1\na: 2\n',
+    'qa/features/empty.yaml': '# comment only\n',
+    'qa/features/risk.yaml': [
+      'schemaVersion: 1',
+      'featureId: FEAT-risk',
+      'title: 決済',
+      'watchPaths: [src/payment]',
+      'tailoring: light-brief',
+      'requirements: [{id: REQ-pay, summary: 決済する, risk: {impact: 5, probability: 2}}]',
+      '\n'.repeat(130_000),
+    ].join('\n'),
+  });
+
+  expect(await run(cwd, 'check')).toEqual({
+    code: 1,
+    stderr: '',
+    stdout: [
+      '検査件数\tproject=1 features=3 exploratory=0 questions=0 defects=0 incompleteness=0 decisions=0',
+      'qa/features/duplicate.yaml:2\tyaml_syntax\t\tマッピングのキーが重複しています',
+      'qa/features/empty.yaml:1\tyaml_syntax\t\tYAML ファイルが空です',
+      'qa/features/risk.yaml:5\tlight_brief_with_high_risk\t/tailoring\tHigh リスクの要求を含む機能では light-brief を選択できません',
+      '',
+    ].join('\n'),
+  });
+});
+
 test('init followed immediately by check reports the 4 missing fields of qa/project.yaml', async () => {
   const cwd = await emptyWorkspace();
   expect((await run(cwd, 'init')).code).toBe(0);
