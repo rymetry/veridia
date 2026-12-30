@@ -113,10 +113,14 @@ function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function lineOrder({ line }: Diagnostic): number {
+  return line ?? -1;
+}
+
 function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
   return (
     compareCodeUnit(a.path, b.path) ||
-    (a.line ?? -1) - (b.line ?? -1) ||
+    lineOrder(a) - lineOrder(b) ||
     compareCodeUnit(a.pointer, b.pointer) ||
     compareCodeUnit(a.code, b.code)
   );
