@@ -1,9 +1,37 @@
 import * as z from 'zod/mini';
-import { ID_PREFIXES, isNonBlankString, isValidId, type IdKind } from './identifiers.ts';
-import { joinPointer, SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
+import {
+  ID_PREFIXES,
+  isIsoDate,
+  isIsoTimestampWithTimezone,
+  isNonBlankString,
+  isRevisitAt,
+  isSha256Hex,
+  isValidId,
+  type IdKind,
+} from './identifiers.ts';
+import {
+  joinPointer,
+  SCHEMA_PROBLEM_CODES,
+  SCHEMA_VERSION,
+  type Parsed,
+  type SchemaProblem,
+  type SchemaProblemCode,
+} from './problems.ts';
+
+const SCHEMA_PROBLEM_CODE_SET: ReadonlySet<unknown> = new Set<string>(SCHEMA_PROBLEM_CODES);
+
+interface RelativeProblem {
+  readonly code: SchemaProblemCode;
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+}
 
 export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function expectedPrefixLabel(kind: IdKind): string {
+  return ID_PREFIXES[kind].join(' または ');
 }
 
 export function checkSchemaVersion(
@@ -17,6 +45,48 @@ export function checkSchemaVersion(
     };
   }
   return undefined;
+}
+
+export function findUnknownKeyProblems(
+  record: Readonly<Record<string, unknown>>,
+  knownKeys: ReadonlySet<string>,
+  parentPath: readonly (string | number)[] = [],
+): readonly SchemaProblem[] {
+  const problems: SchemaProblem[] = [];
+  for (const key of Object.keys(record)) {
+    if (!knownKeys.has(key)) {
+      problems.push({
+        code: 'unknown_key',
+        pointer: joinPointer([...parentPath, key]),
+        message: `未定義のキーです: ${key}`,
+      });
+    }
+  }
+  return problems;
+}
+
+export function addCustomProblem(
+  ctx: z.core.$RefinementCtx<unknown>,
+  code: SchemaProblemCode,
+  message: string,
+  path?: readonly (string | number)[],
+): void {
+  ctx.addIssue({
+    code: 'custom',
+    message,
+    ...(path === undefined ? {} : { path: [...path] }),
+    ...(code === 'invalid_value' ? {} : { params: { problemCode: code } }),
+  });
+}
+
+function extractProblemCode(issue: z.core.$ZodIssue): SchemaProblemCode {
+  if (issue.code === 'custom' && isPlainRecord(issue.params)) {
+    const candidate = issue.params.problemCode;
+    if (SCHEMA_PROBLEM_CODE_SET.has(candidate)) {
+      return candidate as SchemaProblemCode;
+    }
+  }
+  return 'invalid_value';
 }
 
 export function issuesToProblems(issues: readonly z.core.$ZodIssue[]): readonly SchemaProblem[] {
@@ -34,7 +104,7 @@ export function issuesToProblems(issues: readonly z.core.$ZodIssue[]): readonly 
       continue;
     }
     problems.push({
-      code: 'invalid_value',
+      code: extractProblemCode(issue),
       pointer: joinPointer(base),
       message: issue.message,
     });
@@ -42,7 +112,16 @@ export function issuesToProblems(issues: readonly z.core.$ZodIssue[]): readonly 
   return problems;
 }
 
-export function parseWithVersionedSchema<T>(raw: unknown, schema: z.ZodMiniType<T>): Parsed<T> {
+export function omitUndefinedProperties<T extends object>(value: T): T {
+  const entries = Object.entries(value).filter(([, entryValue]) => entryValue !== undefined);
+  return Object.fromEntries(entries) as T;
+}
+
+export function parseWithVersionedSchema<T>(
+  raw: unknown,
+  schema: z.ZodMiniType<T>,
+  extraChecks?: (record: Readonly<Record<string, unknown>>) => readonly SchemaProblem[],
+): Parsed<T> {
   if (!isPlainRecord(raw)) {
     return {
       ok: false,
@@ -60,8 +139,13 @@ export function parseWithVersionedSchema<T>(raw: unknown, schema: z.ZodMiniType<
     return { ok: false, problems: [versionProblem] };
   }
   const parsed = schema.safeParse(raw);
+  // Zod は項目レベルの型エラーがあるとオブジェクトレベルの superRefine を実行しないため、独立した横断検査は別段で実行する。
+  const extraProblems = extraChecks === undefined ? [] : extraChecks(raw);
   if (!parsed.success) {
-    return { ok: false, problems: issuesToProblems(parsed.error.issues) };
+    return { ok: false, problems: [...issuesToProblems(parsed.error.issues), ...extraProblems] };
+  }
+  if (extraProblems.length > 0) {
+    return { ok: false, problems: extraProblems };
   }
   return { ok: true, value: parsed.data };
 }
@@ -71,8 +155,226 @@ export function nonBlankStringSchema() {
 }
 
 export function idSchema(kind: IdKind) {
-  const expected = ID_PREFIXES[kind].join(' または ');
+  const expected = expectedPrefixLabel(kind);
   return z
     .string()
     .check(z.refine((value) => isValidId(value, kind), `${expected} で始まる識別子が必要です`));
+}
+
+export function isoDateSchema() {
+  return z.string().check(z.refine(isIsoDate, 'YYYY-MM-DD 形式の有効な日付が必要です'));
+}
+
+export function isoTimestampSchema() {
+  return z
+    .string()
+    .check(z.refine(isIsoTimestampWithTimezone, 'タイムゾーン付き ISO 8601 日時が必要です'));
+}
+
+export function revisitAtSchema() {
+  return z
+    .string()
+    .check(z.refine(isRevisitAt, 'YYYY-MM-DD またはタイムゾーン付き ISO 8601 日時が必要です'));
+}
+
+export function nonNegativeIntSchema() {
+  return z.int().check(z.gte(0, { abort: true, error: '0 以上の整数である必要があります' }));
+}
+
+export function validateRequiredScalarRef(
+  value: unknown,
+  kind: IdKind,
+  pointer: string,
+): SchemaProblem | undefined {
+  if (value === undefined || value === '') {
+    return {
+      code: 'traceability_bypass',
+      pointer,
+      message: `必須の参照（${expectedPrefixLabel(kind)}）が未指定または空です`,
+    };
+  }
+  if (typeof value !== 'string') {
+    return {
+      code: 'invalid_value',
+      pointer,
+      message: '文字列である必要があります',
+    };
+  }
+  if (!isValidId(value, kind)) {
+    return {
+      code: 'traceability_bypass',
+      pointer,
+      message: `${expectedPrefixLabel(kind)} で始まる識別子が必要です`,
+    };
+  }
+  return undefined;
+}
+
+export function validateOptionalScalarRef(
+  value: unknown,
+  kind: IdKind,
+  pointer: string,
+): SchemaProblem | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || value === '') {
+    return {
+      code: 'invalid_value',
+      pointer,
+      message: '空でない文字列である必要があります',
+    };
+  }
+  if (!isValidId(value, kind)) {
+    return {
+      code: 'traceability_bypass',
+      pointer,
+      message: `${expectedPrefixLabel(kind)} で始まる識別子が必要です`,
+    };
+  }
+  return undefined;
+}
+
+function checkArrayRef(
+  value: unknown,
+  kind: IdKind,
+  required: boolean,
+): readonly RelativeProblem[] {
+  if (value === undefined) {
+    return required
+      ? [
+          {
+            code: 'traceability_bypass',
+            path: [],
+            message: `必須の参照一覧（${expectedPrefixLabel(kind)}）は 1 件以上必要です`,
+          },
+        ]
+      : [];
+  }
+  if (!Array.isArray(value)) {
+    return [{ code: 'invalid_value', path: [], message: '配列である必要があります' }];
+  }
+  if (value.length === 0) {
+    return required
+      ? [
+          {
+            code: 'traceability_bypass',
+            path: [],
+            message: `必須の参照一覧（${expectedPrefixLabel(kind)}）は 1 件以上必要です`,
+          },
+        ]
+      : [];
+  }
+  const expected = expectedPrefixLabel(kind);
+  const problems: RelativeProblem[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const element: unknown = value[index];
+    if (typeof element !== 'string' || element === '') {
+      problems.push({
+        code: 'invalid_value',
+        path: [index],
+        message: '空でない文字列である必要があります',
+      });
+    } else if (!isValidId(element, kind)) {
+      problems.push({
+        code: 'traceability_bypass',
+        path: [index],
+        message: `${expected} で始まる識別子が必要です`,
+      });
+    }
+  }
+  return problems;
+}
+
+export function validateRequiredArrayRef(
+  value: unknown,
+  kind: IdKind,
+  pointerSegments: readonly (string | number)[],
+): readonly SchemaProblem[] {
+  return checkArrayRef(value, kind, true).map((problem) => ({
+    code: problem.code,
+    pointer: joinPointer([...pointerSegments, ...problem.path]),
+    message: problem.message,
+  }));
+}
+
+export function validateOptionalArrayRef(
+  value: unknown,
+  kind: IdKind,
+  pointerSegments: readonly (string | number)[],
+): readonly SchemaProblem[] {
+  return checkArrayRef(value, kind, false).map((problem) => ({
+    code: problem.code,
+    pointer: joinPointer([...pointerSegments, ...problem.path]),
+    message: problem.message,
+  }));
+}
+
+export function requiredScalarRefSchema(kind: IdKind): z.ZodMiniType<string> {
+  return z.pipe(
+    z.unknown().check(
+      z.superRefine((value, ctx) => {
+        const problem = validateRequiredScalarRef(value, kind, '');
+        if (problem !== undefined) {
+          addCustomProblem(ctx, problem.code, problem.message);
+        }
+      }),
+    ),
+    z.transform((value) => value as string),
+  );
+}
+
+export function requiredArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[]> {
+  return z.pipe(
+    z.unknown().check(
+      z.superRefine((value, ctx) => {
+        for (const problem of checkArrayRef(value, kind, true)) {
+          addCustomProblem(ctx, problem.code, problem.message, problem.path);
+        }
+      }),
+    ),
+    z.transform((value) => [...(value as readonly string[])]),
+  );
+}
+
+export function optionalArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[] | undefined> {
+  return z.optional(
+    z.pipe(
+      z.unknown().check(
+        z.superRefine((value, ctx) => {
+          for (const problem of checkArrayRef(value, kind, false)) {
+            addCustomProblem(ctx, problem.code, problem.message, problem.path);
+          }
+        }),
+      ),
+      z.transform((value) =>
+        Array.isArray(value) && value.length > 0 ? [...(value as readonly string[])] : undefined,
+      ),
+    ),
+  );
+}
+
+export function inputHashesSchema(): z.ZodMiniType<Readonly<Record<string, string>>> {
+  return z.pipe(
+    z.unknown().check(
+      z.superRefine((value, ctx) => {
+        if (!isPlainRecord(value)) {
+          addCustomProblem(ctx, 'invalid_value', 'オブジェクトである必要があります');
+          return;
+        }
+        for (const [key, hash] of Object.entries(value)) {
+          if (!isNonBlankString(key)) {
+            addCustomProblem(ctx, 'invalid_value', '空白以外のキーが必要です', [key]);
+            continue;
+          }
+          if (typeof hash !== 'string' || !isSha256Hex(hash)) {
+            addCustomProblem(ctx, 'invalid_value', 'SHA-256（小文字16進64桁）が必要です', [key]);
+          }
+        }
+      }),
+    ),
+    z.transform((value) =>
+      Object.fromEntries(Object.entries(value as Readonly<Record<string, string>>)),
+    ),
+  );
 }

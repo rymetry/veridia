@@ -1,0 +1,700 @@
+import * as z from 'zod/mini';
+import {
+  DESIGN_MODES,
+  TAILORING_PROFILES,
+  type DesignMode,
+  type TailoringProfile,
+} from './governance.ts';
+import { isNonBlankString, isValidId, normalizeId } from './identifiers.ts';
+import { joinPointer, SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
+import {
+  computeRiskLevel,
+  evaluateRisk,
+  isRiskScore,
+  RISK_LEVELS,
+  type RiskLevel,
+  type RiskScore,
+} from './risk.ts';
+import {
+  addCustomProblem,
+  checkSchemaVersion,
+  expectedPrefixLabel,
+  findUnknownKeyProblems,
+  idSchema,
+  isPlainRecord,
+  issuesToProblems,
+  nonBlankStringSchema,
+  omitUndefinedProperties,
+  requiredArrayRefSchema,
+  validateOptionalScalarRef,
+  validateRequiredArrayRef,
+} from './zod-helpers.ts';
+
+export const FEATURE_PLAN_KEYS = [
+  'schemaVersion',
+  'featureId',
+  'title',
+  'watchPaths',
+  'tailoring',
+  'requirements',
+] as const;
+
+export const FEATURE_DESIGN_KEYS = [
+  'designModes',
+  'formalModel',
+  'structuredModel',
+  'exploratoryCharters',
+  'defeaters',
+] as const;
+
+export const DEFEATER_RESOLUTIONS = ['resolved_by_spec_update'] as const;
+
+export type DefeaterResolution = (typeof DEFEATER_RESOLUTIONS)[number];
+
+export interface RequirementAllocation {
+  readonly formalZ3Mr?: boolean;
+  readonly shiftLeftTarget?: string;
+  readonly systemVerification?: readonly string[];
+}
+
+export interface FeatureRequirementRisk {
+  readonly impact: RiskScore;
+  readonly probability: RiskScore;
+  readonly level?: RiskLevel;
+  readonly effectiveLevel: RiskLevel;
+}
+
+export interface FeatureRequirement {
+  readonly id: string;
+  readonly summary: string;
+  readonly risk: FeatureRequirementRisk;
+  readonly allocation?: RequirementAllocation;
+}
+
+export interface FeaturePlan {
+  readonly schemaVersion: typeof SCHEMA_VERSION;
+  readonly featureId: string;
+  readonly title: string;
+  readonly watchPaths: readonly string[];
+  readonly tailoring: TailoringProfile;
+  readonly requirements: readonly FeatureRequirement[];
+}
+
+export interface InlineModelDeclaration {
+  readonly mode: 'formal-z3-mr' | 'structured-model';
+  readonly id: string;
+  readonly requirements: readonly string[];
+  readonly risks: readonly string[];
+}
+
+export interface InlineExploratoryDeclaration {
+  readonly mode: 'exploratory-sbtm';
+  readonly id: string;
+  readonly requirements: readonly string[];
+  readonly risks: readonly string[];
+}
+
+export interface ExternalCharterDeclaration {
+  readonly mode: 'exploratory-sbtm';
+  readonly externalCharter: string;
+}
+
+export type DesignModeDeclaration =
+  | InlineModelDeclaration
+  | InlineExploratoryDeclaration
+  | ExternalCharterDeclaration;
+
+export interface Defeater {
+  readonly id: string;
+  readonly doubt: string;
+  readonly requirements: readonly string[];
+  readonly resolution?: DefeaterResolution;
+  readonly rationale?: string;
+}
+
+export interface FeatureDesign {
+  readonly schemaVersion: typeof SCHEMA_VERSION;
+  readonly designModes?: readonly DesignModeDeclaration[];
+  readonly formalModel?: Readonly<Record<string, unknown>>;
+  readonly structuredModel?: Readonly<Record<string, unknown>>;
+  readonly exploratoryCharters?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly defeaters?: readonly Defeater[];
+}
+
+const ALL_FEATURE_KEY_SET: ReadonlySet<string> = new Set<string>([
+  ...FEATURE_PLAN_KEYS,
+  ...FEATURE_DESIGN_KEYS,
+]);
+
+const DESIGN_MODE_ENTRY_KEY_SET: ReadonlySet<string> = new Set<string>([
+  'mode',
+  'id',
+  'requirements',
+  'risks',
+  'externalCharter',
+]);
+
+const DESIGN_MODE_SET: ReadonlySet<unknown> = new Set<string>(DESIGN_MODES);
+const RISK_LEVEL_SET: ReadonlySet<unknown> = new Set<string>(RISK_LEVELS);
+
+function isDesignMode(value: unknown): value is DesignMode {
+  return DESIGN_MODE_SET.has(value);
+}
+
+function isRiskLevel(value: unknown): value is RiskLevel {
+  return RISK_LEVEL_SET.has(value);
+}
+
+const riskScoreSchema: z.ZodMiniType<RiskScore> = z.pipe(
+  z.unknown().check(
+    z.superRefine((value, ctx) => {
+      if (!isRiskScore(value)) {
+        addCustomProblem(ctx, 'invalid_value', '1 以上 5 以下の整数である必要があります');
+      }
+    }),
+  ),
+  z.transform((value) => value as RiskScore),
+);
+
+const allocationSchema = z.strictObject({
+  formalZ3Mr: z.optional(z.boolean()),
+  shiftLeftTarget: z.optional(nonBlankStringSchema()),
+  systemVerification: z.optional(z.array(nonBlankStringSchema())),
+});
+
+const featurePlanSchema = z.strictObject({
+  schemaVersion: z.literal(SCHEMA_VERSION),
+  featureId: idSchema('feature'),
+  title: nonBlankStringSchema(),
+  watchPaths: z.array(nonBlankStringSchema()).check(z.minLength(1, '1 件以上のパスが必要です')),
+  tailoring: z.enum(TAILORING_PROFILES),
+  requirements: z
+    .array(
+      z.strictObject({
+        id: idSchema('requirement'),
+        summary: nonBlankStringSchema(),
+        risk: z.strictObject({
+          impact: riskScoreSchema,
+          probability: riskScoreSchema,
+          level: z.optional(z.enum(RISK_LEVELS)),
+        }),
+        allocation: z.optional(allocationSchema),
+      }),
+    )
+    .check(z.minLength(1, '1 件以上の要求が必要です')),
+});
+
+const defeaterSchema = z.strictObject({
+  id: idSchema('defeater'),
+  doubt: nonBlankStringSchema(),
+  requirements: requiredArrayRefSchema('requirement'),
+  resolution: z.optional(z.enum(DEFEATER_RESOLUTIONS)),
+  rationale: z.optional(z.unknown()),
+});
+
+function pickKnownKeys(
+  record: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (Object.hasOwn(record, key)) {
+      picked[key] = record[key];
+    }
+  }
+  return picked;
+}
+
+function checkPlanRiskAndTailoring(
+  record: Readonly<Record<string, unknown>>,
+): readonly SchemaProblem[] {
+  const problems: SchemaProblem[] = [];
+  let hasHighRisk = false;
+
+  if (Array.isArray(record.requirements)) {
+    for (let index = 0; index < record.requirements.length; index += 1) {
+      const requirement: unknown = record.requirements[index];
+      if (!isPlainRecord(requirement) || !isPlainRecord(requirement.risk)) {
+        continue;
+      }
+      const { impact, probability, level } = requirement.risk;
+      if (!isRiskScore(impact) || !isRiskScore(probability)) {
+        continue;
+      }
+      if (level === undefined || isRiskLevel(level)) {
+        const evaluated = evaluateRisk(impact, probability, level);
+        if (!evaluated.ok) {
+          problems.push({
+            code: 'risk_level_below_computed',
+            pointer: joinPointer(['requirements', index, 'risk', 'level']),
+            message: `risk.level（${evaluated.declaredLevel}）は算出値（${evaluated.computedLevel}）より低くできません`,
+          });
+          if (evaluated.computedLevel === 'High') {
+            hasHighRisk = true;
+          }
+        } else if (evaluated.value.effectiveLevel === 'High') {
+          hasHighRisk = true;
+        }
+      } else if (computeRiskLevel(impact, probability) === 'High') {
+        hasHighRisk = true;
+      }
+    }
+  }
+
+  if (record.tailoring === 'light-brief' && hasHighRisk) {
+    problems.push({
+      code: 'light_brief_with_high_risk',
+      pointer: '/tailoring',
+      message: 'High リスクの要求を含む機能では light-brief を選択できません',
+    });
+  }
+
+  return problems;
+}
+
+export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
+  if (!isPlainRecord(raw)) {
+    return {
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    };
+  }
+  const versionProblem = checkSchemaVersion(raw);
+  if (versionProblem !== undefined) {
+    return { ok: false, problems: [versionProblem] };
+  }
+
+  const unknownKeyProblems = findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET);
+  const parsed = featurePlanSchema.safeParse(pickKnownKeys(raw, FEATURE_PLAN_KEYS));
+  const riskProblems = checkPlanRiskAndTailoring(raw);
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      problems: [
+        ...unknownKeyProblems,
+        ...issuesToProblems(parsed.error.issues),
+        ...riskProblems,
+      ],
+    };
+  }
+  if (unknownKeyProblems.length > 0 || riskProblems.length > 0) {
+    return {
+      ok: false,
+      problems: [...unknownKeyProblems, ...riskProblems],
+    };
+  }
+
+  const requirements: FeatureRequirement[] = parsed.data.requirements.map((requirement) => {
+    const effectiveLevel =
+      requirement.risk.level ??
+      computeRiskLevel(requirement.risk.impact, requirement.risk.probability);
+    const risk: FeatureRequirementRisk = omitUndefinedProperties({
+      impact: requirement.risk.impact,
+      probability: requirement.risk.probability,
+      level: requirement.risk.level,
+      effectiveLevel,
+    });
+    const allocation =
+      requirement.allocation === undefined
+        ? undefined
+        : omitUndefinedProperties(requirement.allocation);
+    return omitUndefinedProperties({
+      id: requirement.id,
+      summary: requirement.summary,
+      risk,
+      allocation,
+    });
+  });
+
+  return {
+    ok: true,
+    value: {
+      schemaVersion: parsed.data.schemaVersion,
+      featureId: parsed.data.featureId,
+      title: parsed.data.title,
+      watchPaths: parsed.data.watchPaths,
+      tailoring: parsed.data.tailoring,
+      requirements,
+    },
+  };
+}
+
+function parseDesignModes(
+  rawDesignModes: unknown,
+  problems: SchemaProblem[],
+): readonly DesignModeDeclaration[] | undefined {
+  if (rawDesignModes === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(rawDesignModes)) {
+    problems.push({
+      code: 'invalid_value',
+      pointer: '/designModes',
+      message: '配列である必要があります',
+    });
+    return undefined;
+  }
+
+  const declarations: DesignModeDeclaration[] = [];
+  const seenSingletonModes = new Set<'formal-z3-mr' | 'structured-model'>();
+  const seenExternalCharters = new Set<string>();
+
+  for (let index = 0; index < rawDesignModes.length; index += 1) {
+    const entry: unknown = rawDesignModes[index];
+    const basePath: readonly (string | number)[] = ['designModes', index];
+    if (!isPlainRecord(entry)) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: joinPointer(basePath),
+        message: 'オブジェクトである必要があります',
+      });
+      continue;
+    }
+
+    const mode = entry.mode;
+    if (typeof mode !== 'string') {
+      problems.push({
+        code: 'invalid_value',
+        pointer: joinPointer([...basePath, 'mode']),
+        message: '文字列である必要があります',
+      });
+      continue;
+    }
+    if (!isDesignMode(mode)) {
+      // 設計モードの拒否規則に従い、未知のモードは最初に当たった unknown_design_mode のみを報告する。
+      problems.push({
+        code: 'unknown_design_mode',
+        pointer: joinPointer([...basePath, 'mode']),
+        message: `未定義の設計モードです: ${mode}`,
+      });
+      continue;
+    }
+
+    const entryProblemStart = problems.length;
+    problems.push(...findUnknownKeyProblems(entry, DESIGN_MODE_ENTRY_KEY_SET, basePath));
+
+    if (mode === 'formal-z3-mr' || mode === 'structured-model') {
+      if (seenSingletonModes.has(mode)) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer([...basePath, 'mode']),
+          message: `${mode} は 1 機能につき 1 件までです`,
+        });
+      } else {
+        seenSingletonModes.add(mode);
+      }
+
+      const hasExternalCharter = entry.externalCharter !== undefined;
+      const hasInlineField =
+        entry.id !== undefined || entry.requirements !== undefined || entry.risks !== undefined;
+      if (hasExternalCharter) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer([...basePath, 'externalCharter']),
+          message: 'externalCharter は exploratory-sbtm のみ指定できます',
+        });
+      }
+      if (!hasExternalCharter || hasInlineField) {
+        if (typeof entry.id !== 'string' || !isValidId(entry.id, 'model')) {
+          problems.push({
+            code: 'invalid_value',
+            pointer: joinPointer([...basePath, 'id']),
+            message: `${expectedPrefixLabel('model')} で始まる識別子が必要です`,
+          });
+        }
+        problems.push(
+          ...validateRequiredArrayRef(entry.requirements, 'requirement', [
+            ...basePath,
+            'requirements',
+          ]),
+        );
+        problems.push(...validateRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']));
+      }
+
+      if (problems.length === entryProblemStart) {
+        declarations.push({
+          mode,
+          id: entry.id as string,
+          requirements: [...(entry.requirements as readonly string[])],
+          risks: [...(entry.risks as readonly string[])],
+        });
+      }
+      continue;
+    }
+
+    const hasExternalCharter = entry.externalCharter !== undefined;
+    const hasId = entry.id !== undefined;
+
+    if (hasExternalCharter) {
+      if (hasId) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer([...basePath, 'id']),
+          message: 'externalCharter を指定した場合、id は指定できません',
+        });
+      }
+      if (entry.requirements !== undefined) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer([...basePath, 'requirements']),
+          message: 'externalCharter を指定した場合、requirements は指定できません',
+        });
+      }
+      if (entry.risks !== undefined) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer([...basePath, 'risks']),
+          message: 'externalCharter を指定した場合、risks は指定できません',
+        });
+      }
+      const charterProblem = validateOptionalScalarRef(
+        entry.externalCharter,
+        'session',
+        joinPointer([...basePath, 'externalCharter']),
+      );
+      if (charterProblem !== undefined) {
+        problems.push(charterProblem);
+      } else {
+        const normalized = normalizeId(entry.externalCharter as string);
+        if (seenExternalCharters.has(normalized)) {
+          problems.push({
+            code: 'invalid_value',
+            pointer: joinPointer([...basePath, 'externalCharter']),
+            message: `externalCharter が重複しています: ${entry.externalCharter as string}`,
+          });
+        } else {
+          seenExternalCharters.add(normalized);
+        }
+      }
+
+      if (problems.length === entryProblemStart) {
+        declarations.push({
+          mode: 'exploratory-sbtm',
+          externalCharter: entry.externalCharter as string,
+        });
+      }
+      continue;
+    }
+
+    if (hasId) {
+      if (typeof entry.id !== 'string' || !isValidId(entry.id, 'session')) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer([...basePath, 'id']),
+          message: `${expectedPrefixLabel('session')} で始まる識別子が必要です`,
+        });
+      }
+      problems.push(
+        ...validateRequiredArrayRef(entry.requirements, 'requirement', [
+          ...basePath,
+          'requirements',
+        ]),
+      );
+      problems.push(...validateRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']));
+
+      if (problems.length === entryProblemStart) {
+        declarations.push({
+          mode: 'exploratory-sbtm',
+          id: entry.id as string,
+          requirements: [...(entry.requirements as readonly string[])],
+          risks: [...(entry.risks as readonly string[])],
+        });
+      }
+      continue;
+    }
+
+    problems.push({
+      code: 'invalid_value',
+      pointer: joinPointer(basePath),
+      message: 'exploratory-sbtm には id または externalCharter が必要です',
+    });
+  }
+
+  return declarations;
+}
+
+function parseOptionalPlainRecord(
+  value: unknown,
+  pointer: string,
+  problems: SchemaProblem[],
+): Readonly<Record<string, unknown>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isPlainRecord(value)) {
+    problems.push({
+      code: 'invalid_value',
+      pointer,
+      message: 'オブジェクトである必要があります',
+    });
+    return undefined;
+  }
+  return Object.fromEntries(Object.entries(value));
+}
+
+function parseExploratoryCharters(
+  value: unknown,
+  problems: SchemaProblem[],
+): Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isPlainRecord(value)) {
+    problems.push({
+      code: 'invalid_value',
+      pointer: '/exploratoryCharters',
+      message: 'オブジェクトである必要があります',
+    });
+    return undefined;
+  }
+
+  const entries: [string, Readonly<Record<string, unknown>>][] = [];
+  for (const [key, charter] of Object.entries(value)) {
+    if (!isPlainRecord(charter)) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: joinPointer(['exploratoryCharters', key]),
+        message: 'オブジェクトである必要があります',
+      });
+      continue;
+    }
+    entries.push([key, Object.fromEntries(Object.entries(charter))]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function parseDefeaters(
+  value: unknown,
+  problems: SchemaProblem[],
+): readonly Defeater[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    problems.push({
+      code: 'invalid_value',
+      pointer: '/defeaters',
+      message: '配列である必要があります',
+    });
+    return undefined;
+  }
+
+  const defeaters: Defeater[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry: unknown = value[index];
+    const basePointer = joinPointer(['defeaters', index]);
+    if (!isPlainRecord(entry)) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: basePointer,
+        message: 'オブジェクトである必要があります',
+      });
+      continue;
+    }
+
+    const entryProblemStart = problems.length;
+    const parsed = defeaterSchema.safeParse(entry);
+    if (!parsed.success) {
+      for (const problem of issuesToProblems(parsed.error.issues)) {
+        problems.push({
+          ...problem,
+          pointer: `${basePointer}${problem.pointer}`,
+        });
+      }
+    }
+
+    if (entry.resolution === 'resolved_by_spec_update') {
+      if (typeof entry.rationale !== 'string' || !isNonBlankString(entry.rationale)) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer(['defeaters', index, 'rationale']),
+          message: 'resolution を指定した場合、rationale は空白以外の文字列が必要です',
+        });
+      }
+    } else if (entry.resolution === undefined) {
+      if (entry.rationale !== undefined) {
+        problems.push({
+          code: 'invalid_value',
+          pointer: joinPointer(['defeaters', index, 'rationale']),
+          message: 'resolution がない場合、rationale は指定できません',
+        });
+      }
+    } else if (
+      entry.rationale !== undefined &&
+      (typeof entry.rationale !== 'string' || !isNonBlankString(entry.rationale))
+    ) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: joinPointer(['defeaters', index, 'rationale']),
+        message: '空白以外の文字列が必要です',
+      });
+    }
+
+    if (parsed.success && problems.length === entryProblemStart) {
+      defeaters.push(
+        omitUndefinedProperties({
+          id: parsed.data.id,
+          doubt: parsed.data.doubt,
+          requirements: parsed.data.requirements,
+          resolution: parsed.data.resolution,
+          rationale: parsed.data.rationale as string | undefined,
+        }),
+      );
+    }
+  }
+
+  return defeaters;
+}
+
+export function parseDesign(raw: unknown): Parsed<FeatureDesign> {
+  if (!isPlainRecord(raw)) {
+    return {
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    };
+  }
+  const versionProblem = checkSchemaVersion(raw);
+  if (versionProblem !== undefined) {
+    return { ok: false, problems: [versionProblem] };
+  }
+
+  const problems: SchemaProblem[] = [...findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET)];
+  const designModes = parseDesignModes(raw.designModes, problems);
+  const formalModel = parseOptionalPlainRecord(raw.formalModel, '/formalModel', problems);
+  const structuredModel = parseOptionalPlainRecord(
+    raw.structuredModel,
+    '/structuredModel',
+    problems,
+  );
+  const exploratoryCharters = parseExploratoryCharters(raw.exploratoryCharters, problems);
+  const defeaters = parseDefeaters(raw.defeaters, problems);
+
+  if (problems.length > 0) {
+    return { ok: false, problems };
+  }
+
+  return {
+    ok: true,
+    value: omitUndefinedProperties({
+      schemaVersion: SCHEMA_VERSION,
+      designModes,
+      formalModel,
+      structuredModel,
+      exploratoryCharters,
+      defeaters,
+    }),
+  };
+}

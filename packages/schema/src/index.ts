@@ -78,3 +78,66 @@ export {
   type FailureClassification,
   type ResultStatus,
 } from './canonical-result.ts';
+export {
+  EXIT_OPERATORS,
+  parseProject,
+  type AllowedEnvironment,
+  type ExitCriterion,
+  type ExitOperator,
+  type ProjectConfig,
+  type ValueProfile,
+  type ValueProfileImpact,
+} from './project.ts';
+export {
+  DEFEATER_RESOLUTIONS,
+  FEATURE_DESIGN_KEYS,
+  FEATURE_PLAN_KEYS,
+  parseDesign,
+  parsePlan,
+  type Defeater,
+  type DefeaterResolution,
+  type DesignModeDeclaration,
+  type ExternalCharterDeclaration,
+  type FeatureDesign,
+  type FeaturePlan,
+  type FeatureRequirement,
+  type FeatureRequirementRisk,
+  type InlineExploratoryDeclaration,
+  type InlineModelDeclaration,
+  type RequirementAllocation,
+} from './feature.ts';
+export {
+  parseExternalCharter,
+  type ExternalCharterFrontmatter,
+} from './external-charter.ts';
+export {
+  parseQuestion,
+  QUESTION_SCOPES,
+  QUESTION_SOURCES,
+  QUESTION_STATUSES,
+  type AnsweredQuestionRecord,
+  type OpenQuestionRecord,
+  type QuestionRecord,
+  type QuestionScope,
+  type QuestionSource,
+  type QuestionStatus,
+} from './question.ts';
+export {
+  INCOMPLETENESS_SCOPES,
+  INCOMPLETENESS_STATUSES,
+  parseIncompleteness,
+  type IncompletenessRecord,
+  type IncompletenessScope,
+  type IncompletenessStatus,
+} from './incompleteness.ts';
+export {
+  AUDIT_ROLE,
+  DECISION_OUTCOMES,
+  parseDecision,
+  type AuditUnresolvedFindings,
+  type DecisionAudit,
+  type DecisionBaseline,
+  type DecisionOutcome,
+  type DecisionRecord,
+} from './decision.ts';
+export { parseDefect, type DefectRecord } from './defect-record.ts';

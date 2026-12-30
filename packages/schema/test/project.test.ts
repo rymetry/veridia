@@ -1,0 +1,277 @@
+import { describe, expect, test } from 'vitest';
+import {
+  EXIT_OPERATORS,
+  parseProject,
+  SCHEMA_VERSION,
+  type ExitOperator,
+  type ProjectConfig,
+} from '../src/index.ts';
+
+function validProject(): ProjectConfig {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    valueProfile: {
+      impact: {
+        '1': '表示の乱れ',
+        '2': '操作のやり直し',
+        '3': '一部の機能が使えない',
+        '4': '多くの利用者が使えない',
+        '5': '金額の誤請求',
+      },
+    },
+    allowedEnvironments: [
+      { key: 'staging', urls: ['https://staging.example.com'] },
+      { key: 'preview', urls: ['https://preview-1.example.com', 'https://preview-2.example.com'] },
+    ],
+    commonAssumptions: ['決済代行会社の応答は正しい'],
+    exitCriteria: [
+      {
+        id: 'EXIT-01',
+        statement: 'High の不具合が残っていない',
+        metric: 'open-high-defects',
+        operator: '<=',
+        target: 0,
+        due: '2027-03-31',
+      },
+    ],
+  };
+}
+
+describe('parseProject', () => {
+  test('exports all 5 EXIT operators', () => {
+    expect(EXIT_OPERATORS).toEqual(['<', '<=', '==', '>=', '>']);
+  });
+
+  test('accepts a valid project config and preserves all fields', () => {
+    const input = validProject();
+    expect(parseProject(input)).toEqual({ ok: true, value: input });
+  });
+
+  test('accepts empty allowedEnvironments, commonAssumptions, and exitCriteria arrays', () => {
+    const input: ProjectConfig = {
+      ...validProject(),
+      allowedEnvironments: [],
+      commonAssumptions: [],
+      exitCriteria: [],
+    };
+    expect(parseProject(input)).toEqual({ ok: true, value: input });
+  });
+
+  test('accepts all 5 EXIT operators and finite targets including negative and fractional values', () => {
+    const targets: readonly [ExitOperator, number][] = [
+      ['<', 1],
+      ['<=', 0],
+      ['==', 100],
+      ['>=', -2.5],
+      ['>', 99.95],
+    ];
+    expect(targets.length).toBe(EXIT_OPERATORS.length);
+    for (const [operator, target] of targets) {
+      const input: ProjectConfig = {
+        ...validProject(),
+        exitCriteria: [
+          {
+            id: 'EXIT-op',
+            statement: `metric ${operator} ${target}`,
+            metric: 'coverage-ratio',
+            operator,
+            target,
+            due: '2028-02-29',
+          },
+        ],
+      };
+      expect(parseProject(input)).toEqual({ ok: true, value: input });
+    }
+  });
+
+  test.each([null, undefined, [], 'project', 123, true])(
+    'rejects non-record top-level input: %j',
+    (raw) => {
+      expect(parseProject(raw)).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: '',
+            message: 'オブジェクトである必要があります',
+          },
+        ],
+      });
+    },
+  );
+
+  test.each([
+    ['missing', (() => { const { schemaVersion: _, ...rest } = validProject(); return rest; })()],
+    ['version 0', { ...validProject(), schemaVersion: 0 }],
+    ['version 2', { ...validProject(), schemaVersion: 2 }],
+    ['string version', { ...validProject(), schemaVersion: '1' }],
+  ])('rejects unsupported schemaVersion: %s', (_, raw) => {
+    expect(parseProject(raw)).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'unsupported_schema_version',
+          pointer: '/schemaVersion',
+          message: 'schemaVersion は 1 である必要があります',
+        },
+      ],
+    });
+  });
+
+  test('rejects init-only project.yaml missing all 4 required sections', () => {
+    const parsed = parseProject({ schemaVersion: SCHEMA_VERSION });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/valueProfile' },
+        { code: 'invalid_value', pointer: '/allowedEnvironments' },
+        { code: 'invalid_value', pointer: '/commonAssumptions' },
+        { code: 'invalid_value', pointer: '/exitCriteria' },
+      ]);
+    }
+  });
+
+  test.each([
+    'valueProfile',
+    'allowedEnvironments',
+    'commonAssumptions',
+    'exitCriteria',
+  ] as const)('rejects project missing %s', (field) => {
+    const copy: Record<string, unknown> = { ...validProject() };
+    delete copy[field];
+    const parsed = parseProject(copy);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: `/${field}` },
+      ]);
+    }
+  });
+
+  test('rejects missing impact level key and extra impact level key', () => {
+    const missingKey = {
+      ...validProject(),
+      valueProfile: {
+        impact: {
+          '1': 'a',
+          '2': 'b',
+          '3': 'c',
+          '4': 'd',
+        },
+      },
+    };
+    const missingParsed = parseProject(missingKey);
+    expect(missingParsed.ok).toBe(false);
+    if (!missingParsed.ok) {
+      expect(missingParsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/valueProfile/impact/5' },
+      ]);
+    }
+
+    const extraKey = {
+      ...validProject(),
+      valueProfile: {
+        impact: {
+          ...validProject().valueProfile.impact,
+          '6': '想定外',
+        },
+      },
+    };
+    const extraParsed = parseProject(extraKey);
+    expect(extraParsed.ok).toBe(false);
+    if (!extraParsed.ok) {
+      expect(extraParsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'unknown_key', pointer: '/valueProfile/impact/6' },
+      ]);
+    }
+  });
+
+  test('rejects blank impact description', () => {
+    const parsed = parseProject({
+      ...validProject(),
+      valueProfile: {
+        impact: {
+          ...validProject().valueProfile.impact,
+          '3': '   ',
+        },
+      },
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/valueProfile/impact/3' },
+      ]);
+    }
+  });
+
+  test('rejects duplicate allowedEnvironments key even when another field also fails', () => {
+    const parsed = parseProject({
+      ...validProject(),
+      allowedEnvironments: [
+        { key: 'staging', urls: [] },
+        { key: 'staging', urls: ['https://staging-2.example.com'] },
+        { key: 'staging', urls: ['https://staging-3.example.com'] },
+      ],
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/allowedEnvironments/0/urls' },
+        { code: 'invalid_value', pointer: '/allowedEnvironments/1/key' },
+        { code: 'invalid_value', pointer: '/allowedEnvironments/2/key' },
+      ]);
+    }
+  });
+
+  test.each([
+    ['empty urls', { allowedEnvironments: [{ key: 'staging', urls: [] }] }, '/allowedEnvironments/0/urls'],
+    ['blank url', { allowedEnvironments: [{ key: 'staging', urls: ['  '] }] }, '/allowedEnvironments/0/urls/0'],
+    ['blank environment key', { allowedEnvironments: [{ key: '', urls: ['https://a.example'] }] }, '/allowedEnvironments/0/key'],
+    ['blank assumption', { commonAssumptions: ['valid', ' '] }, '/commonAssumptions/1'],
+    ['invalid EXIT id prefix', { exitCriteria: [{ ...validProject().exitCriteria[0]!, id: 'REQ-01' }] }, '/exitCriteria/0/id'],
+    ['empty EXIT id body', { exitCriteria: [{ ...validProject().exitCriteria[0]!, id: 'EXIT-' }] }, '/exitCriteria/0/id'],
+    ['blank EXIT statement', { exitCriteria: [{ ...validProject().exitCriteria[0]!, statement: '' }] }, '/exitCriteria/0/statement'],
+    ['blank EXIT metric', { exitCriteria: [{ ...validProject().exitCriteria[0]!, metric: '\t' }] }, '/exitCriteria/0/metric'],
+    ['unknown EXIT operator', { exitCriteria: [{ ...validProject().exitCriteria[0]!, operator: '!=' }] }, '/exitCriteria/0/operator'],
+    ['NaN EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: Number.NaN }] }, '/exitCriteria/0/target'],
+    ['Infinity EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: Number.POSITIVE_INFINITY }] }, '/exitCriteria/0/target'],
+    ['-Infinity EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: Number.NEGATIVE_INFINITY }] }, '/exitCriteria/0/target'],
+    ['string EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: '0' }] }, '/exitCriteria/0/target'],
+    ['timestamp rejected for EXIT due', { exitCriteria: [{ ...validProject().exitCriteria[0]!, due: '2027-03-31T00:00:00Z' }] }, '/exitCriteria/0/due'],
+    ['nonexistent calendar date for EXIT due', { exitCriteria: [{ ...validProject().exitCriteria[0]!, due: '2027-02-29' }] }, '/exitCriteria/0/due'],
+  ])('rejects invalid field: %s', (_, override, expectedPointer) => {
+    const parsed = parseProject({ ...validProject(), ...override });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: expectedPointer },
+      ]);
+    }
+  });
+
+  test('rejects unknown keys at top level and nested objects with RFC 6901 escaping', () => {
+    const parsed = parseProject({
+      ...validProject(),
+      extraTop: true,
+      valueProfile: {
+        ...validProject().valueProfile,
+        'a/b~c': 'bad',
+      },
+      allowedEnvironments: [
+        { key: 'staging', urls: ['https://staging.example.com'], envExtra: 1 },
+      ],
+      exitCriteria: [
+        { ...validProject().exitCriteria[0]!, criterionExtra: 'x' },
+      ],
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'unknown_key', pointer: '/valueProfile/a~1b~0c' },
+        { code: 'unknown_key', pointer: '/allowedEnvironments/0/envExtra' },
+        { code: 'unknown_key', pointer: '/exitCriteria/0/criterionExtra' },
+        { code: 'unknown_key', pointer: '/extraTop' },
+      ]);
+    }
+  });
+});
