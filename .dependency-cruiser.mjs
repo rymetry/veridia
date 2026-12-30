@@ -6,8 +6,16 @@ const builtin = (module) => ({
   dependencyTypes: ['core'],
 });
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** pnpm の .pnpm 配下へ解決される場合も含め、許可した外部ライブラリ直下だけを認める。 */
+const library = (name) => ({
+  path: `(^|/)node_modules/${escapeRegExp(name)}/(?:(?!node_modules/).)+$`,
+  dependencyTypes: ['npm'],
+});
+
 const allowed = Object.entries(PACKAGE_RULES).flatMap(
-  ([name, { packages, modules, files = {} }]) => {
+  ([name, { packages, modules, libraries, files = {} }]) => {
     const source = `^packages/${name}/src/`;
     return [
       { from: { path: source }, to: { path: `${source}.+\\.ts$` } },
@@ -17,6 +25,7 @@ const allowed = Object.entries(PACKAGE_RULES).flatMap(
         to: { path: `^packages/${target}/src/index\\.ts$`, dependencyTypesNot: ['local'] },
       })),
       ...modules.map((module) => ({ from: { path: source }, to: builtin(module) })),
+      ...libraries.map((lib) => ({ from: { path: source }, to: library(lib) })),
       ...Object.entries(files).flatMap(([file, only]) =>
         only.map((module) => ({
           from: { path: `${source}${file.replace('.', '\\.')}$` },

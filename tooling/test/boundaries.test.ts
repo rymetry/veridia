@@ -30,6 +30,8 @@ async function lint(path: string, code: string): Promise<(string | null)[]> {
   return messages.map(({ ruleId, message }) => ruleId ?? message);
 }
 
+const PINNED_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
 test('every package is in the allow table, and declares exactly the packages it may import', () => {
   // 別のブランチが残した node_modules や、macOS が作る .DS_Store は、パッケージではない。
   const existing = readdirSync(join(repository, 'packages')).filter((name) =>
@@ -41,9 +43,12 @@ test('every package is in the allow table, and declares exactly the packages it 
       readFileSync(join(repository, 'packages', name, 'package.json'), 'utf8'),
     );
     expect(manifest.name).toBe(`@veridia/${name}`);
-    expect(manifest.dependencies ?? {}).toEqual(
-      Object.fromEntries(rule.packages.map((target) => [`@veridia/${target}`, 'workspace:*'])),
-    );
+    expect(manifest.dependencies ?? {}).toEqual({
+      ...Object.fromEntries(rule.packages.map((target) => [`@veridia/${target}`, 'workspace:*'])),
+      ...Object.fromEntries(
+        rule.libraries.map((lib) => [lib, expect.stringMatching(PINNED_VERSION)]),
+      ),
+    });
     for (const field of ['devDependencies', 'peerDependencies', 'optionalDependencies']) {
       expect(manifest).not.toHaveProperty(field);
     }
@@ -68,6 +73,18 @@ function cruise(files: Readonly<Record<string, string>>): string[] {
       'junction',
     );
   }
+  for (const [name, rule] of Object.entries(PACKAGE_RULES)) {
+    for (const lib of rule.libraries) {
+      const link = join(root, 'node_modules', lib);
+      if (existsSync(link)) continue;
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(
+        realpathSync.native(join(repository, 'packages', name, 'node_modules', lib)),
+        link,
+        'junction',
+      );
+    }
+  }
   const placeholders = packages.map((name) => [`${name}/src/index.ts`, 'export const value = 1;']);
   for (const [path, code] of [...placeholders, ...Object.entries(files)] as [string, string][]) {
     mkdirSync(dirname(join(root, 'packages', path)), { recursive: true });
@@ -81,23 +98,35 @@ function cruise(files: Readonly<Record<string, string>>): string[] {
     { cwd: root, encoding: 'utf8' },
   );
   expect(stderr).toBe('');
-  const violations: { from: string; to: string; rule: { name: string; severity: string } }[] =
-    JSON.parse(stdout).summary.violations;
+  const violations: {
+    from: string;
+    to: string;
+    unresolvedTo?: string;
+    rule: { name: string; severity: string };
+  }[] = JSON.parse(stdout).summary.violations;
   // error でない違反は、見つかっても pnpm lint が成功する。
   expect(violations.filter(({ rule }) => rule.severity !== 'error')).toEqual([]);
-  return violations.map(({ from, to, rule }) => `${rule.name}: ${from} -> ${to}`).sort();
+  return violations
+    .map(({ from, to, unresolvedTo, rule }) => {
+      // 外部ライブラリの解決先には作業場所からの相対パスや版番号が入るので、解決できた場合だけ元の読み込み名で表す。
+      const target = /(^|\/)node_modules\//.test(to) ? (unresolvedTo ?? to) : to;
+      return `${rule.name}: ${from} -> ${target}`;
+    })
+    .sort();
 }
 
 test('imports in the allow table are accepted', () => {
   expect(
     cruise({
+      'schema/src/index.ts': "import 'zod';\nimport 'zod/mini';",
       'formal/src/index.ts': "import '@veridia/schema';",
       'core/src/index.ts':
-        "import '@veridia/schema';\nimport '@veridia/formal';\nimport './artifact-store.ts';",
+        "import '@veridia/schema';\nimport '@veridia/formal';\nimport 'yaml';\nimport './artifact-store.ts';",
       'core/src/artifact-store.ts':
         "import 'node:crypto';\nimport 'node:path';\nimport './file-ops.ts';",
       'core/src/file-ops.ts': "import 'node:fs/promises';",
       'core/src/git-settings.ts': "import 'node:child_process';",
+      'core/src/yaml-parser.ts': "import 'node:util';",
       'cli/src/index.ts':
         "import '@veridia/schema';\nimport '@veridia/formal';\nimport '@veridia/core';\nimport 'node:stream';\nimport 'node:util';",
       'cli/src/complete-output.ts': "import 'node:fs';",
@@ -125,8 +154,13 @@ test('imports outside the allow table are rejected', () => {
     'core/src/files.ts': "import 'node:fs/promises';",
     'core/src/loader.ts': "import 'node:module';\nimport 'node:worker_threads';",
     'core/src/unprefixed.ts': "import 'fs';",
+    'core/src/util-leak.ts': "import 'node:util';",
     'cli/src/files.ts': "import 'node:fs/promises';",
     'cli/src/files-sync.ts': "import 'node:fs';",
+    // 表にない外部ライブラリ。
+    'schema/src/bad-lib.ts': "import 'yaml';",
+    'core/src/bad-lib.ts': "import 'zod';\nimport 'zod/mini';",
+    'cli/src/bad-lib.ts': "import 'yaml';",
     // 安全な書き込みの迂回。
     'core/src/bypass.ts': "import './file-ops.ts';",
     // 存在しないものと循環。
@@ -137,20 +171,25 @@ test('imports outside the allow table are rejected', () => {
   expect(violations).toEqual([
     'no-circular: packages/formal/src/loop-a.ts -> packages/formal/src/loop-b.ts',
     'no-unresolvable: packages/cli/src/missing.ts -> unknown-package',
+    'not-in-allowed: packages/cli/src/bad-lib.ts -> yaml',
     'not-in-allowed: packages/cli/src/files-sync.ts -> fs',
     'not-in-allowed: packages/cli/src/files.ts -> fs/promises',
     'not-in-allowed: packages/cli/src/internal.ts -> packages/core/src/file-ops.ts',
     'not-in-allowed: packages/cli/src/missing.ts -> unknown-package',
     'not-in-allowed: packages/cli/src/relative-dynamic.ts -> packages/core/src/index.ts',
     'not-in-allowed: packages/cli/src/relative.ts -> packages/core/src/index.ts',
+    'not-in-allowed: packages/core/src/bad-lib.ts -> zod',
+    'not-in-allowed: packages/core/src/bad-lib.ts -> zod/mini',
     'not-in-allowed: packages/core/src/file-ops.ts -> child_process',
     'not-in-allowed: packages/core/src/files.ts -> fs/promises',
     'not-in-allowed: packages/core/src/loader.ts -> module',
     'not-in-allowed: packages/core/src/loader.ts -> worker_threads',
     'not-in-allowed: packages/core/src/unprefixed.ts -> fs',
     'not-in-allowed: packages/core/src/upward.ts -> packages/cli/src/index.ts',
+    'not-in-allowed: packages/core/src/util-leak.ts -> util',
     'not-in-allowed: packages/formal/src/process.ts -> child_process',
     'not-in-allowed: packages/formal/src/upward.ts -> packages/core/src/index.ts',
+    'not-in-allowed: packages/schema/src/bad-lib.ts -> yaml',
     'not-in-allowed: packages/schema/src/files.ts -> fs',
     'not-in-allowed: packages/schema/src/upward-type.ts -> packages/core/src/index.ts',
     'not-in-allowed: packages/schema/src/upward.ts -> packages/formal/src/index.ts',
