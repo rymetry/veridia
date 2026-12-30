@@ -1,0 +1,111 @@
+export const ID_KINDS = [
+  'feature',
+  'requirement',
+  'risk',
+  'model',
+  'session',
+  'defeater',
+  'exitCriterion',
+  'question',
+  'incompleteness',
+  'defect',
+  'decisionGate1',
+  'decisionGate2',
+  'decisionGate12',
+  'result',
+  'testCase',
+] as const;
+
+export type IdKind = (typeof ID_KINDS)[number];
+
+export const ID_PREFIXES = {
+  feature: ['FEAT-'],
+  requirement: ['REQ-', 'SPEC-'],
+  risk: ['RISK-'],
+  model: ['MODEL-'],
+  session: ['SES-'],
+  defeater: ['DEF-'],
+  exitCriterion: ['EXIT-'],
+  question: ['Q-'],
+  incompleteness: ['INC-'],
+  defect: ['BUG-'],
+  decisionGate1: ['GATE1-'],
+  decisionGate2: ['GATE2-'],
+  decisionGate12: ['GATE12-'],
+  result: ['RES-'],
+  testCase: ['CASE-'],
+} as const satisfies Readonly<Record<IdKind, readonly [string, ...string[]]>>;
+
+const ID_BODY = /^[A-Za-z0-9._-]+$/;
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+export function isValidId(value: string, kind: IdKind): boolean {
+  return ID_PREFIXES[kind].some(
+    (prefix) => value.startsWith(prefix) && ID_BODY.test(value.slice(prefix.length)),
+  );
+}
+
+export function classifyId(value: string): IdKind | undefined {
+  return ID_KINDS.find((kind) => isValidId(value, kind));
+}
+
+export function normalizeId(value: string): string {
+  return value.toLowerCase();
+}
+
+export function riskIdFor(requirementId: string): string {
+  return `RISK-${requirementId}`;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11) {
+    return 30;
+  }
+  return 31;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
+export function isIsoDate(value: string): boolean {
+  const match = ISO_DATE.exec(value);
+  if (!match) return false;
+  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
+export function isIsoTimestampWithTimezone(value: string): boolean {
+  const match = ISO_TIMESTAMP.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (match[7] !== undefined) {
+    return Number(match[7]) <= 23 && Number(match[8]) <= 59;
+  }
+  return true;
+}
+
+export function isRevisitAt(value: string): boolean {
+  return isIsoDate(value) || isIsoTimestampWithTimezone(value);
+}
+
+export function isSha256Hex(value: string): boolean {
+  return SHA256_HEX.test(value);
+}
+
+export function isNonBlankString(value: string): boolean {
+  return value.trim().length > 0;
+}
