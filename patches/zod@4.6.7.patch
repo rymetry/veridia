@@ -1,0 +1,17 @@
+diff --git a/v4/core/schemas.js b/v4/core/schemas.js
+--- a/v4/core/schemas.js
++++ b/v4/core/schemas.js
+@@ -846,5 +846,5 @@
+ function handleArrayResult(result, final, index) {
+     if (result.issues.length) {
+-        final.issues.push(...util.prefixIssues(index, result.issues));
++        for (const issue of util.prefixIssues(index, result.issues)) final.issues.push(issue);
+     }
+     final.value[index] = result.value;
+@@ -903,5 +903,5 @@
+             return;
+         }
+-        final.issues.push(...util.prefixIssues(key, result.issues));
++        for (const issue of util.prefixIssues(key, result.issues)) final.issues.push(issue);
+     }
+     if (!isPresent && optin === undefined) {

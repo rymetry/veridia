@@ -8,6 +8,9 @@ patchedDependencies:
   yaml@2.9.1:
     hash: b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee
     path: patches/yaml@2.9.1.patch
+  zod@4.6.7:
+    hash: b1eaa7d2efcf0abe0bcb8ef8182f10faf4db7ba56a5d8b1a140e28dd7c4b2610
+    path: patches/zod@4.6.7.patch
 
 importers:
 
@@ -72,7 +75,7 @@ importers:
     dependencies:
       zod:
         specifier: 4.6.7
-        version: 4.6.7
+        version: 4.6.7(patch_hash=b1eaa7d2efcf0abe0bcb8ef8182f10faf4db7ba56a5d8b1a140e28dd7c4b2610)
 
 packages:
 
@@ -2465,4 +2468,4 @@ snapshots:
 
   yocto-queue@0.1.0: {}
 
-  zod@4.6.7: {}
+  zod@4.6.7(patch_hash=b1eaa7d2efcf0abe0bcb8ef8182f10faf4db7ba56a5d8b1a140e28dd7c4b2610): {}

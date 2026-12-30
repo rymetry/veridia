@@ -349,6 +349,13 @@ function parseDesignModes(
   const seenSingletonModes = new Set<'formal-z3-mr' | 'structured-model'>();
   const seenExternalCharters = new Set<string>();
 
+  // 入力件数によっては push の引数に展開すると上限を超える。
+  function appendProblems(items: readonly SchemaProblem[]): void {
+    for (const item of items) {
+      problems.push(item);
+    }
+  }
+
   for (const [index, entry] of rawDesignModes.entries()) {
     const basePath: readonly (string | number)[] = ['designModes', index];
     if (!isPlainRecord(entry)) {
@@ -378,7 +385,7 @@ function parseDesignModes(
       continue;
     }
 
-    problems.push(...findUnknownKeyProblems(entry, DESIGN_MODE_ENTRY_KEY_SET, basePath));
+    appendProblems(findUnknownKeyProblems(entry, DESIGN_MODE_ENTRY_KEY_SET, basePath));
     const entryId = entry.id;
     const entryExternalCharter = entry.externalCharter;
     const entryRequirements = entry.requirements;
@@ -418,11 +425,11 @@ function parseDesignModes(
           'requirements',
         ]);
         if (!requirements.ok) {
-          problems.push(...requirements.problems);
+          appendProblems(requirements.problems);
         }
         const risks = parseRequiredArrayRef(entryRisks, 'risk', [...basePath, 'risks']);
         if (!risks.ok) {
-          problems.push(...risks.problems);
+          appendProblems(risks.problems);
         }
         if (requirements.ok && risks.ok) {
           declarations.push({
@@ -510,11 +517,11 @@ function parseDesignModes(
       'requirements',
     ]);
     if (!requirements.ok) {
-      problems.push(...requirements.problems);
+      appendProblems(requirements.problems);
     }
     const risks = parseRequiredArrayRef(entryRisks, 'risk', [...basePath, 'risks']);
     if (!risks.ok) {
-      problems.push(...risks.problems);
+      appendProblems(risks.problems);
     }
 
     if (hasId && requirements.ok && risks.ok) {
