@@ -3,7 +3,7 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as esbuild } from 'esbuild';
+import { build as esbuild, stop as stopEsbuild } from 'esbuild';
 import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { CLI_BUILD_OPTIONS } from '../../../build.mjs';
@@ -159,36 +159,41 @@ test('the bundle is below the size limit, and does not refer to development asse
   const dynamicRequireSource =
     'import { basename } from "node:path";\nexport const use = (name) => require(basename(name));\n';
   const { entryPoints: _e, outfile: _o, ...sharedBuildOptions } = CLI_BUILD_OPTIONS;
-  await expect(
-    esbuild({
+  try {
+    await expect(
+      esbuild({
+        ...sharedBuildOptions,
+        stdin: { contents: dynamicRequireSource, resolveDir: process.cwd(), loader: 'js' },
+        write: false,
+        logLevel: 'silent',
+      }),
+    ).rejects.toThrow(/unsupported-require-call|require/i);
+
+    const builtWithoutOverride = await esbuild({
       ...sharedBuildOptions,
+      logOverride: undefined,
       stdin: { contents: dynamicRequireSource, resolveDir: process.cwd(), loader: 'js' },
       write: false,
       logLevel: 'silent',
-    }),
-  ).rejects.toThrow(/unsupported-require-call|require/i);
+    });
+    const builtText = builtWithoutOverride.outputFiles?.[0]?.text ?? '';
+    expect(inspectBundleAst(builtText).forbidden).toContain('__require(basename(name))');
 
-  const builtWithoutOverride = await esbuild({
-    ...sharedBuildOptions,
-    logOverride: undefined,
-    stdin: { contents: dynamicRequireSource, resolveDir: process.cwd(), loader: 'js' },
-    write: false,
-    logLevel: 'silent',
-  });
-  const builtText = builtWithoutOverride.outputFiles?.[0]?.text ?? '';
-  expect(inspectBundleAst(builtText).forbidden).toContain('__require(basename(name))');
-
-  // 間接参照（const load = require; load(...)）も esbuild 変換後の __require 識別子参照として AST 検査で捕捉する。
-  const indirectRequireSource =
-    'import { basename } from "node:path";\nconst load = require;\nexport const use = (name) => load(basename(name));\n';
-  const builtIndirect = await esbuild({
-    ...sharedBuildOptions,
-    stdin: { contents: indirectRequireSource, resolveDir: process.cwd(), loader: 'js' },
-    write: false,
-    logLevel: 'silent',
-  });
-  const builtIndirectText = builtIndirect.outputFiles?.[0]?.text ?? '';
-  expect(inspectBundleAst(builtIndirectText).forbidden).toContain('__require');
+    // 間接参照（const load = require; load(...)）も esbuild 変換後の __require 識別子参照として AST 検査で捕捉する。
+    const indirectRequireSource =
+      'import { basename } from "node:path";\nconst load = require;\nexport const use = (name) => load(basename(name));\n';
+    const builtIndirect = await esbuild({
+      ...sharedBuildOptions,
+      stdin: { contents: indirectRequireSource, resolveDir: process.cwd(), loader: 'js' },
+      write: false,
+      logLevel: 'silent',
+    });
+    const builtIndirectText = builtIndirect.outputFiles?.[0]?.text ?? '';
+    expect(inspectBundleAst(builtIndirectText).forbidden).toContain('__require');
+  } finally {
+    // Windows では常駐する esbuild 子プロセスが一時作業ディレクトリを掴んだままになり後片付けが EBUSY になるため明示終了する。
+    await stopEsbuild();
+  }
 });
 
 test('the bundle initializes the directory it is started in', async () => {
