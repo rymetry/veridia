@@ -2,6 +2,7 @@
  * @typedef {object} PackageRule
  * @property {readonly string[]} packages 読み込んでよいパッケージ。
  * @property {readonly string[]} modules 読み込んでよい Node 標準モジュール。
+ * @property {readonly string[]} libraries 読み込んでよい外部ライブラリ。
  * @property {Readonly<Record<string, readonly string[]>>} [files] 特定のファイルだけが読み込んでよい Node 標準モジュール。
  */
 
@@ -13,19 +14,22 @@ export const SOURCE_FILE = /^([a-z0-9-]+\/)*[a-z0-9-]+\.ts$/;
 
 /** @type {Readonly<Record<string, PackageRule>>} パッケージごとの許可表。ここにない読み込みは、すべて拒否する。 */
 export const PACKAGE_RULES = {
-  schema: { packages: [], modules: [] },
-  formal: { packages: ['schema'], modules: [] },
+  schema: { packages: [], modules: [], libraries: ['zod'] },
+  formal: { packages: ['schema'], modules: [], libraries: [] },
   core: {
     packages: ['schema', 'formal'],
     modules: ['node:crypto', 'node:path'],
+    libraries: ['yaml'],
     files: {
       'file-ops.ts': ['node:fs/promises', 'node:timers/promises'],
       'git-settings.ts': ['node:child_process'],
+      'yaml-parser.ts': ['node:util'],
     },
   },
   cli: {
     packages: ['schema', 'formal', 'core'],
     modules: ['node:stream', 'node:util'],
+    libraries: [],
     // 起動した側が渡した標準出力に書くためだけに使う。
     files: { 'complete-output.ts': ['node:fs'] },
   },

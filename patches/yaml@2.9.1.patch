@@ -1,0 +1,26 @@
+diff --git a/dist/compose/composer.js b/dist/compose/composer.js
+index f552d69ad272392b732d9bee47c4525528b743e5..5fe912696d6ab83fb5c41c27ab4ff4ee5d654b22 100644
+--- a/dist/compose/composer.js
++++ b/dist/compose/composer.js
+@@ -136,8 +136,6 @@ class Composer {
+     }
+     /** Advance the composer by one CST token. */
+     *next(token) {
+-        if (node_process.env.LOG_STREAM)
+-            console.dir(token, { depth: null });
+         switch (token.type) {
+             case 'directive':
+                 this.directives.add(token.source, (offset, message, warning) => {
+diff --git a/dist/parse/parser.js b/dist/parse/parser.js
+index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..7e3b2275bce49ffaeb583b198d5d7a40e239815e 100644
+--- a/dist/parse/parser.js
++++ b/dist/parse/parser.js
+@@ -175,8 +175,6 @@ class Parser {
+      */
+     *next(source) {
+         this.source = source;
+-        if (node_process.env.LOG_TOKENS)
+-            console.log('|', cst.prettyToken(source));
+         if (this.atScalar) {
+             this.atScalar = false;
+             yield* this.step();

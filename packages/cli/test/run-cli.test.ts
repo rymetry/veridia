@@ -109,7 +109,7 @@ test.each([
   },
 );
 
-const USAGE = '使い方: veridia init [--json]';
+const USAGE = '使い方: veridia init|check [--json]';
 
 test.each([[[]], [['unknown']], [['init', 'extra']], [['']]])(
   'a wrong command is a usage error: %j',

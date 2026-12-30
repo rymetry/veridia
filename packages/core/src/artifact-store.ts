@@ -28,6 +28,8 @@ export type ChangeSet = {
 export interface ArtifactReader {
   read(path: ManagedPath): Promise<FileSnapshot>;
   list(directory: ArtifactDirectory): Promise<DirectorySnapshot>;
+  /** 指定したパスと大文字・小文字だけが異なる兄弟エントリを昇順で返す。 */
+  caseVariants(path: ManagedPath): Promise<readonly string[]>;
 }
 export interface ArtifactStore extends ArtifactReader {
   /** 置き換えたファイルを返す。すでに bytes と同じ内容だったものは、触らないので含まない。 */
@@ -46,8 +48,8 @@ export interface InitialStore extends ArtifactStore {
 }
 
 export async function openArtifactReader(cwd: string): Promise<ArtifactReader> {
-  const { read, list } = await openArtifactStore(cwd, []);
-  return { read, list };
+  const { read, list, caseVariants } = await openArtifactStore(cwd, []);
+  return { read, list, caseVariants };
 }
 
 /** 書けるのは directories の直下のファイルだけ。開いてよいのは、コマンドを起動する側だけ（Lint で検査する）。 */
@@ -148,6 +150,20 @@ export async function createArtifactStore(
       if (kind === 'absent') return false;
       const expected = current === path ? wanted : 'directory';
       if (kind !== expected) {
+        const parent = posix.dirname(current);
+        const targetName = posix.basename(current);
+        const entries = await ops.names(join(root, parent));
+        if (!entries.includes(targetName)) {
+          const variant = entries.find((entry) => entry.toLowerCase() === targetName.toLowerCase());
+          if (variant !== undefined) {
+            const actualPath = posix.join(parent, variant);
+            throw new OperationError(
+              'WORKSPACE_CONFLICT',
+              `${actualPath} と ${current} は、大文字と小文字だけが違います。${current} に名前を変えてください。`,
+              { path: actualPath },
+            );
+          }
+        }
         const name = expected === 'file' ? 'ファイル' : 'ディレクトリ';
         throw new OperationError(
           'WORKSPACE_CONFLICT',
@@ -163,6 +179,17 @@ export async function createArtifactStore(
   async function read(path: ManagedPath): Promise<FileSnapshot> {
     await exists(path, 'file');
     return { path, bytes: await ops.read(join(root, path)) };
+  }
+
+  async function caseVariants(path: ManagedPath): Promise<readonly string[]> {
+    const parent = posix.dirname(path);
+    const name = posix.basename(path);
+    if (!(await exists(parent, 'directory'))) return [];
+    const names = await ops.names(join(root, parent));
+    return names
+      .filter((entry) => entry !== name && entry.toLowerCase() === name.toLowerCase())
+      .sort()
+      .map((entry) => `${parent}/${entry}`);
   }
 
   async function list(directory: ArtifactDirectory): Promise<DirectorySnapshot> {
@@ -257,6 +284,7 @@ export async function createArtifactStore(
   return {
     read,
     list,
+    caseVariants,
     hasDirectory: (path) => exists(path, 'directory'),
     isWorkspace: (path) => ops.leadsTo(root, join(root, path)),
     async findUpward(name) {

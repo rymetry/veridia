@@ -2,6 +2,7 @@ import { finished, type Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { OperationError, type ErrorDetails } from '@veridia/core';
 import type { CliContext, Command } from './command.ts';
+import { checkCommand } from './check-command.ts';
 import { completeOutput } from './complete-output.ts';
 import { initCommand } from './init-command.ts';
 
@@ -38,7 +39,10 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
   };
 }
 
-export const runCli = createCli([{ name: 'init', run: initCommand }]);
+export const runCli = createCli([
+  { name: 'init', run: initCommand },
+  { name: 'check', run: checkCommand },
+]);
 
 type Failure = { readonly code: string; readonly text: string };
 

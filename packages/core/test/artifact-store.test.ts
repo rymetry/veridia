@@ -1064,3 +1064,30 @@ test('a file that appears where a directory is being made is refused', async () 
   });
   expect(await everything(root)).toEqual({ ...UNTOUCHED, 'qa/decisions': 'theirs' });
 });
+
+test('caseVariants returns sorted sibling entries differing only in case without inspecting unknown directories', async () => {
+  const { store } = await storeWith(
+    (root) => ({
+      names: async (directory) =>
+        directory === join(root, 'qa')
+          ? ['project.yaml', 'Project.yaml', 'PROJECT.YAML', 'unknown-dir', 'features']
+          : nodeFileOps.names(directory),
+    }),
+    { 'qa/project.yaml': 'schemaVersion: 1\n' },
+  );
+
+  expect(await store.caseVariants(managedPath('qa/project.yaml'))).toEqual([
+    'qa/PROJECT.YAML',
+    'qa/Project.yaml',
+  ]);
+  expect(await store.caseVariants(managedPath('qa/decisions/gate.yaml'))).toEqual([]);
+
+  const reader = await openArtifactReader(await workspaceWith({ 'qa/project.yaml': 'x' }));
+  expect(await reader.caseVariants(managedPath('qa/project.yaml'))).toEqual([]);
+
+  const { store: conflictStore } = await storeWith(undefined, { qa: 'not-a-dir' });
+  await expect(conflictStore.caseVariants(managedPath('qa/project.yaml'))).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT',
+    details: { path: 'qa' },
+  });
+});

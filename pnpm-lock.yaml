@@ -4,13 +4,21 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  yaml@2.9.1:
+    hash: b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee
+    path: patches/yaml@2.9.1.patch
+  zod@4.6.7:
+    hash: b1eaa7d2efcf0abe0bcb8ef8182f10faf4db7ba56a5d8b1a140e28dd7c4b2610
+    path: patches/zod@4.6.7.patch
+
 importers:
 
   .:
     devDependencies:
       '@mizchi/mutator':
         specifier: 0.5.14
-        version: 0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)))
+        version: 0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8
@@ -31,7 +39,7 @@ importers:
         version: 8.77.0(eslint@10.17.0)(typescript@6.0.3)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
 
   packages/cli:
     dependencies:
@@ -53,6 +61,9 @@ importers:
       '@veridia/schema':
         specifier: workspace:*
         version: link:../schema
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)
 
   packages/formal:
     dependencies:
@@ -60,7 +71,11 @@ importers:
         specifier: workspace:*
         version: link:../schema
 
-  packages/schema: {}
+  packages/schema:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7(patch_hash=b1eaa7d2efcf0abe0bcb8ef8182f10faf4db7ba56a5d8b1a140e28dd7c4b2610)
 
 packages:
 
@@ -1351,9 +1366,17 @@ packages:
     resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
     engines: {node: '>=0.10.0'}
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
+
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
 
@@ -1532,12 +1555,12 @@ snapshots:
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator-playwright@0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))':
+  '@mizchi/mutator-playwright@0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))':
     dependencies:
       '@mizchi/mutator-core': 0.5.14
       '@mizchi/test-impact': 0.5.14
     optionalDependencies:
-      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)
+      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
 
   '@mizchi/mutator-typecheck@0.5.14':
     dependencies:
@@ -1545,22 +1568,22 @@ snapshots:
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator-vitest@0.5.14(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)))':
+  '@mizchi/mutator-vitest@0.5.14(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))':
     dependencies:
       '@mizchi/mutator-core': 0.5.14
     optionalDependencies:
-      vitest: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))
+      vitest: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator@0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)))':
+  '@mizchi/mutator@0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))':
     dependencies:
       '@mizchi/mutator-bun': 0.5.14
       '@mizchi/mutator-core': 0.5.14
       '@mizchi/mutator-jest': 0.5.14
-      '@mizchi/mutator-playwright': 0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))
+      '@mizchi/mutator-playwright': 0.5.14(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
       '@mizchi/mutator-typecheck': 0.5.14
-      '@mizchi/mutator-vitest': 0.5.14(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)))
+      '@mizchi/mutator-vitest': 0.5.14(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))
       '@mizchi/test-impact': 0.5.14
       chokidar: 6.0.0
       get-tsconfig: 4.14.3
@@ -1803,14 +1826,14 @@ snapshots:
       '@typescript-eslint/types': 8.77.0
       eslint-visitor-keys: 5.0.1
 
-  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))':
+  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.3
     optionalDependencies:
-      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)
+      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
 
   '@vitest/spy@5.1.2': {}
 
@@ -2396,7 +2419,7 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2):
+  vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -2408,11 +2431,12 @@ snapshots:
       esbuild: 0.28.2
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
+      yaml: 2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)
 
-  vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)):
+  vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2))
+      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -2423,7 +2447,7 @@ snapshots:
       tinybench: 6.2.6
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)
+      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 22.20.8
@@ -2440,4 +2464,8 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
+  yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee): {}
+
   yocto-queue@0.1.0: {}
+
+  zod@4.6.7(patch_hash=b1eaa7d2efcf0abe0bcb8ef8182f10faf4db7ba56a5d8b1a140e28dd7c4b2610): {}

@@ -7,7 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@veridia/formal": "workspace:*",
     "@veridia/schema": "workspace:*",
-    "@veridia/formal": "workspace:*"
+    "yaml": "2.9.1"
   }
 }

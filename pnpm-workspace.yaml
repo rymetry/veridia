@@ -1,2 +1,6 @@
 packages:
   - packages/*
+
+patchedDependencies:
+  yaml@2.9.1: patches/yaml@2.9.1.patch
+  zod@4.6.7: patches/zod@4.6.7.patch
