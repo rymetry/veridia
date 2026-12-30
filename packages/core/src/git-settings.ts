@@ -109,7 +109,7 @@ async function checkIgnore(
 }
 
 /** paths のうち、Git が無視するもの。Git で確かめられなければ undefined。 */
-async function listIgnored(
+export async function listIgnored(
   cwd: string,
   env: Environment,
   paths: readonly string[],

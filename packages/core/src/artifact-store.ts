@@ -52,6 +52,15 @@ export async function openArtifactReader(cwd: string): Promise<ArtifactReader> {
   return { read, list, caseVariants };
 }
 
+export type IndexReader = ArtifactReader &
+  Pick<InitialStore, 'hasDirectory' | 'findUpward' | 'isWorkspace'>;
+
+export async function openIndexReader(cwd: string): Promise<IndexReader> {
+  const { read, list, caseVariants, hasDirectory, findUpward, isWorkspace } =
+    await createArtifactStore(cwd, nodeFileOps, () => false);
+  return { read, list, caseVariants, hasDirectory, findUpward, isWorkspace };
+}
+
 /** 書けるのは directories の直下のファイルだけ。開いてよいのは、コマンドを起動する側だけ（Lint で検査する）。 */
 export function openArtifactStore(
   cwd: string,

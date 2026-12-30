@@ -23,6 +23,13 @@ export const PACKAGE_RULES = {
     files: {
       'file-ops.ts': ['node:fs/promises', 'node:timers/promises'],
       'git-settings.ts': ['node:child_process'],
+      'sqlite-index.ts': [
+        'node:child_process',
+        'node:fs/promises',
+        'node:process',
+        'node:sqlite',
+        'node:timers/promises',
+      ],
       'yaml-parser.ts': ['node:util'],
     },
   },
