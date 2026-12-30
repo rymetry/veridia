@@ -230,6 +230,45 @@ test('repairs invalid UTF-8 even when decoding would match a literal replacement
   expect(metadata()).toBe(original);
 });
 
+test('an unsupported SQLite write version is repaired before the next edit', async () => {
+  const root = await workspaceWith({ ...sources, [PROOF]: 'old' });
+  await syncWorkspaceIndex(root);
+  const path = join(root, INDEX);
+  const bytes = await readFile(path);
+  expect(bytes[18]).toBe(2);
+  bytes[18] = 3;
+  await writeFile(path, bytes);
+
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({ openQuestions: 1 });
+  const restoredVersion = (await readFile(path))[18];
+  await put(root, { [PROOF]: proof });
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  expect(restoredVersion).toBe(2);
+  await expectPublished(root);
+});
+
+test('a raw NUL after the canonical index DDL triggers a rebuild', async () => {
+  const root = await workspaceWith(sources);
+  await syncWorkspaceIndex(root);
+  const ddl = 'CREATE INDEX idx_definitions_id ON definitions(id)';
+  database(root, (db) => db.exec(`DROP INDEX idx_definitions_id; ${ddl}/*suffix*/`));
+  const path = join(root, INDEX);
+  const bytes = await readFile(path);
+  const offset = bytes.indexOf('/*suffix*/');
+  expect(offset).toBeGreaterThan(0);
+  bytes[offset] = 0;
+  await writeFile(path, bytes);
+  const inode = (await stat(path)).ino;
+
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  expect((await stat(path)).ino).not.toBe(inode);
+  database(root, (db) => {
+    expect(db.prepare('SELECT name FROM sqlite_schema WHERE sql = ?').all(ddl))
+      .toEqual([{ name: 'idx_definitions_id' }]);
+  });
+  await expectPublished(root);
+});
+
 test.each([
   'PRAGMA user_version = 0',
   "UPDATE meta SET value='0'",
