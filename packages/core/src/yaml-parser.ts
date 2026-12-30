@@ -7,10 +7,13 @@ import {
   LineCounter,
   Parser,
   Scalar,
+  type Alias,
   type CST,
   type Document,
   type ParsedNode,
   type YAMLError,
+  type YAMLMap,
+  type YAMLSeq,
   type YAMLWarning,
 } from 'yaml';
 
@@ -43,11 +46,17 @@ type WalkContext = {
   readonly doc: Document.Parsed;
   readonly lineCounter: LineCounter;
   readonly lines: Map<string, number>;
-  readonly strictInteger: ((pointer: string) => boolean) | undefined;
-  readonly activeAnchors: Set<ParsedNode>;
-  aliasExpansions: number;
-  rootAliasOffset: number | null;
+  readonly strictInteger: YamlParseOptions['strictInteger'];
 };
+
+type CollectionFrame = {
+  readonly pointer: string;
+  readonly rootAliasOffset: number | null;
+  index: number;
+} & (
+  | { readonly kind: 'sequence'; readonly node: YAMLSeq.Parsed; readonly value: unknown[] }
+  | { readonly kind: 'map'; readonly node: YAMLMap.Parsed; readonly value: Record<string, unknown> }
+);
 
 const MAX_ALIAS_EXPANSIONS = 100;
 const EMPTY_YAML_MESSAGE = 'YAML ファイルが空です';
@@ -165,11 +174,16 @@ function scanCst(tokens: readonly CST.Token[]): CstScanResult {
   let explicitTag: LocatedFailure | null = null;
 
   const queue: CST.Token[] = [...tokens];
+  function enqueue(children: readonly CST.Token[] | undefined): void {
+    if (children === undefined) return;
+    for (const child of children) queue.push(child);
+  }
+
   for (const token of queue) {
     if (token.type === 'document') {
-      queue.push(...token.start);
+      enqueue(token.start);
       if (token.value !== undefined) queue.push(token.value);
-      if (token.end !== undefined) queue.push(...token.end);
+      enqueue(token.end);
       continue;
     }
     if (
@@ -178,13 +192,13 @@ function scanCst(tokens: readonly CST.Token[]): CstScanResult {
       token.type === 'flow-collection'
     ) {
       for (const item of token.items) {
-        queue.push(...item.start);
+        enqueue(item.start);
         if (item.key !== undefined && item.key !== null) queue.push(item.key);
-        if (item.sep !== undefined) queue.push(...item.sep);
+        enqueue(item.sep);
         if (item.value !== undefined) queue.push(item.value);
       }
       if (token.type === 'flow-collection') {
-        queue.push(...token.end);
+        enqueue(token.end);
       }
       continue;
     }
@@ -209,7 +223,7 @@ function scanCst(tokens: readonly CST.Token[]): CstScanResult {
         token.offset,
         DISALLOWED_QUOTED_CHAR,
       );
-      if (token.end !== undefined) queue.push(...token.end);
+      enqueue(token.end);
       continue;
     }
     if (token.type === 'directive') {
@@ -236,9 +250,7 @@ function scanCst(tokens: readonly CST.Token[]): CstScanResult {
       token.offset,
       DISALLOWED_UNQUOTED_CHAR,
     );
-    if ('end' in token && token.end !== undefined) {
-      queue.push(...token.end);
-    }
+    if ('end' in token) enqueue(token.end);
   }
 
   return { disallowedChar, forbiddenDirective, explicitTag };
@@ -250,14 +262,13 @@ function formatYamlIssue(issue: YAMLError | YAMLWarning): string {
   return `YAML 構文エラー（${issue.code}）`;
 }
 
-function firstYamlIssue(
-  errors: readonly YAMLError[],
-  warnings: readonly YAMLWarning[],
-): LocatedFailure | null {
+function firstYamlIssue(doc: Document.Parsed): LocatedFailure | null {
   let first: YAMLError | YAMLWarning | undefined;
-  for (const issue of [...errors, ...warnings]) {
-    if (first === undefined || issue.pos[0] < first.pos[0]) {
-      first = issue;
+  for (const issues of [doc.errors, doc.warnings]) {
+    for (const issue of issues) {
+      if (first === undefined || issue.pos[0] < first.pos[0]) {
+        first = issue;
+      }
     }
   }
   if (first === undefined) return null;
@@ -271,102 +282,105 @@ function isEmptyScalar(contents: ParsedNode): boolean {
   return isScalar(contents) && contents.value === null && contents.source === '';
 }
 
-function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): WalkResult {
-  if (node === null) {
-    return { ok: true, value: null };
-  }
-  if (isAlias(node)) {
-    const aliasOffset = node.range[0];
-    // Composer が構築した Document.Parsed 内のアンカー参照先は常に ParsedNode である。
-    const target = node.resolve(ctx.doc) as ParsedNode | undefined;
-    if (target === undefined) {
-      return {
-        ok: false,
-        offset: aliasOffset,
-        message: '未定義のエイリアスは参照できません',
-      };
-    }
-    if (ctx.activeAnchors.has(target)) {
-      return {
-        ok: false,
-        offset: aliasOffset,
-        message: '循環エイリアスは許可されていません',
-      };
-    }
-    ctx.aliasExpansions += 1;
-    const reportOffset = ctx.rootAliasOffset ?? aliasOffset;
-    if (ctx.aliasExpansions > MAX_ALIAS_EXPANSIONS) {
-      return {
-        ok: false,
-        offset: reportOffset,
-        message: `エイリアスの展開回数が上限（${MAX_ALIAS_EXPANSIONS}）を超えました`,
-      };
-    }
-    const previousRootAliasOffset = ctx.rootAliasOffset;
-    if (previousRootAliasOffset === null) {
-      ctx.rootAliasOffset = aliasOffset;
-    }
-    const expanded = walkNode(target, pointer, ctx);
-    ctx.rootAliasOffset = previousRootAliasOffset;
-    return expanded;
-  }
-  if (isScalar(node)) {
-    if (
-      typeof node.value === 'number' &&
-      ctx.strictInteger?.(pointer) === true &&
-      !isExactSafeIntegerSource(node.source)
-    ) {
-      return { ok: true, value: Number.NaN };
-    }
-    return { ok: true, value: node.value };
-  }
-  if (isSeq<ParsedNode>(node)) {
-    ctx.activeAnchors.add(node);
-    try {
-      const items: unknown[] = [];
-      for (const [index, item] of node.items.entries()) {
-        const itemPointer = `${pointer}/${index}`;
-        ctx.lines.set(itemPointer, nodeLine(item, ctx.lineCounter));
-        const itemResult = walkNode(item, itemPointer, ctx);
-        if (!itemResult.ok) return itemResult;
-        items.push(itemResult.value);
-      }
-      return { ok: true, value: items };
-    } finally {
-      ctx.activeAnchors.delete(node);
-    }
-  }
-  ctx.activeAnchors.add(node);
-  try {
-    const obj: Record<string, unknown> = {};
-    for (const pair of node.items) {
-      // stringKeys: true のパースで doc.errors が空なら、すべてのマップキーは文字列スカラーになる。
-      const keyNode = pair.key as Scalar.Parsed;
-      const entryLine = nodeLine(keyNode, ctx.lineCounter);
+function walkNode(root: ParsedNode, ctx: WalkContext): WalkResult {
+  const stack: CollectionFrame[] = [];
+  let aliasExpansions = 0;
 
-      if (keyNode.type === Scalar.PLAIN && PLAIN_NULL_KEY.test(keyNode.source)) {
+  function startNode(
+    node: ParsedNode | null,
+    pointer: string,
+    rootAliasOffset: number | null,
+  ): WalkResult {
+    if (node === null) return { ok: true, value: null };
+    if (isAlias(node)) {
+      const aliasOffset = node.range[0];
+      // Composer が構築した文書内の参照先は、解析済みのスカラーかコレクションに限られる。
+      const target = node.resolve(ctx.doc) as Exclude<ParsedNode, Alias> | undefined;
+      if (target === undefined) {
         return {
           ok: false,
-          offset: keyNode.range[0],
-          message: '空または null のマッピングキーは許可されていません',
+          offset: aliasOffset,
+          message: '未定義のエイリアスは参照できません',
         };
       }
-      const key = String(keyNode.value);
-      const entryPointer = `${pointer}/${escapePointerSegment(key)}`;
-      ctx.lines.set(entryPointer, entryLine);
-      const valueResult = walkNode(pair.value, entryPointer, ctx);
-      if (!valueResult.ok) return valueResult;
-
-      // __proto__ 等の特殊キーがプロトタイプ汚染や欠落を起こさないよう自前プロパティとして定義する。
-      Object.defineProperty(obj, key, {
-        value: valueResult.value,
-        enumerable: true,
-      });
+      if (stack.some((frame) => frame.node === target)) {
+        return {
+          ok: false,
+          offset: aliasOffset,
+          message: '循環エイリアスは許可されていません',
+        };
+      }
+      rootAliasOffset ??= aliasOffset;
+      aliasExpansions += 1;
+      if (aliasExpansions > MAX_ALIAS_EXPANSIONS) {
+        return {
+          ok: false,
+          offset: rootAliasOffset,
+          message: `エイリアスの展開回数が上限（${MAX_ALIAS_EXPANSIONS}）を超えました`,
+        };
+      }
+      node = target;
     }
-    return { ok: true, value: obj };
-  } finally {
-    ctx.activeAnchors.delete(node);
+    if (isScalar(node)) {
+      if (
+        typeof node.value === 'number' &&
+        ctx.strictInteger?.(pointer) === true &&
+        !isExactSafeIntegerSource(node.source)
+      ) {
+        return { ok: true, value: Number.NaN };
+      }
+      return { ok: true, value: node.value };
+    }
+
+    if (isSeq<ParsedNode>(node)) {
+      const value: unknown[] = [];
+      stack.push({ kind: 'sequence', node, value, pointer, rootAliasOffset, index: 0 });
+      return { ok: true, value };
+    }
+    const value: Record<string, unknown> = {};
+    stack.push({ kind: 'map', node, value, pointer, rootAliasOffset, index: 0 });
+    return { ok: true, value };
   }
+
+  const result = startNode(root, '', null);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.index === frame.node.items.length) {
+      stack.pop();
+      continue;
+    }
+
+    const index = frame.index++;
+    if (frame.kind === 'sequence') {
+      const item = frame.node.items[index]!;
+      const pointer = `${frame.pointer}/${index}`;
+      ctx.lines.set(pointer, nodeLine(item, ctx.lineCounter));
+      const child = startNode(item, pointer, frame.rootAliasOffset);
+      if (!child.ok) return child;
+      frame.value.push(child.value);
+      continue;
+    }
+
+    const pair = frame.node.items[index]!;
+    // stringKeys: true のパースで doc.errors が空なら、すべてのマップキーは文字列スカラーになる。
+    const keyNode = pair.key as Scalar.Parsed;
+    if (keyNode.type === Scalar.PLAIN && PLAIN_NULL_KEY.test(keyNode.source)) {
+      return {
+        ok: false,
+        offset: keyNode.range[0],
+        message: '空または null のマッピングキーは許可されていません',
+      };
+    }
+    const key = String(keyNode.value);
+    const pointer = `${frame.pointer}/${escapePointerSegment(key)}`;
+    ctx.lines.set(pointer, nodeLine(keyNode, ctx.lineCounter));
+    const child = startNode(pair.value, pointer, frame.rootAliasOffset);
+    if (!child.ok) return child;
+
+    // __proto__ 等の特殊キーがプロトタイプ汚染や欠落を起こさないよう自前プロパティとして定義する。
+    Object.defineProperty(frame.value, key, { value: child.value, enumerable: true });
+  }
+  return result;
 }
 
 function parseYamlText(
@@ -380,31 +394,22 @@ function parseYamlText(
     resolveKnownTags: false,
   });
   const docs = Array.from(composer.compose(tokens, true, text.length));
-  const errors: YAMLError[] = [];
-  const warnings: YAMLWarning[] = [];
-  let lines: Map<string, number> | null = null;
+  // forceDoc を指定すると空の入力でも先頭の文書が生成される。
+  const firstDoc = docs[0]!;
+  const lines = new Map<string, number>();
   let walkResult: WalkResult | null = null;
-
-  for (const firstDoc of docs.slice(0, 1)) {
-    errors.push(...firstDoc.errors);
-    warnings.push(...firstDoc.warnings);
-    if (
-      errors.length === 0 &&
-      firstDoc.contents !== null &&
-      !isEmptyScalar(firstDoc.contents)
-    ) {
-      lines = new Map<string, number>();
-      lines.set('', nodeLine(firstDoc.contents, lineCounter));
-      walkResult = walkNode(firstDoc.contents, '', {
-        doc: firstDoc,
-        lineCounter,
-        lines,
-        strictInteger: options?.strictInteger,
-        activeAnchors: new Set<ParsedNode>(),
-        aliasExpansions: 0,
-        rootAliasOffset: null,
-      });
-    }
+  if (
+    firstDoc.errors.length === 0 &&
+    firstDoc.contents !== null &&
+    !isEmptyScalar(firstDoc.contents)
+  ) {
+    lines.set('', nodeLine(firstDoc.contents, lineCounter));
+    walkResult = walkNode(firstDoc.contents, {
+      doc: firstDoc,
+      lineCounter,
+      lines,
+      strictInteger: options?.strictInteger,
+    });
   }
 
   const cst = scanCst(tokens);
@@ -416,7 +421,7 @@ function parseYamlText(
           offset: secondDoc.range[0],
           message: '複数の YAML ドキュメントは許可されていません',
         };
-  const yamlIssue = firstYamlIssue(errors, warnings);
+  const yamlIssue = firstYamlIssue(firstDoc);
 
   const walkFailure: LocatedFailure | null =
     walkResult !== null && !walkResult.ok
@@ -439,7 +444,7 @@ function parseYamlText(
     };
   }
 
-  if (walkResult === null || !walkResult.ok || lines === null) {
+  if (walkResult === null || !walkResult.ok) {
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
