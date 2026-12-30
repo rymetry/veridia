@@ -212,6 +212,8 @@ async function ownership(root: string, locked: boolean): Promise<Ownership> {
     return 'corrupt';
   }
   if (header.readUInt32BE(68) !== APPLICATION_ID) throw conflict(INDEX);
+  // SQLite のスキーマ形式は最大 4。範囲外でも SQLITE_CORRUPT ではなく汎用エラーになる。
+  if (header.readUInt32BE(44) > 4) return 'corrupt';
   return 'owned';
 }
 

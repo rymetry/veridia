@@ -73,8 +73,8 @@ export async function canUseIndex(
   if (!(await reader.findUpward('.git'))) return true;
   const place = await readPlace(cwd, env, reader.isWorkspace, true);
   if (!place) return false;
-  // 無視設定が効いていても、過去に追跡したファイルは Git の管理下に残る。
-  const recorded = await listRecorded(cwd, env, place, ['.veridia']);
+  // core.ignorecase が false でも、記録名と実名が同じファイルを指す場合がある。
+  const recorded = await listRecorded(cwd, env, { ...place, ignoresCase: true }, ['.veridia']);
   if (!recorded) return false;
   if (recorded.length > 0) {
     throw new OperationError('WORKSPACE_CONFLICT', '.veridia 内に Git が追跡するファイルがあります。', {
