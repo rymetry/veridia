@@ -218,6 +218,18 @@ test('same-size edits, additions, deletions and removal of qa are synchronized i
   });
 });
 
+test('repairs invalid UTF-8 even when decoding would match a literal replacement character', async () => {
+  const root = await workspaceWith({ [FEATURE]: feature.replace('請求', '請�求') });
+  const expected = await syncWorkspaceIndex(root);
+  const metadata = () => database(root, (db) =>
+    db.prepare('SELECT hex(metadata_json) AS bytes FROM files').get()!.bytes);
+  const original = metadata();
+  database(root, (db) => db.exec("UPDATE files SET metadata_json=replace(metadata_json,'�',cast(x'ff' AS TEXT))"));
+  expect(metadata()).not.toBe(original);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(expected);
+  expect(metadata()).toBe(original);
+});
+
 test.each([
   'PRAGMA user_version = 0',
   "UPDATE meta SET value='0'",
