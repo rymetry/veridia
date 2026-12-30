@@ -180,9 +180,12 @@ async function synchronize(
   }
 }
 
-async function size(root: string, path: string): Promise<number | undefined> {
+async function size(root: string, path: string, recheckUnlinked = false): Promise<number | undefined> {
   try {
-    const info = await lstat(join(root, path));
+    const absolute = join(root, path);
+    let info = await lstat(absolute);
+    // macOS では他のプロセスの rename や unlink と重なると、消えた旧ファイルの情報が返ることがある。
+    if (recheckUnlinked && info.isFile() && info.nlink === 0) info = await lstat(absolute);
     if (!info.isFile() || info.nlink !== 1) throw conflict(path);
     return info.size;
   } catch (error) {
@@ -199,9 +202,9 @@ async function ownership(root: string, locked: boolean): Promise<Ownership> {
   let nonempty: string | undefined;
   for (const suffix of SIDECARS) {
     if ((await size(root, LOCK + suffix)) !== undefined) throw conflict(LOCK + suffix);
-    if ((await size(root, INDEX + suffix)) ?? 0) nonempty = INDEX + suffix;
+    if ((await size(root, INDEX + suffix, !locked)) ?? 0) nonempty = INDEX + suffix;
   }
-  const length = await size(root, INDEX);
+  const length = await size(root, INDEX, !locked);
   if (length === undefined) {
     if (nonempty) throw conflict(nonempty);
     return 'missing';
