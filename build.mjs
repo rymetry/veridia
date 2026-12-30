@@ -48,7 +48,10 @@ async function buildCli() {
   await chmod(OUTPUT, 0o755);
 
   const outputMeta = result.metafile.outputs[OUTPUT];
-  const nonBuiltinImports = (outputMeta?.imports ?? [])
+  if (outputMeta === undefined) {
+    throw new Error(`ビルド結果のメタデータが見つかりません: ${OUTPUT}`);
+  }
+  const nonBuiltinImports = outputMeta.imports
     .filter((entry) => !isBuiltin(entry.path))
     .map((entry) => entry.path);
   if (nonBuiltinImports.length > 0) {

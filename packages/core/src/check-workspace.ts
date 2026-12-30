@@ -810,6 +810,13 @@ function judgeCrossReferences(
         }
 
         if (entry.externalCharter !== undefined) {
+          if (
+            ownerFeatureId !== undefined &&
+            typeof entry.externalCharter === 'string' &&
+            isValidId(entry.externalCharter, 'session')
+          ) {
+            recordDeclaredExternalCharter(ownerFeatureId, entry.externalCharter);
+          }
           const validExternalRef = checkScalarRef(
             entry.externalCharter,
             'session',
@@ -819,9 +826,6 @@ function judgeCrossReferences(
             joinPointer(['designModes', index, 'externalCharter']),
           );
           if (validExternalRef) {
-            if (ownerFeatureId !== undefined) {
-              recordDeclaredExternalCharter(ownerFeatureId, entry.externalCharter as string);
-            }
             pushDiagnostic(
               diagnostics,
               'design_mode_unimplemented',

@@ -1553,4 +1553,168 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       },
     });
   });
+
+  test('snapshots fixed-length arrays once to reject shrinking getters, prevent second-read errors, and handle cycles and DAGs', () => {
+    const lowReq = { id: 'REQ-low', summary: 'low', risk: { impact: 1, probability: 1 } };
+    const highReq = { id: 'REQ-high', summary: 'high', risk: { impact: 5, probability: 3 } };
+    const shrinkingReqs: unknown[] = [lowReq, highReq];
+    Object.defineProperty(shrinkingReqs, 0, {
+      enumerable: true,
+      get() {
+        shrinkingReqs.length = 1;
+        return lowReq;
+      },
+    });
+    const shrinkingPlan = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-shrink',
+      title: 'shrinking requirements',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: shrinkingReqs,
+    });
+    expect(shrinkingPlan).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/1',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
+
+    const shrinkingWatch: unknown[] = ['src/**', 'lib/**'];
+    Object.defineProperty(shrinkingWatch, 0, {
+      enumerable: true,
+      get() {
+        shrinkingWatch.length = 1;
+        return 'src/**';
+      },
+    });
+    const shrinkingWatchPlan = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-shrink-watch',
+      title: 'shrinking watchPaths',
+      watchPaths: shrinkingWatch,
+      tailoring: 'light-brief',
+      requirements: [lowReq],
+    });
+    expect(shrinkingWatchPlan.ok).toBe(false);
+    if (!shrinkingWatchPlan.ok) {
+      expect(shrinkingWatchPlan.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/watchPaths/1' },
+      ]);
+    }
+
+    let readOnce = 0;
+    const oneShotReqs: unknown[] = [highReq];
+    Object.defineProperty(oneShotReqs, 0, {
+      enumerable: true,
+      get() {
+        readOnce += 1;
+        if (readOnce > 1) throw new TypeError('must not re-evaluate getter');
+        return {
+          id: 'REQ-high',
+          summary: 'high',
+          risk: { impact: 5, probability: 2, level: 'Low' },
+        };
+      },
+    });
+    const failedWithOneShot = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-oneshot',
+      title: '',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: oneShotReqs,
+    });
+    expect(readOnce).toBe(1);
+    expect(failedWithOneShot.ok).toBe(false);
+    if (!failedWithOneShot.ok) {
+      expect(failedWithOneShot.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/title' },
+        { code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level' },
+        { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
+      ]);
+    }
+
+    const directCyclicObj: Record<string, unknown> = {};
+    directCyclicObj.self = directCyclicObj;
+    const cyclicArray: unknown[] = [];
+    cyclicArray.push(cyclicArray);
+    expect(
+      parsePlan({
+        schemaVersion: SCHEMA_VERSION,
+        featureId: 'FEAT-cycle',
+        title: 'cycle',
+        watchPaths: ['src/**'],
+        tailoring: 'light-brief',
+        requirements: [
+          { id: 'REQ-1', summary: 's', risk: directCyclicObj },
+          cyclicArray,
+        ],
+      }).ok,
+    ).toBe(false);
+
+    // 同じ非循環オブジェクト／配列を複数箇所で共有（DAG）しても、2回目の参照も正しくスナップショットされる。
+    let sharedRiskReads = 0;
+    const sharedRisk = {
+      impact: 5,
+      probability: 2,
+      get level() {
+        sharedRiskReads += 1;
+        if (sharedRiskReads > 2) throw new TypeError('must not re-evaluate shared risk getter');
+        return 'Low';
+      },
+    };
+    const dagPlan = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-dag',
+      title: '',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        { id: 'REQ-1', summary: 'first', risk: sharedRisk },
+        { id: 'REQ-2', summary: 'second', risk: sharedRisk },
+      ],
+    });
+    expect(sharedRiskReads).toBe(2);
+    expect(dagPlan.ok).toBe(false);
+    if (!dagPlan.ok) {
+      expect(dagPlan.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/title' },
+        { code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level' },
+        { code: 'risk_level_below_computed', pointer: '/requirements/1/risk/level' },
+        { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
+      ]);
+    }
+
+    const sharedBadReqs = ['BAD-REQ'];
+    Object.defineProperty(sharedBadReqs, 'entries', { value: function* () {} });
+    const dagDesign = parseDesign({
+      schemaVersion: SCHEMA_VERSION,
+      designModes: [
+        {
+          mode: 'formal-z3-mr',
+          id: 'MODEL-1',
+          requirements: sharedBadReqs,
+          risks: ['RISK-SPEC-1'],
+        },
+        {
+          mode: 'structured-model',
+          id: 'MODEL-2',
+          requirements: sharedBadReqs,
+          risks: ['RISK-SPEC-1'],
+        },
+      ],
+    });
+    expect(dagDesign.ok).toBe(false);
+    if (!dagDesign.ok) {
+      expect(dagDesign.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'traceability_bypass', pointer: '/designModes/0/requirements/0' },
+        { code: 'traceability_bypass', pointer: '/designModes/1/requirements/0' },
+      ]);
+    }
+  });
 });

@@ -427,5 +427,26 @@ describe('parseProject', () => {
         },
       ],
     });
+
+    const env0 = { key: 'staging', urls: ['https://a.example'] };
+    const env1 = { key: 'prod', urls: ['https://b.example'] };
+    const shrinkingEnvs: unknown[] = [env0, env1];
+    Object.defineProperty(shrinkingEnvs, 0, {
+      enumerable: true,
+      get() {
+        shrinkingEnvs.length = 1;
+        return env0;
+      },
+    });
+    expect(parseProject({ ...validProject(), allowedEnvironments: shrinkingEnvs })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/1',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
   });
 });

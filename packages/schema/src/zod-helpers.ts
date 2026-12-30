@@ -36,22 +36,31 @@ export function isPlainArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype;
 }
 
-export function plainArrayEntries(
-  array: readonly unknown[],
-): ArrayIterator<[number, unknown]> {
-  return Array.prototype.entries.call(array) as ArrayIterator<[number, unknown]>;
-}
-
-function copyPlainArray(array: readonly unknown[]): unknown[] {
-  const copied: unknown[] = [];
-  for (const [, item] of plainArrayEntries(array)) {
-    copied.push(item);
+export function snapshotPlainTree(value: unknown, seen = new Set<object>()): unknown {
+  if (isPlainArray(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
+    const copied: unknown[] = [];
+    for (const index of Array(value.length).keys()) {
+      copied.push(snapshotPlainTree(value[index], seen));
+    }
+    seen.delete(value);
+    return copied;
   }
-  return copied;
-}
-
-export function snapshotPlainArray(value: unknown): unknown {
-  return isPlainArray(value) ? copyPlainArray(value) : value;
+  if (isPlainRecord(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
+    const copied: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      Object.defineProperty(copied, key, {
+        value: snapshotPlainTree(value[key], seen),
+        enumerable: true,
+      });
+    }
+    seen.delete(value);
+    return copied;
+  }
+  return value;
 }
 
 export function strictPlainObject<Shape extends z.core.$ZodShape>(shape: Shape) {
@@ -179,14 +188,15 @@ export function parseWithVersionedSchema<T>(
       ],
     };
   }
-  const versionProblem = checkSchemaVersion(raw);
+  const record = snapshotPlainTree(raw) as Readonly<Record<string, unknown>>;
+  const versionProblem = checkSchemaVersion(record);
   if (versionProblem !== undefined) {
     return { ok: false, problems: [versionProblem] };
   }
-  const parsed = schema.safeParse(raw);
+  const parsed = schema.safeParse(record);
   if (!parsed.success) {
     // Zod は項目レベルの型エラーがあるとオブジェクトレベルの superRefine を実行しないため、失敗時も独立した横断検査を実行する。
-    const extraProblems = extraChecks === undefined ? [] : extraChecks(raw);
+    const extraProblems = extraChecks === undefined ? [] : extraChecks(record);
     return { ok: false, problems: [...issuesToProblems(parsed.error.issues), ...extraProblems] };
   }
   const extraProblems =
@@ -336,7 +346,7 @@ function checkArrayRef(
   }
   const expected = expectedPrefixLabel(kind);
   const problems: RelativeProblem[] = [];
-  for (const [index, element] of plainArrayEntries(value)) {
+  for (const [index, element] of value.entries()) {
     if (typeof element !== 'string' || element === '') {
       problems.push({
         code: 'invalid_value',
@@ -359,8 +369,7 @@ export function parseRequiredArrayRef(
   kind: IdKind,
   pointerSegments: readonly (string | number)[],
 ): Parsed<readonly string[]> {
-  const snapped = snapshotPlainArray(value);
-  const problems = checkArrayRef(snapped, kind, true);
+  const problems = checkArrayRef(value, kind, true);
   if (problems.length > 0) {
     return {
       ok: false,
@@ -371,7 +380,7 @@ export function parseRequiredArrayRef(
       })),
     };
   }
-  return { ok: true, value: snapped as readonly string[] };
+  return { ok: true, value: value as readonly string[] };
 }
 
 export function validateOptionalArrayRef(
@@ -402,37 +411,31 @@ export function requiredScalarRefSchema(kind: IdKind): z.ZodMiniType<string> {
 
 export function requiredArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[]> {
   return z.pipe(
-    z.transform(snapshotPlainArray),
-    z.pipe(
-      z.unknown().check(
-        z.superRefine((value, ctx) => {
-          for (const problem of checkArrayRef(value, kind, true)) {
-            addCustomProblem(ctx, problem.code, problem.message, problem.path);
-          }
-        }),
-      ),
-      z.transform((value) => value as readonly string[]),
+    z.unknown().check(
+      z.superRefine((value, ctx) => {
+        for (const problem of checkArrayRef(value, kind, true)) {
+          addCustomProblem(ctx, problem.code, problem.message, problem.path);
+        }
+      }),
     ),
+    z.transform((value) => value as readonly string[]),
   );
 }
 
 export function optionalArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[] | undefined> {
   return z.optional(
     z.pipe(
-      z.transform(snapshotPlainArray),
-      z.pipe(
-        z.unknown().check(
-          z.superRefine((value, ctx) => {
-            for (const problem of checkArrayRef(value, kind, false)) {
-              addCustomProblem(ctx, problem.code, problem.message, problem.path);
-            }
-          }),
-        ),
-        z.transform((value) => {
-          const items = value as readonly string[];
-          return items.length > 0 ? items : undefined;
+      z.unknown().check(
+        z.superRefine((value, ctx) => {
+          for (const problem of checkArrayRef(value, kind, false)) {
+            addCustomProblem(ctx, problem.code, problem.message, problem.path);
+          }
         }),
       ),
+      z.transform((value) => {
+        const items = value as readonly string[];
+        return items.length > 0 ? items : undefined;
+      }),
     ),
   );
 }
@@ -445,26 +448,23 @@ function isValidInputHashKey(key: string): boolean {
 
 export function inputHashesSchema(): z.ZodMiniType<Readonly<Record<string, string>>> {
   return z.pipe(
-    z.transform((value) => (isPlainRecord(value) ? Object.fromEntries(Object.entries(value)) : value)),
-    z.pipe(
-      z.unknown().check(
-        z.superRefine((value, ctx) => {
-          if (!isPlainRecord(value)) {
-            addCustomProblem(ctx, 'invalid_value', 'オブジェクトである必要があります');
-            return;
+    z.unknown().check(
+      z.superRefine((value, ctx) => {
+        if (!isPlainRecord(value)) {
+          addCustomProblem(ctx, 'invalid_value', 'オブジェクトである必要があります');
+          return;
+        }
+        for (const [key, hash] of Object.entries(value)) {
+          if (!isValidInputHashKey(key)) {
+            addCustomProblem(ctx, 'invalid_value', '有効なパスキーが必要です', [key]);
+            continue;
           }
-          for (const [key, hash] of Object.entries(value)) {
-            if (!isValidInputHashKey(key)) {
-              addCustomProblem(ctx, 'invalid_value', '有効なパスキーが必要です', [key]);
-              continue;
-            }
-            if (typeof hash !== 'string' || !isSha256Hex(hash)) {
-              addCustomProblem(ctx, 'invalid_value', 'SHA-256（小文字16進64桁）が必要です', [key]);
-            }
+          if (typeof hash !== 'string' || !isSha256Hex(hash)) {
+            addCustomProblem(ctx, 'invalid_value', 'SHA-256（小文字16進64桁）が必要です', [key]);
           }
-        }),
-      ),
-      z.transform((value) => value as Readonly<Record<string, string>>),
+        }
+      }),
     ),
+    z.transform((value) => value as Readonly<Record<string, string>>),
   );
 }

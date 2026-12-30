@@ -424,7 +424,6 @@ describe('parseYamlBytes: rejections', () => {
     ['%YAML 1.2', '%YAML 1.2\n---\na: 1\n', 1, '%YAML'],
     ['%YAML 1.2 after comment', '# comment\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
     ['%YAML 1.2 after comment mentioning %YAML', '# %YAML 1.1\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
-    ['%YAML 1.2 after %YAMLfoo line', '%YAMLfoo\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
     ['%YAML directive only', '%YAML 1.2\n', 1, '%YAML'],
     ['%TAG custom handle', '%TAG !x! tag:example.com,2026:\n---\na: 1\n', 1, '%TAG'],
     ['%TAG primary handle', '%TAG ! tag:example.com,2026:\n---\na: 1\n', 1, '%TAG'],
@@ -433,12 +432,6 @@ describe('parseYamlBytes: rejections', () => {
     [
       '%TAG after comment mentioning %TAG',
       '# %TAG !x! tag:example.com,2026:\n%TAG !x! tag:example.com,2026:\n---\na: 1\n',
-      2,
-      '%TAG',
-    ],
-    [
-      '%TAG after %TAGfoo line',
-      '%TAGfoo\n%TAG !x! tag:example.com,2026:\n---\na: 1\n',
       2,
       '%TAG',
     ],
@@ -455,6 +448,7 @@ describe('parseYamlBytes: rejections', () => {
   test.each([
     ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n', 'CUSTOM'],
     ['unknown directive in empty stream', '%CUSTOM arg\n', 'CUSTOM'],
+    ['unknown %YAMLfoo directive', '%YAMLfoo\n---\na: 1\n', 'YAMLfoo'],
     ['unknown %TAGfoo directive', '%TAGfoo\n---\na: 1\n', 'TAGfoo'],
     ['unknown directive mentioning %YAML in arguments', '%CUSTOM %YAML 1.2\n---\na: 1\n', 'CUSTOM'],
     ['unknown directive mentioning %TAG in arguments', '%CUSTOM %TAG ! x\n---\na: 1\n', 'CUSTOM'],
@@ -493,6 +487,29 @@ describe('parseYamlBytes: rejections', () => {
       ok: false,
       line: 2,
       message: 'マッピングのキーが重複しています',
+    });
+
+    const earlierWarningBeforeYaml = parseYamlBytes(
+      toBytes('%CUSTOM opt\n%YAML 1.2\n---\na: !<> 1\na: 2\n'),
+    );
+    expect(earlierWarningBeforeYaml).toEqual({
+      ok: false,
+      line: 1,
+      message: 'YAML ディレクティブは許可されていません',
+    });
+
+    const earlierWarningEmptyStream = parseYamlBytes(toBytes('%CUSTOM opt\n%YAML 1.2\n'));
+    expect(earlierWarningEmptyStream).toEqual({
+      ok: false,
+      line: 1,
+      message: 'YAML ディレクティブは許可されていません',
+    });
+
+    const earlierYamlBeforeWarning = parseYamlBytes(toBytes('%YAML 1.2\n%CUSTOM opt\n---\na: 1\n'));
+    expect(earlierYamlBeforeWarning).toEqual({
+      ok: false,
+      line: 1,
+      message: '%YAML ディレクティブは許可されていません',
     });
 
     const sameOffsetErrors = parseYamlBytes(toBytes('a: [1,\n2]\n'));

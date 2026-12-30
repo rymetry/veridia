@@ -255,4 +255,121 @@ describe('4-axis independent governance and Tailoring constraints', () => {
       'REQ-promoted',
     ]);
   });
+
+  test('ignores overridden array/Set methods and supports custom ReadonlySet implementations', () => {
+    const tamperedModesArray = Object.assign(['formal-z3-mr' as const], {
+      has: () => false,
+      includes: () => false,
+      size: 0,
+    });
+    expect(
+      requiresProof({
+        tailoring: 'standard-e2e',
+        designModes: tamperedModesArray,
+        gate: 'gate2',
+      }),
+    ).toBe(true);
+    expect(
+      checkTailoringConstraints({
+        tailoring: 'formal-critical',
+        designModes: tamperedModesArray,
+        requirements: [{ id: 'REQ-1', level: 'Low' }],
+      }),
+    ).toEqual([]);
+    expect(
+      checkTailoringConstraints({
+        tailoring: 'standard-e2e',
+        designModes: tamperedModesArray,
+        requirements: [{ id: 'REQ-1', level: 'Low' }],
+      }),
+    ).toEqual([]);
+
+    const tamperedModesSet = Object.assign(new Set<DesignMode>(['formal-z3-mr']), {
+      has: () => false,
+    });
+    Object.defineProperty(tamperedModesSet, 'size', { value: 0 });
+    expect(
+      requiresProof({
+        tailoring: 'standard-e2e',
+        designModes: tamperedModesSet,
+        gate: 'gate2',
+      }),
+    ).toBe(true);
+    expect(
+      checkTailoringConstraints({
+        tailoring: 'standard-e2e',
+        designModes: tamperedModesSet,
+        requirements: [{ id: 'REQ-1', level: 'Low' }],
+      }),
+    ).toEqual([]);
+
+    const makeReadonlySet = (items: readonly DesignMode[]): ReadonlySet<DesignMode> => ({
+      size: items.length,
+      has: (value) => items.includes(value),
+      forEach: (cb) => items.forEach((v) => cb(v, v, makeReadonlySet(items))),
+      entries: () => new Set(items).entries(),
+      keys: () => new Set(items).keys(),
+      values: () => new Set(items).values(),
+      [Symbol.iterator]: () => new Set(items)[Symbol.iterator](),
+    });
+    expect(
+      requiresProof({
+        tailoring: 'standard-e2e',
+        designModes: makeReadonlySet(['formal-z3-mr']),
+        gate: 'gate2',
+      }),
+    ).toBe(true);
+    expect(
+      requiresProof({
+        tailoring: 'standard-e2e',
+        designModes: makeReadonlySet([]),
+        gate: 'gate2',
+      }),
+    ).toBe(false);
+    expect(
+      checkTailoringConstraints({
+        tailoring: 'standard-e2e',
+        designModes: makeReadonlySet(['structured-model']),
+        requirements: [{ id: 'REQ-1', level: 'Low' }],
+      }),
+    ).toEqual([]);
+    expect(
+      checkTailoringConstraints({
+        tailoring: 'standard-e2e',
+        designModes: makeReadonlySet([]),
+        requirements: [{ id: 'REQ-1', level: 'Low' }],
+      }),
+    ).toEqual(['required_design_mode_missing']);
+
+    const tamperedRequirements: readonly RequirementRisk[] = Object.assign(
+      [{ id: 'REQ-high', level: 'High' as const }],
+      {
+        every: () => true,
+        some: () => false,
+        filter: () => [],
+        map: () => [],
+        [Symbol.iterator]: function* () {},
+      },
+    );
+    expect(
+      allowsCombinedApproval({ tailoring: 'light-brief', requirements: tamperedRequirements }),
+    ).toBe(false);
+    expect(
+      requiresAudit({
+        tailoring: 'exploratory-first',
+        requirements: tamperedRequirements,
+        gate: 'gate2',
+      }),
+    ).toBe(true);
+    expect(
+      requirementsNeedingDefeaters({ requirements: tamperedRequirements, gate: 'gate2' }),
+    ).toEqual(['REQ-high']);
+    expect(
+      checkTailoringConstraints({
+        tailoring: 'light-brief',
+        designModes: [],
+        requirements: tamperedRequirements,
+      }),
+    ).toEqual(['light_brief_with_high_risk']);
+  });
 });

@@ -131,23 +131,23 @@ function findDisallowedChar(text: string): TextYamlParseResult | null {
   };
 }
 
-function findForbiddenDirective(
-  tokens: readonly CST.Token[],
-  lineCounter: LineCounter,
-): TextYamlParseResult | null {
+type LocatedFailure = {
+  readonly offset: number;
+  readonly message: string;
+};
+
+function findForbiddenDirective(tokens: readonly CST.Token[]): LocatedFailure | null {
   for (const token of tokens) {
     if (token.type !== 'directive') continue;
     if (YAML_DIRECTIVE.test(token.source)) {
       return {
-        ok: false,
-        line: offsetToLine(lineCounter, token.offset),
+        offset: token.offset,
         message: '%YAML ディレクティブは許可されていません',
       };
     }
     if (TAG_DIRECTIVE.test(token.source)) {
       return {
-        ok: false,
-        line: offsetToLine(lineCounter, token.offset),
+        offset: token.offset,
         message: '%TAG ディレクティブは許可されていません',
       };
     }
@@ -155,10 +155,17 @@ function findForbiddenDirective(
   return null;
 }
 
-type LocatedFailure = {
-  readonly offset: number;
-  readonly message: string;
-};
+function earliestFailure(
+  ...candidates: readonly (LocatedFailure | null)[]
+): LocatedFailure | null {
+  let first: LocatedFailure | null = null;
+  for (const candidate of candidates) {
+    if (candidate !== null && (first === null || candidate.offset < first.offset)) {
+      first = candidate;
+    }
+  }
+  return first;
+}
 
 function findExplicitTag(tokens: readonly CST.Token[]): LocatedFailure | null {
   let found: CST.SourceToken | undefined;
@@ -319,15 +326,16 @@ function parseYamlText(
   const docs = Array.from(composer.compose(tokens));
 
   if (docs.length === 0) {
-    const directiveFailure = findForbiddenDirective(tokens, lineCounter);
-    if (directiveFailure !== null) return directiveFailure;
     const streamInfo = composer.streamInfo();
-    const issue = firstYamlIssue(streamInfo.errors, streamInfo.warnings);
-    if (issue !== null) {
+    const firstFailure = earliestFailure(
+      findForbiddenDirective(tokens),
+      firstYamlIssue(streamInfo.errors, streamInfo.warnings),
+    );
+    if (firstFailure !== null) {
       return {
         ok: false,
-        line: offsetToLine(lineCounter, issue.offset),
-        message: issue.message,
+        line: offsetToLine(lineCounter, firstFailure.offset),
+        message: firstFailure.message,
       };
     }
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
@@ -342,15 +350,11 @@ function parseYamlText(
     };
   }
 
-  const directiveFailure = findForbiddenDirective(tokens, lineCounter);
-  if (directiveFailure !== null) return directiveFailure;
-
-  const issue = firstYamlIssue(doc!.errors, doc!.warnings);
-  const explicitTag = findExplicitTag(tokens);
-  const firstFailure =
-    explicitTag !== null && (issue === null || explicitTag.offset <= issue.offset)
-      ? explicitTag
-      : issue;
+  const firstFailure = earliestFailure(
+    findForbiddenDirective(tokens),
+    findExplicitTag(tokens),
+    firstYamlIssue(doc!.errors, doc!.warnings),
+  );
   if (firstFailure !== null) {
     return {
       ok: false,

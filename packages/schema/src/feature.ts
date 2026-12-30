@@ -27,8 +27,8 @@ import {
   nonBlankStringSchema,
   omitUndefinedProperties,
   parseRequiredArrayRef,
-  plainArrayEntries,
   requiredArrayRefSchema,
+  snapshotPlainTree,
   strictPlainArray,
   strictPlainObject,
   validatePresentScalarRef,
@@ -216,7 +216,7 @@ function checkPlanRiskAndTailoring(
   let hasHighRisk = false;
 
   if (isPlainArray(record.requirements)) {
-    for (const [index, requirement] of plainArrayEntries(record.requirements)) {
+    for (const [index, requirement] of record.requirements.entries()) {
       if (!isPlainRecord(requirement) || !isPlainRecord(requirement.risk)) {
         continue;
       }
@@ -268,16 +268,19 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
       ],
     };
   }
-  const versionProblem = checkSchemaVersion(raw);
+  const planRecord = snapshotPlainTree(
+    pickKnownKeys(raw, FEATURE_PLAN_KEYS),
+  ) as Readonly<Record<string, unknown>>;
+  const versionProblem = checkSchemaVersion(planRecord);
   if (versionProblem !== undefined) {
     return { ok: false, problems: [versionProblem] };
   }
 
   const unknownKeyProblems = findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET);
-  const parsed = featurePlanSchema.safeParse(pickKnownKeys(raw, FEATURE_PLAN_KEYS));
+  const parsed = featurePlanSchema.safeParse(planRecord);
 
   if (!parsed.success) {
-    const riskProblems = checkPlanRiskAndTailoring(raw);
+    const riskProblems = checkPlanRiskAndTailoring(planRecord);
     return {
       ok: false,
       problems: [
@@ -346,7 +349,7 @@ function parseDesignModes(
   const seenSingletonModes = new Set<'formal-z3-mr' | 'structured-model'>();
   const seenExternalCharters = new Set<string>();
 
-  for (const [index, entry] of plainArrayEntries(rawDesignModes)) {
+  for (const [index, entry] of rawDesignModes.entries()) {
     const basePath: readonly (string | number)[] = ['designModes', index];
     if (!isPlainRecord(entry)) {
       problems.push({
@@ -594,7 +597,7 @@ function parseDefeaters(
   }
 
   const defeaters: Defeater[] = [];
-  for (const [index, entry] of plainArrayEntries(value)) {
+  for (const [index, entry] of value.entries()) {
     const basePointer = joinPointer(['defeaters', index]);
     if (!isPlainRecord(entry)) {
       problems.push({
@@ -672,21 +675,27 @@ export function parseDesign(raw: unknown): Parsed<FeatureDesign> {
       ],
     };
   }
-  const versionProblem = checkSchemaVersion(raw);
+  const designRecord = snapshotPlainTree(
+    pickKnownKeys(raw, ['schemaVersion', ...FEATURE_DESIGN_KEYS]),
+  ) as Readonly<Record<string, unknown>>;
+  const versionProblem = checkSchemaVersion(designRecord);
   if (versionProblem !== undefined) {
     return { ok: false, problems: [versionProblem] };
   }
 
   const problems: SchemaProblem[] = [...findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET)];
-  const designModes = parseDesignModes(raw.designModes, problems);
-  const formalModel = parseOptionalPlainRecord(raw.formalModel, '/formalModel', problems);
+  const designModes = parseDesignModes(designRecord.designModes, problems);
+  const formalModel = parseOptionalPlainRecord(designRecord.formalModel, '/formalModel', problems);
   const structuredModel = parseOptionalPlainRecord(
-    raw.structuredModel,
+    designRecord.structuredModel,
     '/structuredModel',
     problems,
   );
-  const exploratoryCharters = parseExploratoryCharters(raw.exploratoryCharters, problems);
-  const defeaters = parseDefeaters(raw.defeaters, problems);
+  const exploratoryCharters = parseExploratoryCharters(
+    designRecord.exploratoryCharters,
+    problems,
+  );
+  const defeaters = parseDefeaters(designRecord.defeaters, problems);
 
   if (problems.length > 0) {
     return { ok: false, problems };

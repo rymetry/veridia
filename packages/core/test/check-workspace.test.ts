@@ -4180,6 +4180,76 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
     ]);
   });
 
+  test('does not emit spurious undeclared_design_model on duplicate external charter IDs declared by both features', async () => {
+    const charterFor = (featureId: string, reqId: string) =>
+      [
+        '---',
+        'schemaVersion: 1',
+        'id: SES-shared',
+        `feature: ${featureId}`,
+        `requirements: [${reqId}]`,
+        `risks: [RISK-${reqId}]`,
+        '---',
+        '',
+      ].join('\n');
+    const featureWithShared = (featureId: string, reqId: string) =>
+      lightFeature(featureId, [reqId], [
+        'designModes:',
+        '  - mode: exploratory-sbtm',
+        '    externalCharter: SES-shared',
+      ]);
+
+    const firstOrder = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': featureWithShared('FEAT-a', 'SPEC-a1'),
+        'qa/features/b.yaml': featureWithShared('FEAT-b', 'SPEC-b1'),
+        'qa/exploratory/a.md': charterFor('FEAT-a', 'SPEC-a1'),
+        'qa/exploratory/b.md': charterFor('FEAT-b', 'SPEC-b1'),
+      }),
+    );
+    expect(summarize(firstOrder)).toEqual([
+      { code: 'duplicate_id', path: 'qa/exploratory/b.md', line: 3, pointer: '/id' },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/a.yaml',
+        line: 14,
+        pointer: '/designModes/0/mode',
+      },
+      {
+        code: 'foreign_reference',
+        path: 'qa/features/b.yaml',
+        line: 15,
+        pointer: '/designModes/0/externalCharter',
+      },
+    ]);
+
+    const swappedOrder = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': featureWithShared('FEAT-a', 'SPEC-a1'),
+        'qa/features/b.yaml': featureWithShared('FEAT-b', 'SPEC-b1'),
+        'qa/exploratory/a.md': charterFor('FEAT-b', 'SPEC-b1'),
+        'qa/exploratory/b.md': charterFor('FEAT-a', 'SPEC-a1'),
+      }),
+    );
+    expect(summarize(swappedOrder)).toEqual([
+      { code: 'duplicate_id', path: 'qa/exploratory/b.md', line: 3, pointer: '/id' },
+      {
+        code: 'foreign_reference',
+        path: 'qa/features/a.yaml',
+        line: 15,
+        pointer: '/designModes/0/externalCharter',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/b.yaml',
+        line: 14,
+        pointer: '/designModes/0/mode',
+      },
+    ]);
+  });
+
   test('L-R3-3 and L-R3-4: omits foreign_reference when target feature is missing and requires gate === gate1 for prerequisiteDecisionId', async () => {
     const result = await checkWorkspace(
       memoryReader({

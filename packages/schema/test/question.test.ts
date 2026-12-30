@@ -321,6 +321,25 @@ describe('parseQuestion', () => {
       ],
     });
 
+    const shrinkingOptions: unknown[] = ['A', 'B'];
+    Object.defineProperty(shrinkingOptions, 0, {
+      enumerable: true,
+      get() {
+        shrinkingOptions.length = 1;
+        return 'A';
+      },
+    });
+    const parsedShrinkingOptions = parseQuestion({
+      ...validOpenQuestion(),
+      options: shrinkingOptions,
+    });
+    expect(parsedShrinkingOptions.ok).toBe(false);
+    if (!parsedShrinkingOptions.ok) {
+      expect(
+        parsedShrinkingOptions.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([{ code: 'invalid_value', pointer: '/options/1' }]);
+    }
+
     expect(parseQuestion({ ...validOpenQuestion(), schemaVersion: 2 })).toEqual({
       ok: false,
       problems: [

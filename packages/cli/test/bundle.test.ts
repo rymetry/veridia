@@ -46,7 +46,9 @@ function inspectBundleAst(text: string): {
   const forbiddenProps = new Set(['createRequire', 'LOG_STREAM', 'LOG_TOKENS', '__require']);
 
   const visit = (node: ts.Node) => {
-    if (
+    if (ts.isIdentifier(node) && node.text === '__require') {
+      forbidden.push(node.getText(sourceFile));
+    } else if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier !== undefined &&
       ts.isStringLiteral(node.moduleSpecifier)
@@ -175,6 +177,18 @@ test('the bundle is below the size limit, and does not refer to development asse
   });
   const builtText = builtWithoutOverride.outputFiles?.[0]?.text ?? '';
   expect(inspectBundleAst(builtText).forbidden).toContain('__require(basename(name))');
+
+  // 間接参照（const load = require; load(...)）も esbuild 変換後の __require 識別子参照として AST 検査で捕捉する。
+  const indirectRequireSource =
+    'import { basename } from "node:path";\nconst load = require;\nexport const use = (name) => load(basename(name));\n';
+  const builtIndirect = await esbuild({
+    ...sharedBuildOptions,
+    stdin: { contents: indirectRequireSource, resolveDir: process.cwd(), loader: 'js' },
+    write: false,
+    logLevel: 'silent',
+  });
+  const builtIndirectText = builtIndirect.outputFiles?.[0]?.text ?? '';
+  expect(inspectBundleAst(builtIndirectText).forbidden).toContain('__require');
 });
 
 test('the bundle initializes the directory it is started in', async () => {

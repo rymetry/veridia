@@ -8,7 +8,6 @@ import {
   isPlainRecord,
   nonBlankStringSchema,
   parseWithVersionedSchema,
-  plainArrayEntries,
   strictPlainArray,
   strictPlainObject,
 } from './zod-helpers.ts';
@@ -92,7 +91,7 @@ function checkDuplicateEnvironmentKeys(
   }
   const seen = new Set<string>();
   const problems: SchemaProblem[] = [];
-  for (const [index, entry] of plainArrayEntries(record.allowedEnvironments)) {
+  for (const [index, entry] of record.allowedEnvironments.entries()) {
     if (!isPlainRecord(entry) || typeof entry.key !== 'string' || !isNonBlankString(entry.key)) {
       continue;
     }

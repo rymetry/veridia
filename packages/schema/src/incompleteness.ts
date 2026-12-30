@@ -9,7 +9,6 @@ import {
   parseWithVersionedSchema,
   requiredScalarRefSchema,
   revisitAtSchema,
-  snapshotPlainArray,
   validateOptionalArrayRef,
 } from './zod-helpers.ts';
 
@@ -40,7 +39,7 @@ const incompletenessBaseSchema = z.strictObject({
   feature: requiredScalarRefSchema('feature'),
   scope: z.enum(INCOMPLETENESS_SCOPES),
   requirements: optionalArrayRefSchema('requirement'),
-  defeaters: z.optional(z.transform(snapshotPlainArray)),
+  defeaters: z.optional(z.unknown()),
   description: nonBlankStringSchema(),
   safetyNet: nonBlankStringSchema(),
   revisitAt: revisitAtSchema(),
