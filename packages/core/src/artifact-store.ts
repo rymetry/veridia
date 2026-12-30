@@ -150,6 +150,20 @@ export async function createArtifactStore(
       if (kind === 'absent') return false;
       const expected = current === path ? wanted : 'directory';
       if (kind !== expected) {
+        const parent = posix.dirname(current);
+        const targetName = posix.basename(current);
+        const entries = await ops.names(join(root, parent));
+        if (!entries.includes(targetName)) {
+          const variant = entries.find((entry) => entry.toLowerCase() === targetName.toLowerCase());
+          if (variant !== undefined) {
+            const actualPath = posix.join(parent, variant);
+            throw new OperationError(
+              'WORKSPACE_CONFLICT',
+              `${actualPath} と ${current} は、大文字と小文字だけが違います。${current} に名前を変えてください。`,
+              { path: actualPath },
+            );
+          }
+        }
         const name = expected === 'file' ? 'ファイル' : 'ディレクトリ';
         throw new OperationError(
           'WORKSPACE_CONFLICT',

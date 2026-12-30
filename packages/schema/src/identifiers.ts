@@ -39,7 +39,7 @@ export const ID_PREFIXES = {
 const ID_BODY = /^[A-Za-z0-9._-]+$/;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIMESTAMP =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2})(?::(\d{2}))?)$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 // Unicode White_Space（U+0085 NEL 等を含む）と BOM を空白として扱う。
 const NON_BLANK_CHAR = /[^\p{White_Space}\uFEFF]/u;
@@ -97,7 +97,14 @@ export function isIsoTimestampWithTimezone(value: string): boolean {
     return false;
   }
   if (match[7] !== undefined) {
-    return Number(match[7]) <= 23 && Number(match[8]) <= 59;
+    const offsetHour = Number(match[8]);
+    const offsetMinute = match[9] === undefined ? 0 : Number(match[9]);
+    if (!(offsetHour <= 23 && offsetMinute <= 59)) {
+      return false;
+    }
+    if (match[7] === '-' && offsetHour === 0 && offsetMinute === 0) {
+      return false;
+    }
   }
   return true;
 }

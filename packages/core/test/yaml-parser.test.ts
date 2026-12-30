@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { describe, expect, test, vi } from 'vitest';
 import {
   isExactSafeIntegerSource,
@@ -458,9 +459,10 @@ describe('parseYamlBytes: rejections', () => {
     ['unknown directive mentioning %YAML in arguments', '%CUSTOM %YAML 1.2\n---\na: 1\n', 'CUSTOM'],
     ['unknown directive mentioning %TAG in arguments', '%CUSTOM %TAG ! x\n---\na: 1\n', 'CUSTOM'],
   ])(
-    'rejects unknown directives with fixed message without leaking directive text or console output (%s)',
+    'rejects unknown directives with fixed message without leaking directive text or warning output (%s)',
     (_, yaml, secretText) => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const emitSpy = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
       try {
         const result = parseYamlBytes(toBytes(yaml));
         expect(result).toEqual({
@@ -470,11 +472,78 @@ describe('parseYamlBytes: rejections', () => {
         });
         if (!result.ok) expect(result.message).not.toContain(secretText);
         expect(warnSpy).not.toHaveBeenCalled();
+        expect(emitSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
+        emitSpy.mockRestore();
       }
     },
   );
+
+  test('reports the earliest violation across warnings, errors, and explicit tags', () => {
+    const earlierWarning = parseYamlBytes(toBytes('%CUSTOM opt\n---\na: !<> 1\na: 2\n'));
+    expect(earlierWarning).toEqual({
+      ok: false,
+      line: 1,
+      message: 'YAML ディレクティブは許可されていません',
+    });
+
+    const earlierDuplicate = parseYamlBytes(toBytes('a: 1\na: 2\nb: !custom 3\n'));
+    expect(earlierDuplicate).toEqual({
+      ok: false,
+      line: 2,
+      message: 'マッピングのキーが重複しています',
+    });
+
+    const sameOffsetErrors = parseYamlBytes(toBytes('a: [1,\n2]\n'));
+    expect(sameOffsetErrors).toEqual({
+      ok: false,
+      line: 2,
+      message: 'YAML 構文エラー（BAD_INDENT）',
+    });
+  });
+
+  test('child process emits no stderr warnings or secret leaks on malformed YAML', () => {
+    const parserEntry = new URL('../src/yaml-parser.ts', import.meta.url).href;
+    const samples = [
+      '%CUSTOM secret-directive-token\n---\na: 1\n',
+      'a: !secret-tag-token 1\n',
+      '%YAML 1.1\n---\na: secret-yaml-token\n',
+      'secret-dup-key: 1\nsecret-dup-key: 2\n',
+    ];
+    const probe = spawnSync(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        '--experimental-strip-types',
+        '--input-type=module',
+        '-e',
+        `import { parseYamlBytes } from ${JSON.stringify(parserEntry)};
+const samples = ${JSON.stringify(samples)};
+const results = samples.map((s) => parseYamlBytes(new TextEncoder().encode(s)));
+process.stdout.write(JSON.stringify(results));`,
+      ],
+      {
+        env: { ...process.env, LOG_STREAM: '1', LOG_TOKENS: '1' },
+        encoding: 'utf8',
+      },
+    );
+    expect({ status: probe.status, stderr: probe.stderr }).toEqual({ status: 0, stderr: '' });
+    const parsed = JSON.parse(probe.stdout) as readonly {
+      ok: boolean;
+      line: number | null;
+      message: string;
+    }[];
+    expect(parsed).toEqual([
+      { ok: false, line: 1, message: 'YAML ディレクティブは許可されていません' },
+      { ok: false, line: 1, message: '明示的なタグは許可されていません' },
+      { ok: false, line: 1, message: '%YAML ディレクティブは許可されていません' },
+      { ok: false, line: 2, message: 'マッピングのキーが重複しています' },
+    ]);
+    for (const item of parsed) {
+      expect(item.message).not.toContain('secret-');
+    }
+  });
 
   test.each([
     ['bad indentation', 'parent:\n  child: 1\n misaligned: 2\n', 3],

@@ -349,4 +349,83 @@ describe('parseProject', () => {
       ],
     });
   });
+
+  test('rejects Array subclasses and prevents overridden entries/getter duplicate-key bypasses', () => {
+    class EnvList extends Array<unknown> {
+      override *entries(): ArrayIterator<[number, unknown]> {}
+    }
+
+    const subclassParsed = parseProject({
+      ...validProject(),
+      allowedEnvironments: new EnvList(
+        { key: 'staging', urls: ['https://a.example'] },
+        { key: 'staging', urls: ['https://b.example'] },
+      ),
+      commonAssumptions: new EnvList('assumption'),
+      exitCriteria: new EnvList(validProject().exitCriteria[0]),
+    });
+    expect(subclassParsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/commonAssumptions',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/exitCriteria',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
+    const plainEnvs = [
+      { key: 'staging', urls: ['https://a.example'] },
+      { key: 'staging', urls: ['https://b.example'] },
+    ];
+    Object.defineProperty(plainEnvs, 'entries', { value: function* () {} });
+    expect(parseProject({ ...validProject(), allowedEnvironments: plainEnvs })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/1/key',
+          message: '環境キーが重複しています',
+        },
+      ],
+    });
+
+    let keyReads = 0;
+    const flippingEnv = {
+      get key() {
+        keyReads += 1;
+        return keyReads === 1 ? 'staging' : 'prod';
+      },
+      urls: ['https://b.example'],
+    };
+    expect(
+      parseProject({
+        ...validProject(),
+        allowedEnvironments: [
+          { key: 'staging', urls: ['https://a.example'] },
+          flippingEnv,
+        ],
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/1/key',
+          message: '環境キーが重複しています',
+        },
+      ],
+    });
+  });
 });

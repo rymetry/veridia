@@ -717,5 +717,23 @@ describe('parseDecision', () => {
         { code: 'invalid_value', pointer: '/id' },
       ]);
     }
+
+    let hashReads = 0;
+    const flippingHashes = {
+      get 'qa/features/a.yaml'() {
+        hashReads += 1;
+        return hashReads === 1 ? 'a'.repeat(64) : 'not-a-hash';
+      },
+    };
+    const parsedFlipping = parseDecision({
+      ...validGate2Approved(),
+      inputHashes: flippingHashes,
+    });
+    expect(parsedFlipping.ok).toBe(true);
+    if (parsedFlipping.ok) {
+      expect(parsedFlipping.value.inputHashes).toEqual({
+        'qa/features/a.yaml': 'a'.repeat(64),
+      });
+    }
   });
 });

@@ -21,12 +21,15 @@ import {
   expectedPrefixLabel,
   findUnknownKeyProblems,
   idSchema,
+  isPlainArray,
   isPlainRecord,
   issuesToProblems,
   nonBlankStringSchema,
   omitUndefinedProperties,
   parseRequiredArrayRef,
+  plainArrayEntries,
   requiredArrayRefSchema,
+  strictPlainArray,
   strictPlainObject,
   validatePresentScalarRef,
 } from './zod-helpers.ts';
@@ -53,9 +56,9 @@ export const DEFEATER_RESOLUTIONS = ['resolved_by_spec_update'] as const;
 export type DefeaterResolution = (typeof DEFEATER_RESOLUTIONS)[number];
 
 export interface RequirementAllocation {
-  readonly formalZ3Mr?: boolean;
-  readonly shiftLeftTarget?: string;
-  readonly systemVerification?: readonly string[];
+  readonly formalZ3Mr: boolean;
+  readonly shiftLeftTarget: string;
+  readonly systemVerification: readonly string[];
 }
 
 export interface FeatureRequirementRisk {
@@ -158,31 +161,33 @@ const riskScoreSchema: z.ZodMiniType<RiskScore> = z.pipe(
 );
 
 const allocationSchema = strictPlainObject({
-  formalZ3Mr: z.optional(z.boolean()),
-  shiftLeftTarget: z.optional(nonBlankStringSchema()),
-  systemVerification: z.optional(z.array(nonBlankStringSchema())),
+  formalZ3Mr: z.boolean(),
+  shiftLeftTarget: nonBlankStringSchema(),
+  systemVerification: strictPlainArray(nonBlankStringSchema()),
 });
 
 const featurePlanSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   featureId: idSchema('feature'),
   title: nonBlankStringSchema(),
-  watchPaths: z.array(nonBlankStringSchema()).check(z.minLength(1, '1 件以上のパスが必要です')),
+  watchPaths: strictPlainArray(nonBlankStringSchema(), {
+    min: 1,
+    message: '1 件以上のパスが必要です',
+  }),
   tailoring: z.enum(TAILORING_PROFILES),
-  requirements: z
-    .array(
-      strictPlainObject({
-        id: idSchema('requirement'),
-        summary: nonBlankStringSchema(),
-        risk: strictPlainObject({
-          impact: riskScoreSchema,
-          probability: riskScoreSchema,
-          level: z.optional(z.enum(RISK_LEVELS)),
-        }),
-        allocation: z.optional(allocationSchema),
+  requirements: strictPlainArray(
+    strictPlainObject({
+      id: idSchema('requirement'),
+      summary: nonBlankStringSchema(),
+      risk: strictPlainObject({
+        impact: riskScoreSchema,
+        probability: riskScoreSchema,
+        level: z.optional(z.enum(RISK_LEVELS)),
       }),
-    )
-    .check(z.minLength(1, '1 件以上の要求が必要です')),
+      allocation: z.optional(allocationSchema),
+    }),
+    { min: 1, message: '1 件以上の要求が必要です' },
+  ),
 });
 
 const defeaterSchema = z.strictObject({
@@ -210,9 +215,8 @@ function checkPlanRiskAndTailoring(
   const problems: SchemaProblem[] = [];
   let hasHighRisk = false;
 
-  if (Array.isArray(record.requirements)) {
-    for (const [index, rawRequirement] of record.requirements.entries()) {
-      const requirement: unknown = rawRequirement;
+  if (isPlainArray(record.requirements)) {
+    for (const [index, requirement] of plainArrayEntries(record.requirements)) {
       if (!isPlainRecord(requirement) || !isPlainRecord(requirement.risk)) {
         continue;
       }
@@ -271,9 +275,9 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
 
   const unknownKeyProblems = findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET);
   const parsed = featurePlanSchema.safeParse(pickKnownKeys(raw, FEATURE_PLAN_KEYS));
-  const riskProblems = checkPlanRiskAndTailoring(raw);
 
   if (!parsed.success) {
+    const riskProblems = checkPlanRiskAndTailoring(raw);
     return {
       ok: false,
       problems: [
@@ -283,6 +287,7 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
       ],
     };
   }
+  const riskProblems = checkPlanRiskAndTailoring(parsed.data);
   if (unknownKeyProblems.length > 0 || riskProblems.length > 0) {
     return {
       ok: false,
@@ -300,15 +305,11 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
       level: requirement.risk.level,
       effectiveLevel,
     });
-    const allocation =
-      requirement.allocation === undefined
-        ? undefined
-        : omitUndefinedProperties(requirement.allocation);
     return omitUndefinedProperties({
       id: requirement.id,
       summary: requirement.summary,
       risk,
-      allocation,
+      allocation: requirement.allocation,
     });
   });
 
@@ -332,7 +333,7 @@ function parseDesignModes(
   if (rawDesignModes === undefined) {
     return undefined;
   }
-  if (!Array.isArray(rawDesignModes)) {
+  if (!isPlainArray(rawDesignModes)) {
     problems.push({
       code: 'invalid_value',
       pointer: '/designModes',
@@ -345,8 +346,7 @@ function parseDesignModes(
   const seenSingletonModes = new Set<'formal-z3-mr' | 'structured-model'>();
   const seenExternalCharters = new Set<string>();
 
-  for (const [index, rawEntry] of rawDesignModes.entries()) {
-    const entry: unknown = rawEntry;
+  for (const [index, entry] of plainArrayEntries(rawDesignModes)) {
     const basePath: readonly (string | number)[] = ['designModes', index];
     if (!isPlainRecord(entry)) {
       problems.push({
@@ -376,6 +376,10 @@ function parseDesignModes(
     }
 
     problems.push(...findUnknownKeyProblems(entry, DESIGN_MODE_ENTRY_KEY_SET, basePath));
+    const entryId = entry.id;
+    const entryExternalCharter = entry.externalCharter;
+    const entryRequirements = entry.requirements;
+    const entryRisks = entry.risks;
 
     if (mode === 'formal-z3-mr' || mode === 'structured-model') {
       if (seenSingletonModes.has(mode)) {
@@ -388,9 +392,9 @@ function parseDesignModes(
         seenSingletonModes.add(mode);
       }
 
-      const hasExternalCharter = entry.externalCharter !== undefined;
+      const hasExternalCharter = entryExternalCharter !== undefined;
       const hasInlineField =
-        entry.id !== undefined || entry.requirements !== undefined || entry.risks !== undefined;
+        entryId !== undefined || entryRequirements !== undefined || entryRisks !== undefined;
       if (hasExternalCharter) {
         problems.push({
           code: 'invalid_value',
@@ -399,28 +403,28 @@ function parseDesignModes(
         });
       }
       if (!hasExternalCharter || hasInlineField) {
-        if (typeof entry.id !== 'string' || !isValidId(entry.id, 'model')) {
+        if (typeof entryId !== 'string' || !isValidId(entryId, 'model')) {
           problems.push({
             code: 'invalid_value',
             pointer: joinPointer([...basePath, 'id']),
             message: `${expectedPrefixLabel('model')} で始まる識別子が必要です`,
           });
         }
-        const requirements = parseRequiredArrayRef(entry.requirements, 'requirement', [
+        const requirements = parseRequiredArrayRef(entryRequirements, 'requirement', [
           ...basePath,
           'requirements',
         ]);
         if (!requirements.ok) {
           problems.push(...requirements.problems);
         }
-        const risks = parseRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']);
+        const risks = parseRequiredArrayRef(entryRisks, 'risk', [...basePath, 'risks']);
         if (!risks.ok) {
           problems.push(...risks.problems);
         }
         if (requirements.ok && risks.ok) {
           declarations.push({
             mode,
-            id: entry.id as string,
+            id: entryId as string,
             requirements: requirements.value,
             risks: risks.value,
           });
@@ -429,8 +433,8 @@ function parseDesignModes(
       continue;
     }
 
-    const hasExternalCharter = entry.externalCharter !== undefined;
-    const hasId = entry.id !== undefined;
+    const hasExternalCharter = entryExternalCharter !== undefined;
+    const hasId = entryId !== undefined;
 
     if (hasExternalCharter) {
       if (hasId) {
@@ -440,14 +444,14 @@ function parseDesignModes(
           message: 'externalCharter を指定した場合、id は指定できません',
         });
       }
-      if (entry.requirements !== undefined) {
+      if (entryRequirements !== undefined) {
         problems.push({
           code: 'invalid_value',
           pointer: joinPointer([...basePath, 'requirements']),
           message: 'externalCharter を指定した場合、requirements は指定できません',
         });
       }
-      if (entry.risks !== undefined) {
+      if (entryRisks !== undefined) {
         problems.push({
           code: 'invalid_value',
           pointer: joinPointer([...basePath, 'risks']),
@@ -455,14 +459,14 @@ function parseDesignModes(
         });
       }
       const charterProblem = validatePresentScalarRef(
-        entry.externalCharter,
+        entryExternalCharter,
         'session',
         joinPointer([...basePath, 'externalCharter']),
       );
       if (charterProblem !== undefined) {
         problems.push(charterProblem);
       } else {
-        const normalized = normalizeId(entry.externalCharter as string);
+        const normalized = normalizeId(entryExternalCharter as string);
         if (seenExternalCharters.has(normalized)) {
           problems.push({
             code: 'invalid_value',
@@ -476,7 +480,7 @@ function parseDesignModes(
 
       declarations.push({
         mode: 'exploratory-sbtm',
-        externalCharter: entry.externalCharter as string,
+        externalCharter: entryExternalCharter as string,
       });
       continue;
     }
@@ -487,10 +491,10 @@ function parseDesignModes(
         pointer: joinPointer(basePath),
         message: 'exploratory-sbtm には id または externalCharter が必要です',
       });
-      if (entry.requirements === undefined && entry.risks === undefined) {
+      if (entryRequirements === undefined && entryRisks === undefined) {
         continue;
       }
-    } else if (typeof entry.id !== 'string' || !isValidId(entry.id, 'session')) {
+    } else if (typeof entryId !== 'string' || !isValidId(entryId, 'session')) {
       problems.push({
         code: 'invalid_value',
         pointer: joinPointer([...basePath, 'id']),
@@ -498,14 +502,14 @@ function parseDesignModes(
       });
     }
 
-    const requirements = parseRequiredArrayRef(entry.requirements, 'requirement', [
+    const requirements = parseRequiredArrayRef(entryRequirements, 'requirement', [
       ...basePath,
       'requirements',
     ]);
     if (!requirements.ok) {
       problems.push(...requirements.problems);
     }
-    const risks = parseRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']);
+    const risks = parseRequiredArrayRef(entryRisks, 'risk', [...basePath, 'risks']);
     if (!risks.ok) {
       problems.push(...risks.problems);
     }
@@ -513,7 +517,7 @@ function parseDesignModes(
     if (hasId && requirements.ok && risks.ok) {
       declarations.push({
         mode: 'exploratory-sbtm',
-        id: entry.id as string,
+        id: entryId as string,
         requirements: requirements.value,
         risks: risks.value,
       });
@@ -580,7 +584,7 @@ function parseDefeaters(
   if (value === undefined) {
     return undefined;
   }
-  if (!Array.isArray(value)) {
+  if (!isPlainArray(value)) {
     problems.push({
       code: 'invalid_value',
       pointer: '/defeaters',
@@ -590,8 +594,7 @@ function parseDefeaters(
   }
 
   const defeaters: Defeater[] = [];
-  for (const [index, rawEntry] of value.entries()) {
-    const entry: unknown = rawEntry;
+  for (const [index, entry] of plainArrayEntries(value)) {
     const basePointer = joinPointer(['defeaters', index]);
     if (!isPlainRecord(entry)) {
       problems.push({
@@ -612,16 +615,17 @@ function parseDefeaters(
       }
     }
 
-    if (entry.resolution === 'resolved_by_spec_update') {
-      if (typeof entry.rationale !== 'string' || !isNonBlankString(entry.rationale)) {
+    const checked: Readonly<Record<string, unknown>> = parsed.success ? parsed.data : entry;
+    if (checked.resolution === 'resolved_by_spec_update') {
+      if (typeof checked.rationale !== 'string' || !isNonBlankString(checked.rationale)) {
         problems.push({
           code: 'invalid_value',
           pointer: joinPointer(['defeaters', index, 'rationale']),
           message: 'resolution を指定した場合、rationale は空白以外の文字列が必要です',
         });
       }
-    } else if (entry.resolution === undefined) {
-      if (entry.rationale !== undefined) {
+    } else if (checked.resolution === undefined) {
+      if (checked.rationale !== undefined) {
         problems.push({
           code: 'invalid_value',
           pointer: joinPointer(['defeaters', index, 'rationale']),
@@ -629,8 +633,8 @@ function parseDefeaters(
         });
       }
     } else if (
-      entry.rationale !== undefined &&
-      (typeof entry.rationale !== 'string' || !isNonBlankString(entry.rationale))
+      checked.rationale !== undefined &&
+      (typeof checked.rationale !== 'string' || !isNonBlankString(checked.rationale))
     ) {
       problems.push({
         code: 'invalid_value',

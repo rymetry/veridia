@@ -32,10 +32,46 @@ export function isPlainRecord(value: unknown): value is Readonly<Record<string, 
   return proto === Object.prototype || proto === null;
 }
 
+export function isPlainArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype;
+}
+
+export function plainArrayEntries(
+  array: readonly unknown[],
+): ArrayIterator<[number, unknown]> {
+  return Array.prototype.entries.call(array) as ArrayIterator<[number, unknown]>;
+}
+
+function copyPlainArray(array: readonly unknown[]): unknown[] {
+  const copied: unknown[] = [];
+  for (const [, item] of plainArrayEntries(array)) {
+    copied.push(item);
+  }
+  return copied;
+}
+
+export function snapshotPlainArray(value: unknown): unknown {
+  return isPlainArray(value) ? copyPlainArray(value) : value;
+}
+
 export function strictPlainObject<Shape extends z.core.$ZodShape>(shape: Shape) {
   return z.pipe(
     z.unknown().check(z.refine(isPlainRecord, 'オブジェクトである必要があります')),
     z.strictObject(shape),
+  );
+}
+
+export function strictPlainArray<Element extends z.core.$ZodType>(
+  element: Element,
+  minLength?: { readonly min: number; readonly message: string },
+) {
+  const arraySchema =
+    minLength === undefined
+      ? z.array(element)
+      : z.array(element).check(z.minLength(minLength.min, minLength.message));
+  return z.pipe(
+    z.unknown().check(z.refine(isPlainArray, '配列である必要があります')),
+    arraySchema,
   );
 }
 
@@ -148,11 +184,15 @@ export function parseWithVersionedSchema<T>(
     return { ok: false, problems: [versionProblem] };
   }
   const parsed = schema.safeParse(raw);
-  // Zod は項目レベルの型エラーがあるとオブジェクトレベルの superRefine を実行しないため、独立した横断検査は別段で実行する。
-  const extraProblems = extraChecks === undefined ? [] : extraChecks(raw);
   if (!parsed.success) {
+    // Zod は項目レベルの型エラーがあるとオブジェクトレベルの superRefine を実行しないため、失敗時も独立した横断検査を実行する。
+    const extraProblems = extraChecks === undefined ? [] : extraChecks(raw);
     return { ok: false, problems: [...issuesToProblems(parsed.error.issues), ...extraProblems] };
   }
+  const extraProblems =
+    extraChecks === undefined
+      ? []
+      : extraChecks(parsed.data as unknown as Readonly<Record<string, unknown>>);
   if (extraProblems.length > 0) {
     return { ok: false, problems: extraProblems };
   }
@@ -269,7 +309,7 @@ function checkArrayRef(
   kind: IdKind,
   required: boolean,
 ): readonly RelativeProblem[] {
-  if (value === undefined || (Array.isArray(value) && value.length === 0)) {
+  if (value === undefined) {
     return required
       ? [
           {
@@ -280,13 +320,23 @@ function checkArrayRef(
         ]
       : [];
   }
-  if (!Array.isArray(value)) {
+  if (!isPlainArray(value)) {
     return [{ code: 'invalid_value', path: [], message: '配列である必要があります' }];
+  }
+  if (value.length === 0) {
+    return required
+      ? [
+          {
+            code: 'traceability_bypass',
+            path: [],
+            message: `必須の参照一覧（${expectedPrefixLabel(kind)}）は 1 件以上必要です`,
+          },
+        ]
+      : [];
   }
   const expected = expectedPrefixLabel(kind);
   const problems: RelativeProblem[] = [];
-  for (const [index, rawElement] of value.entries()) {
-    const element: unknown = rawElement;
+  for (const [index, element] of plainArrayEntries(value)) {
     if (typeof element !== 'string' || element === '') {
       problems.push({
         code: 'invalid_value',
@@ -309,7 +359,8 @@ export function parseRequiredArrayRef(
   kind: IdKind,
   pointerSegments: readonly (string | number)[],
 ): Parsed<readonly string[]> {
-  const problems = checkArrayRef(value, kind, true);
+  const snapped = snapshotPlainArray(value);
+  const problems = checkArrayRef(snapped, kind, true);
   if (problems.length > 0) {
     return {
       ok: false,
@@ -320,7 +371,7 @@ export function parseRequiredArrayRef(
       })),
     };
   }
-  return { ok: true, value: [...(value as readonly string[])] };
+  return { ok: true, value: snapped as readonly string[] };
 }
 
 export function validateOptionalArrayRef(
@@ -351,29 +402,36 @@ export function requiredScalarRefSchema(kind: IdKind): z.ZodMiniType<string> {
 
 export function requiredArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[]> {
   return z.pipe(
-    z.unknown().check(
-      z.superRefine((value, ctx) => {
-        for (const problem of checkArrayRef(value, kind, true)) {
-          addCustomProblem(ctx, problem.code, problem.message, problem.path);
-        }
-      }),
+    z.transform(snapshotPlainArray),
+    z.pipe(
+      z.unknown().check(
+        z.superRefine((value, ctx) => {
+          for (const problem of checkArrayRef(value, kind, true)) {
+            addCustomProblem(ctx, problem.code, problem.message, problem.path);
+          }
+        }),
+      ),
+      z.transform((value) => value as readonly string[]),
     ),
-    z.transform((value) => [...(value as readonly string[])]),
   );
 }
 
 export function optionalArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[] | undefined> {
   return z.optional(
     z.pipe(
-      z.unknown().check(
-        z.superRefine((value, ctx) => {
-          for (const problem of checkArrayRef(value, kind, false)) {
-            addCustomProblem(ctx, problem.code, problem.message, problem.path);
-          }
+      z.transform(snapshotPlainArray),
+      z.pipe(
+        z.unknown().check(
+          z.superRefine((value, ctx) => {
+            for (const problem of checkArrayRef(value, kind, false)) {
+              addCustomProblem(ctx, problem.code, problem.message, problem.path);
+            }
+          }),
+        ),
+        z.transform((value) => {
+          const items = value as readonly string[];
+          return items.length > 0 ? items : undefined;
         }),
-      ),
-      z.transform((value) =>
-        Array.isArray(value) && value.length > 0 ? [...(value as readonly string[])] : undefined,
       ),
     ),
   );
@@ -387,25 +445,26 @@ function isValidInputHashKey(key: string): boolean {
 
 export function inputHashesSchema(): z.ZodMiniType<Readonly<Record<string, string>>> {
   return z.pipe(
-    z.unknown().check(
-      z.superRefine((value, ctx) => {
-        if (!isPlainRecord(value)) {
-          addCustomProblem(ctx, 'invalid_value', 'オブジェクトである必要があります');
-          return;
-        }
-        for (const [key, hash] of Object.entries(value)) {
-          if (!isValidInputHashKey(key)) {
-            addCustomProblem(ctx, 'invalid_value', '有効なパスキーが必要です', [key]);
-            continue;
+    z.transform((value) => (isPlainRecord(value) ? Object.fromEntries(Object.entries(value)) : value)),
+    z.pipe(
+      z.unknown().check(
+        z.superRefine((value, ctx) => {
+          if (!isPlainRecord(value)) {
+            addCustomProblem(ctx, 'invalid_value', 'オブジェクトである必要があります');
+            return;
           }
-          if (typeof hash !== 'string' || !isSha256Hex(hash)) {
-            addCustomProblem(ctx, 'invalid_value', 'SHA-256（小文字16進64桁）が必要です', [key]);
+          for (const [key, hash] of Object.entries(value)) {
+            if (!isValidInputHashKey(key)) {
+              addCustomProblem(ctx, 'invalid_value', '有効なパスキーが必要です', [key]);
+              continue;
+            }
+            if (typeof hash !== 'string' || !isSha256Hex(hash)) {
+              addCustomProblem(ctx, 'invalid_value', 'SHA-256（小文字16進64桁）が必要です', [key]);
+            }
           }
-        }
-      }),
-    ),
-    z.transform((value) =>
-      Object.fromEntries(Object.entries(value as Readonly<Record<string, string>>)),
+        }),
+      ),
+      z.transform((value) => value as Readonly<Record<string, string>>),
     ),
   );
 }

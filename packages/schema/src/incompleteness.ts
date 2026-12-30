@@ -2,12 +2,14 @@ import * as z from 'zod/mini';
 import { SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
 import {
   idSchema,
+  isPlainArray,
   nonBlankStringSchema,
   omitUndefinedProperties,
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
   revisitAtSchema,
+  snapshotPlainArray,
   validateOptionalArrayRef,
 } from './zod-helpers.ts';
 
@@ -38,7 +40,7 @@ const incompletenessBaseSchema = z.strictObject({
   feature: requiredScalarRefSchema('feature'),
   scope: z.enum(INCOMPLETENESS_SCOPES),
   requirements: optionalArrayRefSchema('requirement'),
-  defeaters: z.optional(z.unknown()),
+  defeaters: z.optional(z.transform(snapshotPlainArray)),
   description: nonBlankStringSchema(),
   safetyNet: nonBlankStringSchema(),
   revisitAt: revisitAtSchema(),
@@ -66,9 +68,9 @@ function checkIncompletenessTargets(
   ];
   if (
     record.scope === 'design' &&
-    Array.isArray(record.requirements) &&
+    isPlainArray(record.requirements) &&
     record.requirements.length > 0 &&
-    Array.isArray(record.defeaters) &&
+    isPlainArray(record.defeaters) &&
     record.defeaters.length > 0
   ) {
     problems.push({
@@ -91,8 +93,8 @@ export function parseIncompleteness(raw: unknown): Parsed<IncompletenessRecord> 
   }
   const data = parsed.value;
   const defeaters =
-    Array.isArray(data.defeaters) && data.defeaters.length > 0
-      ? [...(data.defeaters as readonly string[])]
+    data.defeaters !== undefined && (data.defeaters as readonly string[]).length > 0
+      ? (data.defeaters as readonly string[])
       : undefined;
 
   return {

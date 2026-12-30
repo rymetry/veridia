@@ -104,4 +104,78 @@ describe('parseExternalCharter', () => {
       ]);
     }
   });
+
+  test('rejects Array subclasses and ignores overridden entries/iterator/getters on reference arrays', () => {
+    class RefList extends Array<unknown> {
+      override *entries(): ArrayIterator<[number, unknown]> {}
+      override *[Symbol.iterator](): ArrayIterator<unknown> {
+        yield 999;
+      }
+    }
+
+    expect(
+      parseExternalCharter({
+        ...validCharter(),
+        requirements: new RefList('BAD-ID'),
+        risks: new RefList(),
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/risks',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
+    const badPlain = ['BAD-ID'];
+    Object.defineProperty(badPlain, 'entries', { value: function* () {} });
+    expect(parseExternalCharter({ ...validCharter(), requirements: badPlain })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'traceability_bypass',
+          pointer: '/requirements/0',
+          message: 'REQ- または SPEC- で始まる識別子が必要です',
+        },
+      ],
+    });
+
+    const trickedIterator = ['SPEC-bill-01'];
+    Object.defineProperty(trickedIterator, Symbol.iterator, {
+      value: function* () {
+        yield 999;
+      },
+    });
+    const getterReqs: unknown[] = new Array(1);
+    let reads = 0;
+    Object.defineProperty(getterReqs, 0, {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return reads === 1 ? 'SPEC-bill-01' : 999;
+      },
+    });
+    expect(parseExternalCharter({ ...validCharter(), requirements: trickedIterator })).toEqual({
+      ok: true,
+      value: {
+        ...validCharter(),
+        requirements: ['SPEC-bill-01'],
+      },
+    });
+    expect(parseExternalCharter({ ...validCharter(), requirements: getterReqs })).toEqual({
+      ok: true,
+      value: {
+        ...validCharter(),
+        requirements: ['SPEC-bill-01'],
+      },
+    });
+  });
 });

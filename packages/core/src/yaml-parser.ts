@@ -189,11 +189,16 @@ function firstYamlIssue(
   errors: readonly YAMLError[],
   warnings: readonly YAMLWarning[],
 ): LocatedFailure | null {
-  const issue = errors[0] ?? warnings[0];
-  if (issue === undefined) return null;
+  let first: YAMLError | YAMLWarning | undefined;
+  for (const issue of [...errors, ...warnings]) {
+    if (first === undefined || issue.pos[0] < first.pos[0]) {
+      first = issue;
+    }
+  }
+  if (first === undefined) return null;
   return {
-    offset: issue.pos[0],
-    message: formatYamlIssue(issue),
+    offset: first.pos[0],
+    message: formatYamlIssue(first),
   };
 }
 

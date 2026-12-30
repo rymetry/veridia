@@ -526,7 +526,12 @@ describe('feature schemas: parsePlan and parseDesign', () => {
           id: 'SPEC-bill-01',
           summary: 'ok',
           risk: { impact: 2, probability: 2, extraRisk: 1 },
-          allocation: { formalZ3Mr: false, extraAlloc: 1 },
+          allocation: {
+            formalZ3Mr: false,
+            shiftLeftTarget: 'tanstack-oracles',
+            systemVerification: [],
+            extraAlloc: 1,
+          },
           extraReq: 1,
         },
       ],
@@ -1221,6 +1226,331 @@ describe('feature schemas: parsePlan and parseDesign', () => {
           message: 'オブジェクトである必要があります',
         },
       ],
+    });
+  });
+
+  test('requires all three child fields when allocation is present', () => {
+    const validWithEmptySystemVerification = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-alloc-ok',
+      title: '配分指定あり',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        {
+          id: 'REQ-1',
+          summary: '配分3項目すべて指定',
+          risk: { impact: 1, probability: 1 },
+          allocation: {
+            formalZ3Mr: false,
+            shiftLeftTarget: 'vitest',
+            systemVerification: [],
+          },
+        },
+      ],
+    });
+    expect(validWithEmptySystemVerification).toEqual({
+      ok: true,
+      value: {
+        schemaVersion: SCHEMA_VERSION,
+        featureId: 'FEAT-alloc-ok',
+        title: '配分指定あり',
+        watchPaths: ['src/**'],
+        tailoring: 'light-brief',
+        requirements: [
+          {
+            id: 'REQ-1',
+            summary: '配分3項目すべて指定',
+            risk: { impact: 1, probability: 1, effectiveLevel: 'Low' },
+            allocation: {
+              formalZ3Mr: false,
+              shiftLeftTarget: 'vitest',
+              systemVerification: [],
+            },
+          },
+        ],
+      },
+    });
+
+    const emptyAllocation = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-alloc-empty',
+      title: '空配分',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        {
+          id: 'REQ-1',
+          summary: '空オブジェクト配分',
+          risk: { impact: 1, probability: 1 },
+          allocation: {},
+        },
+      ],
+    });
+    expect(emptyAllocation.ok).toBe(false);
+    if (!emptyAllocation.ok) {
+      expect(emptyAllocation.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/requirements/0/allocation/formalZ3Mr' },
+        { code: 'invalid_value', pointer: '/requirements/0/allocation/shiftLeftTarget' },
+        { code: 'invalid_value', pointer: '/requirements/0/allocation/systemVerification' },
+      ]);
+    }
+
+    const partialCases: readonly (readonly [string, Record<string, unknown>, string])[] = [
+      [
+        'missing formalZ3Mr',
+        { shiftLeftTarget: 'vitest', systemVerification: ['playwright'] },
+        '/requirements/0/allocation/formalZ3Mr',
+      ],
+      [
+        'missing shiftLeftTarget',
+        { formalZ3Mr: true, systemVerification: ['playwright'] },
+        '/requirements/0/allocation/shiftLeftTarget',
+      ],
+      [
+        'missing systemVerification',
+        { formalZ3Mr: true, shiftLeftTarget: 'tanstack-oracles' },
+        '/requirements/0/allocation/systemVerification',
+      ],
+    ];
+    for (const [, allocation, expectedPointer] of partialCases) {
+      const parsed = parsePlan({
+        schemaVersion: SCHEMA_VERSION,
+        featureId: 'FEAT-alloc-partial',
+        title: '部分配分',
+        watchPaths: ['src/**'],
+        tailoring: 'light-brief',
+        requirements: [
+          {
+            id: 'REQ-1',
+            summary: '部分配分は拒否',
+            risk: { impact: 1, probability: 1 },
+            allocation,
+          },
+        ],
+      });
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+          { code: 'invalid_value', pointer: expectedPointer },
+        ]);
+      }
+    }
+  });
+
+  test('rejects Array subclasses and prevents overridden entries/iterator/getter bypasses in parsePlan and parseDesign', () => {
+    class Requirements extends Array<unknown> {
+      override *entries(): ArrayIterator<[number, unknown]> {}
+      override *[Symbol.iterator](): ArrayIterator<unknown> {
+        yield 999;
+      }
+    }
+
+    const subclassBypass = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-x',
+      title: 'Example',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: new Requirements({
+        id: 'REQ-1',
+        summary: 'Example',
+        risk: { impact: 5, probability: 2, level: 'Low' },
+      }),
+    });
+    expect(subclassBypass).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
+    const plainWithOverriddenEntries = [
+      {
+        id: 'REQ-1',
+        summary: 'Example',
+        risk: { impact: 5, probability: 2, level: 'Low' },
+      },
+    ];
+    Object.defineProperty(plainWithOverriddenEntries, 'entries', {
+      value: function* () {},
+    });
+    const ownEntriesBypass = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-x',
+      title: 'Example',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: plainWithOverriddenEntries,
+    });
+    expect(ownEntriesBypass.ok).toBe(false);
+    if (!ownEntriesBypass.ok) {
+      expect(ownEntriesBypass.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level' },
+        { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
+      ]);
+    }
+
+    let riskReads = 0;
+    const getterReq = {
+      id: 'REQ-1',
+      summary: 'getter check',
+      get risk() {
+        riskReads += 1;
+        return riskReads === 1
+          ? { impact: 5, probability: 2, level: 'Low' }
+          : { impact: 1, probability: 1, level: 'Low' };
+      },
+    };
+    const getterResult = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-getter',
+      title: 'getter',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: [getterReq],
+    });
+    expect(getterResult.ok).toBe(false);
+    if (!getterResult.ok) {
+      expect(getterResult.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level' },
+        { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
+      ]);
+    }
+
+    const subclassWatchAndSystem = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-sub',
+      title: 'subclass arrays',
+      watchPaths: new Requirements('src/**'),
+      tailoring: 'light-brief',
+      requirements: [
+        {
+          id: 'REQ-1',
+          summary: 'ok',
+          risk: { impact: 1, probability: 1 },
+          allocation: {
+            formalZ3Mr: false,
+            shiftLeftTarget: 'vitest',
+            systemVerification: new Requirements('playwright'),
+          },
+        },
+      ],
+    });
+    expect(subclassWatchAndSystem).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/watchPaths',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/0/allocation/systemVerification',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
+    const subclassDesign = parseDesign({
+      schemaVersion: SCHEMA_VERSION,
+      designModes: new Requirements({
+        mode: 'formal-z3-mr',
+        id: 'MODEL-1',
+        requirements: ['SPEC-1'],
+        risks: ['RISK-SPEC-1'],
+      }),
+      defeaters: new Requirements({
+        id: 'DEF-1',
+        doubt: 'doubt',
+        requirements: ['SPEC-1'],
+      }),
+    });
+    expect(subclassDesign).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/defeaters',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
+    const designReqs = ['SPEC-1'];
+    Object.defineProperty(designReqs, Symbol.iterator, {
+      value: function* () {
+        yield 999;
+      },
+    });
+    let rationaleReads = 0;
+    const designGetterDefeater = {
+      id: 'DEF-1',
+      doubt: 'getter rationale',
+      requirements: ['SPEC-1'],
+      resolution: 'resolved_by_spec_update',
+      get rationale() {
+        rationaleReads += 1;
+        return rationaleReads === 1 ? '   ' : 'valid rationale';
+      },
+    };
+    const designWithTricks = parseDesign({
+      schemaVersion: SCHEMA_VERSION,
+      designModes: [
+        {
+          mode: 'formal-z3-mr',
+          id: 'MODEL-1',
+          requirements: designReqs,
+          risks: ['RISK-SPEC-1'],
+        },
+      ],
+      defeaters: [designGetterDefeater],
+    });
+    expect(designWithTricks).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/defeaters/0/rationale',
+          message: 'resolution を指定した場合、rationale は空白以外の文字列が必要です',
+        },
+      ],
+    });
+
+    const designValidIter = parseDesign({
+      schemaVersion: SCHEMA_VERSION,
+      designModes: [
+        {
+          mode: 'formal-z3-mr',
+          id: 'MODEL-1',
+          requirements: designReqs,
+          risks: ['RISK-SPEC-1'],
+        },
+      ],
+    });
+    expect(designValidIter).toEqual({
+      ok: true,
+      value: {
+        schemaVersion: SCHEMA_VERSION,
+        designModes: [
+          {
+            mode: 'formal-z3-mr',
+            id: 'MODEL-1',
+            requirements: ['SPEC-1'],
+            risks: ['RISK-SPEC-1'],
+          },
+        ],
+      },
     });
   });
 });

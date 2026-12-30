@@ -886,17 +886,7 @@ function judgeCrossReferences(
       );
     }
     if (isPlainRecord(doc.raw.exploratoryCharters)) {
-      const keys = Object.keys(doc.raw.exploratoryCharters);
-      if (keys.length === 0 && declaredInlineCharters.size === 0) {
-        pushDiagnostic(
-          diagnostics,
-          'undeclared_design_model',
-          doc,
-          '/exploratoryCharters',
-          'designModes にインライン exploratory-sbtm の宣言がないため exploratoryCharters を配置できません',
-        );
-      }
-      for (const key of keys) {
+      for (const key of Object.keys(doc.raw.exploratoryCharters)) {
         if (!declaredInlineCharters.has(key)) {
           pushDiagnostic(
             diagnostics,

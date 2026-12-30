@@ -1,6 +1,8 @@
+import { realpathSync } from 'node:fs';
 import { chmod, readFile, stat } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const OUTPUT = 'packages/cli/dist/veridia.mjs';
@@ -27,7 +29,8 @@ const yamlEsmPlugin = {
   },
 };
 
-const result = await build({
+/** @type {import('esbuild').BuildOptions & { metafile: true }} */
+export const CLI_BUILD_OPTIONS = {
   entryPoints: ['packages/cli/src/bin.ts'],
   outfile: OUTPUT,
   bundle: true,
@@ -35,18 +38,32 @@ const result = await build({
   platform: 'node',
   format: 'esm',
   target: 'node22.13',
+  logOverride: { 'unsupported-require-call': 'error' },
   banner: { js: '#!/usr/bin/env node' },
   plugins: [yamlEsmPlugin],
-});
-await chmod(OUTPUT, 0o755);
+};
 
-const outputMeta = result.metafile.outputs[OUTPUT];
-const nonBuiltinImports = (outputMeta?.imports ?? [])
-  .filter((entry) => !isBuiltin(entry.path))
-  .map((entry) => entry.path);
-if (nonBuiltinImports.length > 0) {
-  throw new Error(`標準モジュール以外の外部依存が含まれています: ${nonBuiltinImports.join(', ')}`);
+async function buildCli() {
+  const result = await build(CLI_BUILD_OPTIONS);
+  await chmod(OUTPUT, 0o755);
+
+  const outputMeta = result.metafile.outputs[OUTPUT];
+  const nonBuiltinImports = (outputMeta?.imports ?? [])
+    .filter((entry) => !isBuiltin(entry.path))
+    .map((entry) => entry.path);
+  if (nonBuiltinImports.length > 0) {
+    throw new Error(
+      `標準モジュール以外の外部依存が含まれています: ${nonBuiltinImports.join(', ')}`,
+    );
+  }
+
+  const { size } = await stat(OUTPUT);
+  if (size >= SIZE_LIMIT) throw new Error(`CLI のバンドルが上限を超えました: ${size} バイト`);
 }
 
-const { size } = await stat(OUTPUT);
-if (size >= SIZE_LIMIT) throw new Error(`CLI のバンドルが上限を超えました: ${size} バイト`);
+const isDirectRun =
+  process.argv[1] !== undefined &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+if (isDirectRun) {
+  await buildCli();
+}

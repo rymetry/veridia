@@ -4,9 +4,12 @@ import { joinPointer, SCHEMA_VERSION, type Parsed, type SchemaProblem } from './
 import {
   idSchema,
   isoDateSchema,
+  isPlainArray,
   isPlainRecord,
   nonBlankStringSchema,
   parseWithVersionedSchema,
+  plainArrayEntries,
+  strictPlainArray,
   strictPlainObject,
 } from './zod-helpers.ts';
 
@@ -59,14 +62,17 @@ const projectSchema = z.strictObject({
       '5': nonBlankStringSchema(),
     }),
   }),
-  allowedEnvironments: z.array(
+  allowedEnvironments: strictPlainArray(
     strictPlainObject({
       key: nonBlankStringSchema(),
-      urls: z.array(nonBlankStringSchema()).check(z.minLength(1, '1 件以上の URL が必要です')),
+      urls: strictPlainArray(nonBlankStringSchema(), {
+        min: 1,
+        message: '1 件以上の URL が必要です',
+      }),
     }),
   ),
-  commonAssumptions: z.array(nonBlankStringSchema()),
-  exitCriteria: z.array(
+  commonAssumptions: strictPlainArray(nonBlankStringSchema()),
+  exitCriteria: strictPlainArray(
     strictPlainObject({
       id: idSchema('exitCriterion'),
       statement: nonBlankStringSchema(),
@@ -81,13 +87,12 @@ const projectSchema = z.strictObject({
 function checkDuplicateEnvironmentKeys(
   record: Readonly<Record<string, unknown>>,
 ): readonly SchemaProblem[] {
-  if (!Array.isArray(record.allowedEnvironments)) {
+  if (!isPlainArray(record.allowedEnvironments)) {
     return [];
   }
   const seen = new Set<string>();
   const problems: SchemaProblem[] = [];
-  for (const [index, rawEntry] of record.allowedEnvironments.entries()) {
-    const entry: unknown = rawEntry;
+  for (const [index, entry] of plainArrayEntries(record.allowedEnvironments)) {
     if (!isPlainRecord(entry) || typeof entry.key !== 'string' || !isNonBlankString(entry.key)) {
       continue;
     }

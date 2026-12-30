@@ -268,6 +268,23 @@ describe('parseIncompleteness', () => {
       ]);
     }
 
+    const emptyReqsWithDefeatersAndBadDescription = parseIncompleteness({
+      ...validBase(),
+      scope: 'design',
+      description: '',
+      requirements: [],
+      defeaters: ['DEF-bill-02'],
+    });
+    expect(emptyReqsWithDefeatersAndBadDescription.ok).toBe(false);
+    if (!emptyReqsWithDefeatersAndBadDescription.ok) {
+      expect(
+        emptyReqsWithDefeatersAndBadDescription.problems.map(({ code, pointer }) => ({
+          code,
+          pointer,
+        })),
+      ).toEqual([{ code: 'invalid_value', pointer: '/description' }]);
+    }
+
     const bothWithBadScope = parseIncompleteness({
       ...validBase(),
       scope: 'release',
@@ -298,6 +315,90 @@ describe('parseIncompleteness', () => {
           code: 'unsupported_schema_version',
           pointer: '/schemaVersion',
           message: 'schemaVersion は 1 である必要があります',
+        },
+      ],
+    });
+  });
+
+  test('rejects Array subclasses and ignores overridden iterator/getter on optional ref arrays', () => {
+    class EmptySubclass extends Array<unknown> {}
+    class FilledSubclass extends Array<unknown> {
+      override *entries(): ArrayIterator<[number, unknown]> {}
+      override *[Symbol.iterator](): ArrayIterator<unknown> {
+        yield 999;
+      }
+    }
+
+    expect(
+      parseIncompleteness({
+        ...validBase(),
+        requirements: new EmptySubclass(),
+        defeaters: new FilledSubclass('BAD'),
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/defeaters',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
+    const trickedDefeaters = ['DEF-bill-02'];
+    Object.defineProperty(trickedDefeaters, Symbol.iterator, {
+      value: function* () {
+        yield 999;
+      },
+    });
+    const parsedTricked = parseIncompleteness({
+      ...validBase(),
+      defeaters: trickedDefeaters,
+    });
+    expect(parsedTricked).toEqual({
+      ok: true,
+      value: {
+        ...validBase(),
+        defeaters: ['DEF-bill-02'],
+      },
+    });
+
+    const getterDefeaters: unknown[] = new Array(1);
+    let reads = 0;
+    Object.defineProperty(getterDefeaters, 0, {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return reads === 1 ? 'DEF-bill-02' : 999;
+      },
+    });
+    const parsedGetter = parseIncompleteness({
+      ...validBase(),
+      defeaters: getterDefeaters,
+    });
+    expect(parsedGetter).toEqual({
+      ok: true,
+      value: {
+        ...validBase(),
+        defeaters: ['DEF-bill-02'],
+      },
+    });
+
+    const badPlain = ['SPEC-wrong'];
+    Object.defineProperty(badPlain, 'entries', { value: function* () {} });
+    expect(parseIncompleteness({ ...validBase(), defeaters: badPlain })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'traceability_bypass',
+          pointer: '/defeaters/0',
+          message: 'DEF- で始まる識別子が必要です',
         },
       ],
     });

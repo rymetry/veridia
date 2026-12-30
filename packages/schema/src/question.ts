@@ -8,6 +8,7 @@ import {
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
+  strictPlainArray,
 } from './zod-helpers.ts';
 
 export const QUESTION_SCOPES = ['plan', 'design'] as const;
@@ -63,7 +64,7 @@ const questionBaseSchema = z.strictObject({
   scope: z.enum(QUESTION_SCOPES),
   source: z.enum(QUESTION_SOURCES),
   question: nonBlankStringSchema(),
-  options: z.optional(z.array(nonBlankStringSchema())),
+  options: z.optional(strictPlainArray(nonBlankStringSchema())),
   counterexample: z.optional(z.string()),
   status: z.enum(QUESTION_STATUSES),
   answer: z.optional(z.unknown()),

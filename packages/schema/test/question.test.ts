@@ -309,6 +309,18 @@ describe('parseQuestion', () => {
       ]);
     }
 
+    class OptionList extends Array<string> {}
+    expect(parseQuestion({ ...validOpenQuestion(), options: new OptionList('A') })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/options',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+
     expect(parseQuestion({ ...validOpenQuestion(), schemaVersion: 2 })).toEqual({
       ok: false,
       problems: [

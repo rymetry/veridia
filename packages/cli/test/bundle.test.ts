@@ -3,8 +3,10 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build as esbuild } from 'esbuild';
 import ts from 'typescript';
 import { expect, test } from 'vitest';
+import { CLI_BUILD_OPTIONS } from '../../../build.mjs';
 import { emptyWorkspace, parseLine, repository } from './streams.ts';
 
 // ビルド済みの CLI を、別のプロセスとして起動する。先に pnpm build が必要。
@@ -17,6 +19,16 @@ const { PATH, SystemRoot } = process.env;
 const env = { PATH, SystemRoot };
 const start = (cwd: string, ...argv: string[]) =>
   spawnSync(process.execPath, [bundle, ...argv], { cwd, env, encoding: 'utf8' });
+
+function staticPropertyName(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) {
+    return name.text;
+  }
+  if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) {
+    return name.expression.text;
+  }
+  return undefined;
+}
 
 function inspectBundleAst(text: string): {
   readonly externalSpecifiers: readonly string[];
@@ -31,7 +43,7 @@ function inspectBundleAst(text: string): {
   );
   const externalSpecifiers: string[] = [];
   const forbidden: string[] = [];
-  const forbiddenProps = new Set(['createRequire', 'LOG_STREAM', 'LOG_TOKENS']);
+  const forbiddenProps = new Set(['createRequire', 'LOG_STREAM', 'LOG_TOKENS', '__require']);
 
   const visit = (node: ts.Node) => {
     if (
@@ -51,22 +63,35 @@ function inspectBundleAst(text: string): {
           ? ts.isIdentifier(node.name)
             ? node.name.text
             : undefined
-          : ts.isIdentifier(node.propertyName) || ts.isStringLiteralLike(node.propertyName)
-            ? node.propertyName.text
-            : undefined;
+          : staticPropertyName(node.propertyName);
       if (propName !== undefined && forbiddenProps.has(propName)) {
         forbidden.push(node.getText(sourceFile));
       }
+    } else if (ts.isPropertyAssignment(node)) {
+      const propName = staticPropertyName(node.name);
+      if (propName !== undefined && forbiddenProps.has(propName)) {
+        forbidden.push(node.getText(sourceFile));
+      }
+    } else if (
+      ts.isShorthandPropertyAssignment(node) &&
+      forbiddenProps.has(node.name.text)
+    ) {
+      forbidden.push(node.getText(sourceFile));
     } else if (ts.isCallExpression(node)) {
       if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+        (ts.isIdentifier(node.expression) &&
+          (node.expression.text === 'require' || node.expression.text === '__require'))
       ) {
-        const [arg] = node.arguments;
-        if (arg !== undefined && ts.isStringLiteralLike(arg)) {
-          externalSpecifiers.push(arg.text);
-        } else {
+        if (ts.isIdentifier(node.expression) && node.expression.text === '__require') {
           forbidden.push(node.getText(sourceFile));
+        } else {
+          const [arg] = node.arguments;
+          if (arg !== undefined && ts.isStringLiteralLike(arg)) {
+            externalSpecifiers.push(arg.text);
+          } else {
+            forbidden.push(node.getText(sourceFile));
+          }
         }
       } else if (ts.isIdentifier(node.expression) && forbiddenProps.has(node.expression.text)) {
         forbidden.push(node.getText(sourceFile));
@@ -99,7 +124,7 @@ test('the bundle is below the size limit, and does not refer to development asse
   expect(externalSpecifiers.filter((name) => !isBuiltin(name))).toEqual([]);
   expect(forbidden).toEqual([]);
 
-  // AST 検査自体が別名 import・名前空間経由・分割代入・複数行 import・動的 require を検出し、コメントを誤爆しないことを検証する。
+  // AST 検査自体が別名 import・名前空間経由・各種分割代入・複数行 import・esbuild 変換後 __require を検出し、コメントを誤爆しないことを検証する。
   expect(inspectBundleAst('// createRequire LOG_STREAM LOG_TOKENS\nimport "node:fs";\n')).toEqual({
     externalSpecifiers: ['node:fs'],
     forbidden: [],
@@ -117,11 +142,39 @@ test('the bundle is below the size limit, and does not refer to development asse
     inspectBundleAst('const { LOG_STREAM, LOG_TOKENS: debug } = process.env;\n').forbidden,
   ).toHaveLength(2);
   expect(
+    inspectBundleAst(
+      'const { ["LOG_STREAM"]: a, [`LOG_TOKENS`]: b } = process.env;\n({ LOG_TOKENS: a, ["LOG_STREAM"]: b } = process.env);\nlet LOG_STREAM;\n({ LOG_STREAM } = process.env);\n',
+    ).forbidden,
+  ).toHaveLength(5);
+  expect(
     inspectBundleAst('import {\n  x,\n} from "external-pkg";\nrequire(dyn);\n'),
   ).toEqual({
     externalSpecifiers: ['external-pkg'],
     forbidden: ['require(dyn)'],
   });
+
+  // 実際の esbuild ビルド設定が動的 require をエラー拒否し、変換後コードの __require も AST 検査で捕捉できることを検証する。
+  const dynamicRequireSource =
+    'import { basename } from "node:path";\nexport const use = (name) => require(basename(name));\n';
+  const { entryPoints: _e, outfile: _o, ...sharedBuildOptions } = CLI_BUILD_OPTIONS;
+  await expect(
+    esbuild({
+      ...sharedBuildOptions,
+      stdin: { contents: dynamicRequireSource, resolveDir: process.cwd(), loader: 'js' },
+      write: false,
+      logLevel: 'silent',
+    }),
+  ).rejects.toThrow(/unsupported-require-call|require/i);
+
+  const builtWithoutOverride = await esbuild({
+    ...sharedBuildOptions,
+    logOverride: undefined,
+    stdin: { contents: dynamicRequireSource, resolveDir: process.cwd(), loader: 'js' },
+    write: false,
+    logLevel: 'silent',
+  });
+  const builtText = builtWithoutOverride.outputFiles?.[0]?.text ?? '';
+  expect(inspectBundleAst(builtText).forbidden).toContain('__require(basename(name))');
 });
 
 test('the bundle initializes the directory it is started in', async () => {

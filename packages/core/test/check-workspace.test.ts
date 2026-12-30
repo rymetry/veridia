@@ -718,14 +718,7 @@ describe('checkWorkspace: design modes, undeclared models, and tailoring', () =>
         'qa/features/f.yaml': lightFeature('FEAT-f', ['SPEC-1'], ['exploratoryCharters: {}']),
       }),
     );
-    expect(summarize(emptyExploratoryCharters)).toEqual([
-      {
-        code: 'undeclared_design_model',
-        path: 'qa/features/f.yaml',
-        line: 13,
-        pointer: '/exploratoryCharters',
-      },
-    ]);
+    expect(summarize(emptyExploratoryCharters)).toEqual([]);
 
     const emptyMapWithDeclaredInline = await checkWorkspace(
       memoryReader({
@@ -4061,6 +4054,130 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
       },
     };
     await expect(checkWorkspace(noPathConflictReader)).rejects.toThrow(OperationError);
+  });
+
+  test('reports identical diagnostics when only non-regular qa/Project.yaml (directory or symlink) exists across filesystems', async () => {
+    const dirRoot = await emptyWorkspace();
+    await mkdir(join(dirRoot, 'qa/Project.yaml'), { recursive: true });
+    await mkdir(join(dirRoot, 'qa/features'), { recursive: true });
+    await writeFile(join(dirRoot, 'qa/features/light.yaml'), lightFeature('FEAT-light', ['REQ-1']));
+    const projectLower = join(dirRoot, 'qa/project.yaml');
+    const projectUpper = join(dirRoot, 'qa/Project.yaml');
+    const expected = [
+      { code: 'unexpected_file', path: 'qa/Project.yaml', line: null, pointer: '' },
+      { code: 'project_missing', path: 'qa/project.yaml', line: null, pointer: '' },
+    ];
+
+    const insensitiveDirStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) => (p === projectLower ? Promise.resolve('directory') : nodeFileOps.kind(p)),
+        actualName: (p) =>
+          p === projectLower
+            ? Promise.reject(new Error('actualName must not be called for non-regular entries'))
+            : nodeFileOps.actualName(p),
+        names: async (directory) =>
+          directory === join(dirRoot, 'qa') ? ['Project.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    const sensitiveDirStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) => (p === projectLower ? Promise.resolve('absent') : nodeFileOps.kind(p)),
+        read: (p) => (p === projectLower ? Promise.resolve(undefined) : nodeFileOps.read(p)),
+        names: async (directory) =>
+          directory === join(dirRoot, 'qa') ? ['Project.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    expect(summarize(await checkWorkspace(insensitiveDirStore))).toEqual(expected);
+    expect(summarize(await checkWorkspace(sensitiveDirStore))).toEqual(expected);
+
+    const insensitiveSymlinkStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) =>
+          p === projectLower || p === projectUpper ? Promise.resolve('other') : nodeFileOps.kind(p),
+        actualName: (p) =>
+          p === projectLower
+            ? Promise.reject(new Error('actualName must not follow symlinks'))
+            : nodeFileOps.actualName(p),
+        names: async (directory) =>
+          directory === join(dirRoot, 'qa') ? ['Project.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    const sensitiveSymlinkStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) =>
+          p === projectLower
+            ? Promise.resolve('absent')
+            : p === projectUpper
+              ? Promise.resolve('other')
+              : nodeFileOps.kind(p),
+        read: (p) => (p === projectLower ? Promise.resolve(undefined) : nodeFileOps.read(p)),
+        names: async (directory) =>
+          directory === join(dirRoot, 'qa') ? ['Project.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    expect(summarize(await checkWorkspace(insensitiveSymlinkStore))).toEqual(expected);
+    expect(summarize(await checkWorkspace(sensitiveSymlinkStore))).toEqual(expected);
+
+    // 親ディレクトリ自体が大文字違いの非ディレクトリ（QA ファイル）なら exit 3 相当の WORKSPACE_CONFLICT のままにする。
+    const parentVariantStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) => (p === join(dirRoot, 'qa') ? Promise.resolve('file') : nodeFileOps.kind(p)),
+        names: async (directory) => (directory === dirRoot ? ['QA'] : []),
+      },
+      () => false,
+    );
+    await expect(checkWorkspace(parentVariantStore)).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      message: 'QA と qa は、大文字と小文字だけが違います。qa に名前を変えてください。',
+      details: { path: 'QA' },
+    });
+
+    // 正しい綴りの非通常 qa/project.yaml と大小文字違い qa/Project.yaml が共存する場合は両方 unexpected_file になる。
+    const bothPresentStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) => (p === projectLower ? Promise.resolve('directory') : nodeFileOps.kind(p)),
+        names: async (directory) =>
+          directory === join(dirRoot, 'qa')
+            ? ['project.yaml', 'Project.yaml', 'features']
+            : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    expect(summarize(await checkWorkspace(bothPresentStore))).toEqual([
+      { code: 'unexpected_file', path: 'qa/Project.yaml', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/project.yaml', line: null, pointer: '' },
+    ]);
+
+    // 確認中にエントリが消えて親一覧に大小文字違いも見つからない場合は qa/project.yaml の unexpected_file へフォールバックする。
+    const vanishedStore = await createArtifactStore(
+      dirRoot,
+      {
+        ...nodeFileOps,
+        kind: (p) => (p === projectLower ? Promise.resolve('directory') : nodeFileOps.kind(p)),
+        names: async (directory) =>
+          directory === join(dirRoot, 'qa') ? ['other.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    expect(summarize(await checkWorkspace(vanishedStore))).toEqual([
+      { code: 'unexpected_file', path: 'qa/project.yaml', line: null, pointer: '' },
+    ]);
   });
 
   test('L-R3-3 and L-R3-4: omits foreign_reference when target feature is missing and requires gate === gate1 for prerequisiteDecisionId', async () => {
