@@ -215,6 +215,8 @@ async function ownership(root: string, locked: boolean): Promise<Ownership> {
     return 'corrupt';
   }
   if (header.readUInt32BE(68) !== APPLICATION_ID) throw conflict(INDEX);
+  // 書込形式が 2 を超えると SQLite は読み取り専用で開き、差分が出るまで失敗しない。
+  if (header.readUInt8(18) > 2) return 'corrupt';
   // SQLite のスキーマ形式は最大 4。範囲外でも SQLITE_CORRUPT ではなく汎用エラーになる。
   if (header.readUInt32BE(44) > 4) return 'corrupt';
   return 'owned';
@@ -417,7 +419,7 @@ const DDL = [
 function validSchema(db: DatabaseSync): boolean {
   if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) return false;
   // 未知の CHECK 式を integrity_check に実行させない。
-  const schema = db.prepare('SELECT name, sql FROM sqlite_schema').all()
+  const schema = readRows(db.prepare('SELECT name, CAST(sql AS BLOB) AS sql FROM sqlite_schema'))
     .filter(({ name }) => !String(name).startsWith('sqlite_'));
   const expected = new Set(DDL);
   for (const { sql } of schema) {
