@@ -1,6 +1,8 @@
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { createArtifactStore } from '../src/artifact-store.ts';
+import { nodeFileOps } from '../src/file-ops.ts';
 import {
   checkWorkspace,
   openArtifactReader,
@@ -1568,6 +1570,18 @@ describe('checkWorkspace: envelope risks', () => {
         pointer: '/designModes/0/externalCharter',
       },
       {
+        code: 'undefined_reference',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 17,
+        pointer: '/designModes/0/requirements/0',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 18,
+        pointer: '/designModes/0/risks/0',
+      },
+      {
         code: 'design_mode_unimplemented',
         path: 'qa/features/ext-singleton.yaml',
         line: 19,
@@ -1578,6 +1592,18 @@ describe('checkWorkspace: envelope risks', () => {
         path: 'qa/features/ext-singleton.yaml',
         line: 21,
         pointer: '/designModes/1/externalCharter',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 22,
+        pointer: '/designModes/1/requirements/0',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 23,
+        pointer: '/designModes/1/risks/0',
       },
     ]);
   });
@@ -2699,7 +2725,7 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       'qa/features/valid.yaml': lightFeature('FEAT-valid', ['SPEC-valid-1']),
       'qa/features/has space.yaml': 'bad name',
       'qa/features/-leading.yaml': 'bad name',
-      'qa/features/con.yaml': 'windows reserved',
+      ...(process.platform === 'win32' ? {} : { 'qa/features/con.yaml': 'windows reserved' }),
     });
     await mkdir(join(root, 'qa/features/nested'), { recursive: true });
     if (process.platform !== 'win32') {
@@ -2719,7 +2745,7 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
     });
     const expectedPaths = [
       'qa/features/-leading.yaml',
-      'qa/features/con.yaml',
+      ...(process.platform === 'win32' ? [] : ['qa/features/con.yaml']),
       'qa/features/has space.yaml',
       ...(process.platform === 'win32' ? [] : ['qa/features/link.yaml']),
       'qa/features/nested',
@@ -2727,6 +2753,32 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
     expect(summarize(result)).toEqual(
       expectedPaths.map((path) => ({ code: 'unexpected_file', path, line: null, pointer: '' })),
     );
+  });
+
+  test('reports Windows reserved filenames as unexpected_file through ArtifactStore on every platform', async () => {
+    const root = await workspaceWith({
+      'qa/project.yaml': VALID_PROJECT,
+      'qa/features/valid.yaml': lightFeature('FEAT-valid', ['SPEC-valid-1']),
+    });
+    const featuresDir = join(root, 'qa/features');
+    const reader = await createArtifactStore(
+      root,
+      {
+        ...nodeFileOps,
+        names: async (dir) => {
+          const actual = await nodeFileOps.names(dir);
+          return dir === featuresDir ? [...actual, 'con.yaml', 'PRN.yaml'] : actual;
+        },
+      },
+      () => false,
+    );
+
+    const result = await checkWorkspace(reader);
+    expect(result.checked.features).toBe(1);
+    expect(summarize(result)).toEqual([
+      { code: 'unexpected_file', path: 'qa/features/PRN.yaml', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/features/con.yaml', line: null, pointer: '' },
+    ]);
   });
 
   test('malformed schemaVersion 1 file still exposes its IDs while reporting independent errors', async () => {

@@ -130,6 +130,90 @@ describe('CanonicalResult schema', () => {
       expect(multiCall.value.spec).toBe('REQ-01');
       expect(multiCall.value.modelCalls).toBe(3);
       expect(multiCall.value.failure).toBeUndefined();
+      expect(Object.hasOwn(multiCall.value, 'failure')).toBe(false);
+    }
+  });
+
+  test('reports cross-field inconsistencies independently even when other fields have type errors', () => {
+    const parsed = parseCanonicalResult({
+      ...validBase(),
+      id: 123,
+      status: 'passed',
+      executionMode: 'live_llm',
+      modelCalls: 0,
+      failure: 'runner_infra',
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/id' },
+        { code: 'invalid_value', pointer: '/modelCalls' },
+        { code: 'invalid_value', pointer: '/failure' },
+      ]);
+      expect(parsed.problems[1]!.message).toBe(
+        'executionMode が live_llm の場合、modelCalls は 1 以上である必要があります',
+      );
+      expect(parsed.problems[2]!.message).toBe(
+        'failure は status が failed または blocked のときだけ指定できます',
+      );
+    }
+
+    const invalidStatusWithFailure = parseCanonicalResult({
+      ...validBase(),
+      status: 'errored',
+      executionMode: 'deterministic',
+      modelCalls: 1,
+      failure: 'runner_infra',
+    });
+    expect(invalidStatusWithFailure.ok).toBe(false);
+    if (!invalidStatusWithFailure.ok) {
+      expect(
+        invalidStatusWithFailure.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([
+        { code: 'invalid_value', pointer: '/status' },
+        { code: 'invalid_value', pointer: '/modelCalls' },
+      ]);
+    }
+
+    const invalidModeWithNegativeCalls = parseCanonicalResult({
+      ...validBase(),
+      status: 'passed',
+      executionMode: 'live_llm',
+      modelCalls: -1,
+      failure: 'bogus',
+    });
+    expect(invalidModeWithNegativeCalls.ok).toBe(false);
+    if (!invalidModeWithNegativeCalls.ok) {
+      expect(
+        invalidModeWithNegativeCalls.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([
+        { code: 'invalid_value', pointer: '/modelCalls' },
+        { code: 'invalid_value', pointer: '/failure' },
+      ]);
+    }
+
+    const invalidModeWithNonIntegerCalls = parseCanonicalResult({
+      ...validBase(),
+      executionMode: 'live_llm',
+      modelCalls: 0.5,
+    });
+    expect(invalidModeWithNonIntegerCalls.ok).toBe(false);
+    if (!invalidModeWithNonIntegerCalls.ok) {
+      expect(
+        invalidModeWithNonIntegerCalls.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([{ code: 'invalid_value', pointer: '/modelCalls' }]);
+    }
+
+    const invalidModeWithStringCalls = parseCanonicalResult({
+      ...validBase(),
+      executionMode: 'bogus',
+      modelCalls: 1,
+    });
+    expect(invalidModeWithStringCalls.ok).toBe(false);
+    if (!invalidModeWithStringCalls.ok) {
+      expect(
+        invalidModeWithStringCalls.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([{ code: 'invalid_value', pointer: '/executionMode' }]);
     }
   });
 

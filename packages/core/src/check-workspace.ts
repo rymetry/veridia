@@ -735,16 +735,14 @@ function judgeCrossReferences(
 
         if (entry.mode === 'formal-z3-mr' || entry.mode === 'structured-model') {
           declaredSingletonModes.add(entry.mode);
-          if (entry.externalCharter === undefined) {
-            checkEnvelope(
-              entry.requirements,
-              entry.risks,
-              ['designModes', index, 'requirements'],
-              ['designModes', index, 'risks'],
-              ownerFeatureId,
-              doc,
-            );
-          }
+          checkEnvelope(
+            entry.requirements,
+            entry.risks,
+            ['designModes', index, 'requirements'],
+            ['designModes', index, 'risks'],
+            ownerFeatureId,
+            doc,
+          );
           const body =
             entry.mode === 'formal-z3-mr' ? doc.raw.formalModel : doc.raw.structuredModel;
           checkSingletonModelBody(body, entry.mode, doc, modePointer);
