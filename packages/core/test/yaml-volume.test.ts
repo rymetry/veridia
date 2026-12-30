@@ -29,7 +29,7 @@ test('counts blank lines between frontmatter entries from the start of the file'
 });
 
 test('reports the first unexpected comma when a sequence has many syntax errors', () => {
-  const yaml = `title: demo\nitems: [,\n  ${','.repeat(130_000)}]\n`;
+  const yaml = `title: demo\nitems: [1,,\n  ${','.repeat(130_000)}]\n`;
 
   expect(parseYamlBytes(Buffer.from(yaml))).toEqual({
     ok: false,

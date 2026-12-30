@@ -748,6 +748,7 @@ process.stdout.write(JSON.stringify(results));`,
 
   test.each([
     ['unresolved alias', 'a: 1\nb: *missing\n', 2, '未定義'],
+    ['nested alias before null sibling key', 'a:\n  - *missing\nnull: 1\n', 2, '未定義'],
     ['forward alias', 'a: *later\nb: &later 1\n', 1, '未定義'],
     ['direct circular sequence alias', '&a [*a]\n', 1, '循環'],
     ['direct circular map alias', '&a { self: *a }\n', 1, '循環'],
@@ -1094,6 +1095,19 @@ describe('parseFrontmatterBytes', () => {
       nbsp: 'a\u00a0b',
       block: '%YAML 1.2\n%TAG !! tag:yaml.org,2002:\n!<> not-a-tag\n',
       quotedTag: '!<> not-a-tag',
+    });
+  });
+
+  test('applies integer constraints at the alias path independently of the anchor', () => {
+    const yaml = 'base: &base [{count: 5.0000000000000001}]\ncopy: *base\n';
+    const result = parseYamlBytes(toBytes(yaml), {
+      strictInteger: (pointer) => pointer === '/copy/0/count',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.document.value).toEqual({
+      base: [{ count: 5 }],
+      copy: [{ count: Number.NaN }],
     });
   });
 
