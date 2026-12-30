@@ -13,6 +13,7 @@ import {
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
+  strictPlainObject,
   validateOptionalScalarRef,
   validateRequiredScalarRef,
 } from './zod-helpers.ts';
@@ -73,7 +74,7 @@ const decisionBaseSchema = z.strictObject({
   inputHashes: inputHashesSchema(),
   prerequisiteDecisionId: z.optional(z.unknown()),
   baseline: z.optional(
-    z.strictObject({
+    strictPlainObject({
       commit: z.optional(nonBlankStringSchema()),
       digest: z.optional(nonBlankStringSchema()),
     }),
@@ -82,7 +83,7 @@ const decisionBaseSchema = z.strictObject({
   defeaters: optionalArrayRefSchema('defeater'),
   incompleteness: optionalArrayRefSchema('incompleteness'),
   audit: z.optional(
-    z.strictObject({
+    strictPlainObject({
       role: z.literal(AUDIT_ROLE),
       iterationCount: z
         .int()
@@ -91,7 +92,7 @@ const decisionBaseSchema = z.strictObject({
           z.lte(3, '1 以上 3 以下の整数である必要があります'),
         ),
       inputHashes: inputHashesSchema(),
-      unresolvedFindings: z.strictObject({
+      unresolvedFindings: strictPlainObject({
         P0: nonNegativeIntSchema(),
         P1: nonNegativeIntSchema(),
         minor: nonNegativeIntSchema(),

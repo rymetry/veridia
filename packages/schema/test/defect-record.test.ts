@@ -163,6 +163,7 @@ describe('parseDefect', () => {
     ['invalid severity', { severity: 'high' }, 'invalid_value', '/severity'],
     ['invalid priority', { priority: 'P4' }, 'invalid_value', '/priority'],
     ['non-object odc', { odc: 'requirements_spec' }, 'invalid_value', '/odc'],
+    ['Date instance odc', { odc: new Date(0) }, 'invalid_value', '/odc'],
   ])('rejects invalid value or reference: %s', (_, override, expectedCode, expectedPointer) => {
     const input: Record<string, unknown> = { ...validMinimalDefect(), ...override };
     for (const [key, value] of Object.entries(override)) {

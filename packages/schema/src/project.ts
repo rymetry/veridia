@@ -7,6 +7,7 @@ import {
   isPlainRecord,
   nonBlankStringSchema,
   parseWithVersionedSchema,
+  strictPlainObject,
 } from './zod-helpers.ts';
 
 export const EXIT_OPERATORS = ['<', '<=', '==', '>=', '>'] as const;
@@ -49,8 +50,8 @@ export interface ProjectConfig {
 
 const projectSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
-  valueProfile: z.strictObject({
-    impact: z.strictObject({
+  valueProfile: strictPlainObject({
+    impact: strictPlainObject({
       '1': nonBlankStringSchema(),
       '2': nonBlankStringSchema(),
       '3': nonBlankStringSchema(),
@@ -59,14 +60,14 @@ const projectSchema = z.strictObject({
     }),
   }),
   allowedEnvironments: z.array(
-    z.strictObject({
+    strictPlainObject({
       key: nonBlankStringSchema(),
       urls: z.array(nonBlankStringSchema()).check(z.minLength(1, '1 件以上の URL が必要です')),
     }),
   ),
   commonAssumptions: z.array(nonBlankStringSchema()),
   exitCriteria: z.array(
-    z.strictObject({
+    strictPlainObject({
       id: idSchema('exitCriterion'),
       statement: nonBlankStringSchema(),
       metric: nonBlankStringSchema(),

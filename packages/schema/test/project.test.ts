@@ -311,4 +311,42 @@ describe('parseProject', () => {
       ]);
     }
   });
+
+  test('rejects class instances and built-in objects for nested project records', () => {
+    class EnvEntry {
+      key = 'staging';
+      urls = ['https://staging.example.com'];
+    }
+    const parsed = parseProject({
+      ...validProject(),
+      valueProfile: new Map(),
+      allowedEnvironments: [new EnvEntry(), new EnvEntry()],
+      exitCriteria: [new Date(0)],
+    });
+    expect(parsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/valueProfile',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/0',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/1',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/exitCriteria/0',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
+  });
 });

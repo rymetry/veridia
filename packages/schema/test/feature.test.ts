@@ -1153,4 +1153,74 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       }
     }
   });
+
+  test('rejects class instances and built-in objects inside nested requirement, risk, and allocation fields', () => {
+    class RiskClass {
+      impact = 5;
+      probability = 2;
+      level = 'Low';
+    }
+    class RequirementClass {
+      id = 'SPEC-class';
+      summary = 'class instance requirement';
+      risk = { impact: 1, probability: 1 };
+    }
+
+    const withRiskClass = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-class-risk',
+      title: 'クラス実体リスク',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        {
+          id: 'SPEC-class-1',
+          summary: 'High 引き下げのクラス実体',
+          risk: new RiskClass(),
+        },
+      ],
+    });
+    expect(withRiskClass).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/0/risk',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
+
+    const withReqAndAllocClass = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-class-req',
+      title: 'クラス実体要件と配分',
+      watchPaths: ['src/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        new RequirementClass(),
+        {
+          id: 'SPEC-alloc-date',
+          summary: 'Date 配分',
+          risk: { impact: 1, probability: 1 },
+          allocation: new Date(0),
+        },
+      ],
+    });
+    expect(withReqAndAllocClass).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/0',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/1/allocation',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
+  });
 });

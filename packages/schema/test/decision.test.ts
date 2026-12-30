@@ -419,6 +419,27 @@ describe('parseDecision', () => {
 
     const nullProtoRecord = Object.assign(Object.create(null) as Record<string, unknown>, validGate2Approved());
     expect(parseDecision(nullProtoRecord).ok).toBe(true);
+
+    const dateBaselineAndMapAudit = parseDecision({
+      ...validGate2Approved(),
+      baseline: new Date(0),
+      audit: new Map(),
+    });
+    expect(dateBaselineAndMapAudit).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/baseline',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/audit',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
   });
 
   test('validates baseline XOR (commit only, digest only, both, neither, unknown key)', () => {

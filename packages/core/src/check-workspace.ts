@@ -88,8 +88,7 @@ type DefinitionKind =
   | 'question'
   | 'incompleteness'
   | 'decisionGate1'
-  | 'decisionGate2'
-  | 'decisionGate12'
+  | 'decisionOther'
   | 'defect';
 
 type Definition = {
@@ -136,11 +135,6 @@ const SINGLE_PARSERS: Readonly<
 };
 
 const DESIGN_MODE_SET: ReadonlySet<unknown> = new Set<string>(DESIGN_MODES);
-
-const NON_GATE1_DEFINITION_KIND = new Map<string, DefinitionKind>([
-  ['gate2', 'decisionGate2'],
-  ['gate1+2', 'decisionGate12'],
-]);
 
 const PROJECT_YAML_OPTIONS = {
   strictInteger: (pointer: string) => pointer === '/schemaVersion',
@@ -248,18 +242,22 @@ async function readAndValidateFiles(
   try {
     projectSnapshot = await reader.read(managedPath(PROJECT_FILE));
   } catch (error) {
-    if (
-      error instanceof OperationError &&
-      error.code === 'WORKSPACE_CONFLICT' &&
-      error.details.path === PROJECT_FILE
-    ) {
-      diagnostics.push({
-        code: 'unexpected_file',
-        path: PROJECT_FILE,
-        line: null,
-        pointer: '',
-        message: '管理対象の形式に合わないファイルまたはエントリです',
-      });
+    if (error instanceof OperationError && error.code === 'WORKSPACE_CONFLICT') {
+      const conflictPath = error.details.path;
+      if (conflictPath === PROJECT_FILE) {
+        diagnostics.push({
+          code: 'unexpected_file',
+          path: PROJECT_FILE,
+          line: null,
+          pointer: '',
+          message: '管理対象の形式に合わないファイルまたはエントリです',
+        });
+      } else if (conflictPath !== undefined && conflictPath.toLowerCase() === PROJECT_FILE) {
+        // 大文字・小文字を区別しない環境でも、qa/Project.yaml のみの状態を Linux と同じ診断・終了コード1にそろえる。
+        projectSnapshot = { path: managedPath(PROJECT_FILE), bytes: undefined };
+      } else {
+        throw error;
+      }
     } else {
       throw error;
     }
@@ -553,11 +551,9 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
     if (typeof doc.raw.id === 'string') {
       const idKind = classifyId(doc.raw.id);
       if (idKind === 'decisionGate1' || idKind === 'decisionGate2' || idKind === 'decisionGate12') {
-        const gateKind =
-          typeof doc.raw.gate === 'string'
-            ? NON_GATE1_DEFINITION_KIND.get(doc.raw.gate)
-            : undefined;
-        register(doc.raw.id, gateKind ?? idKind, ownerFeatureIdOf(doc.raw), doc, '/id');
+        const kind: DefinitionKind =
+          doc.raw.gate === 'gate1' ? 'decisionGate1' : 'decisionOther';
+        register(doc.raw.id, kind, ownerFeatureIdOf(doc.raw), doc, '/id');
       }
     }
   }
@@ -604,13 +600,17 @@ function judgeCrossReferences(
       );
       return false;
     }
-    if (ownerFeatureId !== undefined && target.featureId !== ownerFeatureId) {
+    if (
+      ownerFeatureId !== undefined &&
+      target.featureId !== undefined &&
+      target.featureId !== ownerFeatureId
+    ) {
       pushDiagnostic(
         diagnostics,
         'foreign_reference',
         doc,
         pointer,
-        `参照先 ${refId} は別の機能（${target.featureId ?? '不明'}）に属しています`,
+        `参照先 ${refId} は別の機能（${target.featureId}）に属しています`,
       );
       return false;
     }

@@ -18,14 +18,10 @@ const env = { PATH, SystemRoot };
 const start = (cwd: string, ...argv: string[]) =>
   spawnSync(process.execPath, [bundle, ...argv], { cwd, env, encoding: 'utf8' });
 
-test('the bundle is below the size limit, and does not refer to development assets', async () => {
-  const code = await readFile(bundle);
-  const text = code.toString();
-  expect(code.length).toBeGreaterThan(0);
-  expect(code.length).toBeLessThan(600_000);
-  expect(text).not.toMatch(/\.(agents|claude|codex)\b/);
-
-  // 構文解析でバンドル内の全外部依存（複数行 import / 動的 import / require）とデバッグ環境変数参照を検証する。
+function inspectBundleAst(text: string): {
+  readonly externalSpecifiers: readonly string[];
+  readonly forbidden: readonly string[];
+} {
   const sourceFile = ts.createSourceFile(
     'veridia.mjs',
     text,
@@ -34,8 +30,8 @@ test('the bundle is below the size limit, and does not refer to development asse
     ts.ScriptKind.JS,
   );
   const externalSpecifiers: string[] = [];
-  const dynamicOrComputedErrors: string[] = [];
-  const forbiddenDebugAccesses: string[] = [];
+  const forbidden: string[] = [];
+  const forbiddenProps = new Set(['createRequire', 'LOG_STREAM', 'LOG_TOKENS']);
 
   const visit = (node: ts.Node) => {
     if (
@@ -44,6 +40,23 @@ test('the bundle is below the size limit, and does not refer to development asse
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
       externalSpecifiers.push(node.moduleSpecifier.text);
+    } else if (ts.isImportSpecifier(node)) {
+      const imported = node.propertyName?.text ?? node.name.text;
+      if (forbiddenProps.has(imported) || forbiddenProps.has(node.name.text)) {
+        forbidden.push(node.getText(sourceFile));
+      }
+    } else if (ts.isBindingElement(node)) {
+      const propName =
+        node.propertyName === undefined
+          ? ts.isIdentifier(node.name)
+            ? node.name.text
+            : undefined
+          : ts.isIdentifier(node.propertyName) || ts.isStringLiteralLike(node.propertyName)
+            ? node.propertyName.text
+            : undefined;
+      if (propName !== undefined && forbiddenProps.has(propName)) {
+        forbidden.push(node.getText(sourceFile));
+      }
     } else if (ts.isCallExpression(node)) {
       if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -53,32 +66,62 @@ test('the bundle is below the size limit, and does not refer to development asse
         if (arg !== undefined && ts.isStringLiteralLike(arg)) {
           externalSpecifiers.push(arg.text);
         } else {
-          dynamicOrComputedErrors.push(node.getText(sourceFile));
+          forbidden.push(node.getText(sourceFile));
         }
-      } else if (ts.isIdentifier(node.expression) && node.expression.text === 'createRequire') {
-        forbiddenDebugAccesses.push(node.getText(sourceFile));
+      } else if (ts.isIdentifier(node.expression) && forbiddenProps.has(node.expression.text)) {
+        forbidden.push(node.getText(sourceFile));
       }
-    } else if (
-      ts.isPropertyAccessExpression(node) &&
-      (node.name.text === 'LOG_STREAM' || node.name.text === 'LOG_TOKENS')
-    ) {
-      forbiddenDebugAccesses.push(node.getText(sourceFile));
+    } else if (ts.isPropertyAccessExpression(node) && forbiddenProps.has(node.name.text)) {
+      forbidden.push(node.getText(sourceFile));
     } else if (
       ts.isElementAccessExpression(node) &&
       ts.isStringLiteralLike(node.argumentExpression) &&
-      (node.argumentExpression.text === 'LOG_STREAM' ||
-        node.argumentExpression.text === 'LOG_TOKENS')
+      forbiddenProps.has(node.argumentExpression.text)
     ) {
-      forbiddenDebugAccesses.push(node.getText(sourceFile));
+      forbidden.push(node.getText(sourceFile));
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
+  return { externalSpecifiers, forbidden };
+}
 
+test('the bundle is below the size limit, and does not refer to development assets', async () => {
+  const code = await readFile(bundle);
+  const text = code.toString();
+  expect(code.length).toBeGreaterThan(0);
+  expect(code.length).toBeLessThan(600_000);
+  expect(text).not.toMatch(/\.(agents|claude|codex)\b/);
+
+  // 構文解析でバンドル内の全外部依存（複数行 import / 動的 import / require）とデバッグ環境変数参照を検証する。
+  const { externalSpecifiers, forbidden } = inspectBundleAst(text);
   expect(externalSpecifiers.length).toBeGreaterThan(0);
   expect(externalSpecifiers.filter((name) => !isBuiltin(name))).toEqual([]);
-  expect(dynamicOrComputedErrors).toEqual([]);
-  expect(forbiddenDebugAccesses).toEqual([]);
+  expect(forbidden).toEqual([]);
+
+  // AST 検査自体が別名 import・名前空間経由・分割代入・複数行 import・動的 require を検出し、コメントを誤爆しないことを検証する。
+  expect(inspectBundleAst('// createRequire LOG_STREAM LOG_TOKENS\nimport "node:fs";\n')).toEqual({
+    externalSpecifiers: ['node:fs'],
+    forbidden: [],
+  });
+  expect(
+    inspectBundleAst(
+      'import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\n',
+    ).forbidden,
+  ).not.toEqual([]);
+  expect(
+    inspectBundleAst('import * as mod from "node:module";\nmod.createRequire(import.meta.url);\n')
+      .forbidden,
+  ).not.toEqual([]);
+  expect(
+    inspectBundleAst('const { LOG_STREAM, LOG_TOKENS: debug } = process.env;\n').forbidden,
+  ).toHaveLength(2);
+  expect(
+    inspectBundleAst('import {\n  x,\n} from "external-pkg";\nrequire(dyn);\n'),
+  ).toEqual({
+    externalSpecifiers: ['external-pkg'],
+    forbidden: ['require(dyn)'],
+  });
 });
 
 test('the bundle initializes the directory it is started in', async () => {
@@ -187,11 +230,16 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
   expect(parseLine(isolated.stdout)).toEqual(expectedValidOutput);
 
   // ソース実行の runCli と公開 checkWorkspace API でも LOG_STREAM / LOG_TOKENS による標準出力露出が起きない。
-  const directRun = spawnSync(process.execPath, [...direct, 'check', '--json'], {
-    cwd: validCwd,
-    env: debugEnv,
-    encoding: 'utf8',
-  });
+  // Node 22.13.0 では --experimental-strip-types が ExperimentalWarning を stderr へ出すため、テスト用子プロセスのみ抑制する。
+  const directRun = spawnSync(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', ...direct, 'check', '--json'],
+    {
+      cwd: validCwd,
+      env: debugEnv,
+      encoding: 'utf8',
+    },
+  );
   expect({ status: directRun.status, stderr: directRun.stderr }).toEqual({ status: 0, stderr: '' });
   expect(parseLine(directRun.stdout)).toEqual(expectedValidOutput);
 
@@ -199,6 +247,7 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
   const apiProbe = spawnSync(
     process.execPath,
     [
+      '--disable-warning=ExperimentalWarning',
       '--experimental-strip-types',
       '--input-type=module',
       '-e',

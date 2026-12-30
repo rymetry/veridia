@@ -155,10 +155,12 @@ function findForbiddenDirective(
   return null;
 }
 
-function findExplicitTag(
-  tokens: readonly CST.Token[],
-  lineCounter: LineCounter,
-): TextYamlParseResult | null {
+type LocatedFailure = {
+  readonly offset: number;
+  readonly message: string;
+};
+
+function findExplicitTag(tokens: readonly CST.Token[]): LocatedFailure | null {
   let found: CST.SourceToken | undefined;
   for (const token of tokens) {
     if (token.type !== 'document') continue;
@@ -169,26 +171,29 @@ function findExplicitTag(
     });
     if (found !== undefined) {
       return {
-        ok: false,
-        line: offsetToLine(lineCounter, found.offset),
-        message: `明示的なタグ ${found.source} は許可されていません`,
+        offset: found.offset,
+        message: '明示的なタグは許可されていません',
       };
     }
   }
   return null;
 }
 
+function formatYamlIssue(issue: YAMLError | YAMLWarning): string {
+  if (issue.code === 'DUPLICATE_KEY') return 'マッピングのキーが重複しています';
+  if (issue.code === 'BAD_DIRECTIVE') return 'YAML ディレクティブは許可されていません';
+  return `YAML 構文エラー（${issue.code}）`;
+}
+
 function firstYamlIssue(
   errors: readonly YAMLError[],
   warnings: readonly YAMLWarning[],
-  lineCounter: LineCounter,
-): TextYamlParseResult | null {
+): LocatedFailure | null {
   const issue = errors[0] ?? warnings[0];
   if (issue === undefined) return null;
   return {
-    ok: false,
-    line: offsetToLine(lineCounter, issue.pos[0]),
-    message: issue.message,
+    offset: issue.pos[0],
+    message: formatYamlIssue(issue),
   };
 }
 
@@ -208,14 +213,14 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
       return {
         ok: false,
         line: aliasLine,
-        message: `未定義のエイリアス *${node.source} は参照できません`,
+        message: '未定義のエイリアスは参照できません',
       };
     }
     if (ctx.activeAnchors.has(target)) {
       return {
         ok: false,
         line: aliasLine,
-        message: `循環エイリアス *${node.source} は許可されていません`,
+        message: '循環エイリアスは許可されていません',
       };
     }
     ctx.aliasExpansions += 1;
@@ -305,7 +310,6 @@ function parseYamlText(
   const tokens = Array.from(new Parser(lineCounter.addNewLine).parse(text));
   const composer = new Composer({
     stringKeys: true,
-    resolveKnownTags: false,
   });
   const docs = Array.from(composer.compose(tokens));
 
@@ -313,8 +317,14 @@ function parseYamlText(
     const directiveFailure = findForbiddenDirective(tokens, lineCounter);
     if (directiveFailure !== null) return directiveFailure;
     const streamInfo = composer.streamInfo();
-    const issue = firstYamlIssue(streamInfo.errors, streamInfo.warnings, lineCounter);
-    if (issue !== null) return issue;
+    const issue = firstYamlIssue(streamInfo.errors, streamInfo.warnings);
+    if (issue !== null) {
+      return {
+        ok: false,
+        line: offsetToLine(lineCounter, issue.offset),
+        message: issue.message,
+      };
+    }
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
@@ -330,11 +340,19 @@ function parseYamlText(
   const directiveFailure = findForbiddenDirective(tokens, lineCounter);
   if (directiveFailure !== null) return directiveFailure;
 
-  const issue = firstYamlIssue(doc!.errors, doc!.warnings, lineCounter);
-  if (issue !== null) return issue;
-
-  const explicitTagFailure = findExplicitTag(tokens, lineCounter);
-  if (explicitTagFailure !== null) return explicitTagFailure;
+  const issue = firstYamlIssue(doc!.errors, doc!.warnings);
+  const explicitTag = findExplicitTag(tokens);
+  const firstFailure =
+    explicitTag !== null && (issue === null || explicitTag.offset <= issue.offset)
+      ? explicitTag
+      : issue;
+  if (firstFailure !== null) {
+    return {
+      ok: false,
+      line: offsetToLine(lineCounter, firstFailure.offset),
+      message: firstFailure.message,
+    };
+  }
 
   if (doc!.contents === null || isEmptyScalar(doc!.contents)) {
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };

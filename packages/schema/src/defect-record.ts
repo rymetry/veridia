@@ -18,6 +18,7 @@ import {
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
+  strictPlainObject,
 } from './zod-helpers.ts';
 
 export interface DefectRecord {
@@ -42,7 +43,7 @@ const defectSchema = z.strictObject({
   severity: z.enum(DEFECT_SEVERITIES),
   priority: z.enum(DEFECT_PRIORITIES),
   odc: z.optional(
-    z.strictObject({
+    strictPlainObject({
       source: z.enum(ODC_SOURCES),
       trigger: z.enum(ODC_TRIGGERS),
     }),

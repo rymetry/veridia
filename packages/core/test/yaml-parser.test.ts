@@ -452,22 +452,23 @@ describe('parseYamlBytes: rejections', () => {
   });
 
   test.each([
-    ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n', '%CUSTOM'],
-    ['unknown directive in empty stream', '%CUSTOM arg\n', '%CUSTOM'],
-    ['unknown %TAGfoo directive', '%TAGfoo\n---\na: 1\n', '%TAGfoo'],
-    ['unknown directive mentioning %YAML in arguments', '%CUSTOM %YAML 1.2\n---\na: 1\n', '%CUSTOM'],
-    ['unknown directive mentioning %TAG in arguments', '%CUSTOM %TAG ! x\n---\na: 1\n', '%CUSTOM'],
+    ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n', 'CUSTOM'],
+    ['unknown directive in empty stream', '%CUSTOM arg\n', 'CUSTOM'],
+    ['unknown %TAGfoo directive', '%TAGfoo\n---\na: 1\n', 'TAGfoo'],
+    ['unknown directive mentioning %YAML in arguments', '%CUSTOM %YAML 1.2\n---\na: 1\n', 'CUSTOM'],
+    ['unknown directive mentioning %TAG in arguments', '%CUSTOM %TAG ! x\n---\na: 1\n', 'CUSTOM'],
   ])(
-    'rejects unknown directives reported as parser warnings without console output (%s)',
-    (_, yaml, expectedToken) => {
+    'rejects unknown directives with fixed message without leaking directive text or console output (%s)',
+    (_, yaml, secretText) => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const result = parseYamlBytes(toBytes(yaml));
         expect(result).toEqual({
           ok: false,
           line: 1,
-          message: expect.stringContaining(expectedToken),
+          message: 'YAML ディレクティブは許可されていません',
         });
+        if (!result.ok) expect(result.message).not.toContain(secretText);
         expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
@@ -508,34 +509,67 @@ describe('parseYamlBytes: rejections', () => {
   });
 
   test.each([
-    ['local custom tag', 'a: 1\nb: !custom foo\n', 2, 'Unresolved tag:'],
-    ['!!binary tag', 'a: !!binary R0lGODlh\n', 1, 'Unresolved tag:'],
-    ['!!timestamp tag', 'a: !!timestamp 2027-01-01\n', 1, 'Unresolved tag:'],
-    ['!!omap tag', 'a: !!omap [ a: 1 ]\n', 1, 'Unresolved tag:'],
-    ['!!set tag', 'a: !!set { a: null }\n', 1, 'Unresolved tag:'],
-    ['verbatim tag', 'a: !<tag:example.com,2026:x> 1\n', 1, 'Unresolved tag:'],
-    ['explicit standard !!str tag on value', 'a: 1\nb: !!str 123\n', 2, '明示的なタグ'],
-    ['non-specific ! tag', 'a: ! 123\n', 1, '明示的なタグ'],
-    ['explicit !!str tag on key', '!!str a: 1\n', 1, '明示的なタグ'],
-    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 1, '明示的なタグ'],
-    ['explicit !!seq tag on sequence', 'items: !!seq [1, 2]\n', 1, '明示的なタグ'],
-    ['explicit !!str tag on empty plain root scalar', '---\n!!str\n', 2, '明示的なタグ'],
-    ['explicit !!null tag on empty quoted root scalar', '!!null ""\n', 1, '明示的なタグ'],
-    ['empty verbatim tag on value', 'schemaVersion: !<> 1\n', 1, '明示的なタグ !<>'],
-    ['empty verbatim tag on key', '!<> schemaVersion: 1\n', 1, '明示的なタグ !<>'],
-    ['empty verbatim tag on sequence item', 'items:\n  - !<> a\n', 2, '明示的なタグ !<>'],
-    ['empty verbatim tag on flow map', 'obj: !<> { a: 1 }\n', 1, '明示的なタグ !<>'],
-    ['empty verbatim tag on flow seq', 'seq: !<> [1, 2]\n', 1, '明示的なタグ !<>'],
-    ['empty verbatim tag on flow key', 'flow: { !<> a: 1 }\n', 1, '明示的なタグ !<>'],
-    ['empty verbatim tag on block scalar', 'a: !<> |\n  hello\n', 1, '明示的なタグ !<>'],
-    ['empty verbatim tag on root collection', '# comment\n!<> { a: 1 }\n', 2, '明示的なタグ !<>'],
-    ['first explicit tag reported when multiple tags appear', 'a: !<> 1\nb: !!str 2\n', 1, '明示的なタグ !<>'],
-  ])('rejects explicit or custom tag (%s)', (_, yaml, expectedLine, expectedMessage) => {
+    ['local custom tag', 'a: 1\nb: !custom foo\n', 2, '!custom'],
+    ['!!binary tag', 'a: !!binary R0lGODlh\n', 1, '!!binary'],
+    ['!!timestamp tag', 'a: !!timestamp 2027-01-01\n', 1, '!!timestamp'],
+    ['!!omap tag', 'a: !!omap [ a: 1 ]\n', 1, '!!omap'],
+    ['!!set tag', 'a: !!set { a: null }\n', 1, '!!set'],
+    ['verbatim tag', 'a: !<tag:example.com,2026:x> 1\n', 1, 'example.com'],
+    ['explicit standard !!str tag on value', 'a: 1\nb: !!str 123\n', 2, '!!str'],
+    ['non-specific ! tag', 'a: ! 123\n', 1, '123'],
+    ['explicit !!str tag on key', '!!str a: 1\n', 1, '!!str'],
+    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 1, '!!map'],
+    ['explicit !!seq tag on sequence', 'items: !!seq [1, 2]\n', 1, '!!seq'],
+    ['explicit !!str tag on empty plain root scalar', '---\n!!str\n', 2, '!!str'],
+    ['explicit !!null tag on empty quoted root scalar', '!!null ""\n', 1, '!!null'],
+    ['empty verbatim tag on value', 'schemaVersion: !<> 1\n', 1, '!<>'],
+    ['empty verbatim tag on key', '!<> schemaVersion: 1\n', 1, '!<>'],
+    ['empty verbatim tag on sequence item', 'items:\n  - !<> a\n', 2, '!<>'],
+    ['empty verbatim tag on flow map', 'obj: !<> { a: 1 }\n', 1, '!<>'],
+    ['empty verbatim tag on flow seq', 'seq: !<> [1, 2]\n', 1, '!<>'],
+    ['empty verbatim tag on flow key', 'flow: { !<> a: 1 }\n', 1, '!<>'],
+    ['empty verbatim tag on block scalar', 'a: !<> |\n  hello\n', 1, '!<>'],
+    ['empty verbatim tag on root collection', '# comment\n!<> { a: 1 }\n', 2, '!<>'],
+    ['first explicit tag reported when multiple tags appear', 'a: !<> 1\nb: !!str 2\n', 1, '!!str'],
+    ['empty verbatim tag before later custom tag reports line 1', 'a: !<> 1\nb: !custom value\n', 1, '!custom'],
+  ])('rejects explicit or custom tag without echoing tag text (%s)', (_, yaml, expectedLine, forbiddenEcho) => {
     const result = parseYamlBytes(toBytes(yaml));
     expect(result).toEqual({
       ok: false,
       line: expectedLine,
-      message: expect.stringContaining(expectedMessage),
+      message: '明示的なタグは許可されていません',
+    });
+    if (!result.ok) expect(result.message).not.toContain(forbiddenEcho);
+  });
+
+  test('reports syntax error before later explicit tag and never echoes raw YAML input in syntax/alias errors', () => {
+    const duplicateBeforeTag = parseYamlBytes(toBytes('a: 1\na: 2\nb: !<> 3\n'));
+    expect(duplicateBeforeTag).toEqual({
+      ok: false,
+      line: 2,
+      message: 'マッピングのキーが重複しています',
+    });
+
+    const extraHeader = parseYamlBytes(toBytes('schemaVersion: 1\nquestion: |DEMO_SECRET_INPUT\n'));
+    expect(extraHeader.ok).toBe(false);
+    if (!extraHeader.ok) {
+      expect(extraHeader.line).toBe(2);
+      expect(extraHeader.message).toMatch(/^YAML 構文エラー（[A-Z0-9_]+）$/);
+      expect(extraHeader.message).not.toContain('DEMO_SECRET_INPUT');
+    }
+
+    const undefAlias = parseYamlBytes(toBytes('a: *SECRET_ALIAS\n'));
+    expect(undefAlias).toEqual({
+      ok: false,
+      line: 1,
+      message: '未定義のエイリアスは参照できません',
+    });
+
+    const cycleAlias = parseYamlBytes(toBytes('a: &SECRET_CYCLE [*SECRET_CYCLE]\n'));
+    expect(cycleAlias).toEqual({
+      ok: false,
+      line: 1,
+      message: '循環エイリアスは許可されていません',
     });
   });
 
@@ -799,16 +833,16 @@ describe('parseFrontmatterBytes', () => {
   });
 
   test.each([
-    ['trailing %YAML after ...', 'a: 1\n...\n%YAML 1.2\n', 3, '%YAML'],
-    ['trailing %YAML 1.1 after ...', 'a: 1\n...\n%YAML 1.1\n', 3, '%YAML'],
-    ['trailing %TAG after ... and comment', 'a: 1\n...\n# comment\n%TAG !! tag:yaml.org,2002:\n', 4, '%TAG'],
-    ['trailing unknown directive after ...', 'a: 1\n...\n%RESERVED foo\n', 3, '%RESERVED'],
-  ])('rejects directives appearing after document end (%s)', (_, yaml, expectedLine, expectedToken) => {
+    ['trailing %YAML after ...', 'a: 1\n...\n%YAML 1.2\n', 3, '%YAML ディレクティブは許可されていません'],
+    ['trailing %YAML 1.1 after ...', 'a: 1\n...\n%YAML 1.1\n', 3, '%YAML ディレクティブは許可されていません'],
+    ['trailing %TAG after ... and comment', 'a: 1\n...\n# comment\n%TAG !! tag:yaml.org,2002:\n', 4, '%TAG ディレクティブは許可されていません'],
+    ['trailing unknown directive after ...', 'a: 1\n...\n%RESERVED foo\n', 3, 'YAML ディレクティブは許可されていません'],
+  ])('rejects directives appearing after document end (%s)', (_, yaml, expectedLine, expectedMessage) => {
     const result = parseYamlBytes(toBytes(yaml));
     expect(result).toEqual({
       ok: false,
       line: expectedLine,
-      message: expect.stringContaining(expectedToken),
+      message: expectedMessage,
     });
   });
 

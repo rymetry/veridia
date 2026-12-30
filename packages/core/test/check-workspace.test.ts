@@ -2235,12 +2235,6 @@ describe('checkWorkspace: reference table relationships', () => {
         pointer: '/requirements/0',
       },
       {
-        code: 'foreign_reference',
-        path: 'qa/questions/Q-foreign-orphan.yaml',
-        line: 4,
-        pointer: '/requirements/0',
-      },
-      {
         code: 'traceability_bypass',
         path: 'qa/questions/Q-no-owner.yaml',
         line: 1,
@@ -2251,12 +2245,8 @@ describe('checkWorkspace: reference table relationships', () => {
     const knownMsg = foreignEdgeCases.diagnostics.find(
       (d) => d.path === 'qa/questions/Q-foreign-known.yaml',
     )?.message;
-    const orphanMsg = foreignEdgeCases.diagnostics.find(
-      (d) => d.path === 'qa/questions/Q-foreign-orphan.yaml',
-    )?.message;
     expect(knownMsg).toContain('FEAT-b');
     expect(knownMsg).not.toContain('不明');
-    expect(orphanMsg).toContain('不明');
   });
 
   test('checks rejected gate2 optional prerequisiteDecisionId across all cases', async () => {
@@ -3777,6 +3767,12 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
       },
       {
         code: 'traceability_bypass',
+        path: 'qa/decisions/GATE2-proto-ref.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+      {
+        code: 'traceability_bypass',
         path: 'qa/decisions/GATE2-same-approved.yaml',
         line: 9,
         pointer: '/prerequisiteDecisionId',
@@ -3998,6 +3994,142 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
     expect(result.checked.project).toBe(1);
     expect(summarize(result)).toEqual([
       { code: 'unexpected_file', path: 'qa/Project.yaml', line: null, pointer: '' },
+    ]);
+  });
+
+  test('M-R3-1: reports identical project_missing and unexpected_file when only qa/Project.yaml exists across case-insensitive and case-sensitive filesystems', async () => {
+    const root = await workspaceWith({
+      'qa/Project.yaml': VALID_PROJECT,
+      'qa/features/light.yaml': lightFeature('FEAT-light', ['REQ-1']),
+    });
+    const projectUpper = join(root, 'qa/Project.yaml');
+    const projectLower = join(root, 'qa/project.yaml');
+
+    const insensitiveStore = await createArtifactStore(
+      root,
+      {
+        ...nodeFileOps,
+        kind: (p) => nodeFileOps.kind(p === projectLower ? projectUpper : p),
+        actualName: (p) => (p === projectLower ? Promise.resolve('Project.yaml') : nodeFileOps.actualName(p)),
+        read: (p) => nodeFileOps.read(p === projectLower ? projectUpper : p),
+        names: async (directory) =>
+          directory === join(root, 'qa') ? ['Project.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+    const sensitiveStore = await createArtifactStore(
+      root,
+      {
+        ...nodeFileOps,
+        kind: (p) => (p === projectLower ? Promise.resolve('absent') : nodeFileOps.kind(p)),
+        read: (p) => (p === projectLower ? Promise.resolve(undefined) : nodeFileOps.read(p)),
+        names: async (directory) =>
+          directory === join(root, 'qa') ? ['Project.yaml', 'features'] : nodeFileOps.names(directory),
+      },
+      () => false,
+    );
+
+    const expected = [
+      { code: 'unexpected_file', path: 'qa/Project.yaml', line: null, pointer: '' },
+      { code: 'project_missing', path: 'qa/project.yaml', line: null, pointer: '' },
+    ];
+    expect(summarize(await checkWorkspace(insensitiveStore))).toEqual(expected);
+    expect(summarize(await checkWorkspace(sensitiveStore))).toEqual(expected);
+
+    const parentCaseConflictReader: ArtifactReader = {
+      async read() {
+        throw new OperationError('WORKSPACE_CONFLICT', 'QA conflict', { path: 'QA' });
+      },
+      async list(directory) {
+        return { path: directory, files: [], unexpected: [] };
+      },
+      async caseVariants() {
+        return [];
+      },
+    };
+    await expect(checkWorkspace(parentCaseConflictReader)).rejects.toThrow(OperationError);
+
+    const noPathConflictReader: ArtifactReader = {
+      async read() {
+        throw new OperationError('WORKSPACE_CONFLICT', 'missing path detail');
+      },
+      async list(directory) {
+        return { path: directory, files: [], unexpected: [] };
+      },
+      async caseVariants() {
+        return [];
+      },
+    };
+    await expect(checkWorkspace(noPathConflictReader)).rejects.toThrow(OperationError);
+  });
+
+  test('L-R3-3 and L-R3-4: omits foreign_reference when target feature is missing and requires gate === gate1 for prerequisiteDecisionId', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': lightFeature('FEAT-a', ['REQ-1']),
+        'qa/questions/Q-missing-feature.yaml': [
+          'schemaVersion: 1',
+          'id: Q-missing-feature',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: 所属欠落の質問',
+          'status: open',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-bad-gate.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-bad-gate',
+          'gate: gate3',
+          'feature: FEAT-a',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-15T09:00:00+09:00"',
+          'inputHashes: {}',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-bad-id.yaml': [
+          'schemaVersion: 1',
+          'id: FEAT-a',
+          'gate: gate1',
+          'feature: FEAT-a',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-15T09:00:00+09:00"',
+          'inputHashes: {}',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE2-refs.yaml': [
+          'schemaVersion: 1',
+          'id: GATE2-refs',
+          'gate: gate2',
+          'feature: FEAT-a',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+          'prerequisiteDecisionId: GATE1-bad-gate',
+          'questions: [Q-missing-feature]',
+          '',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      { code: 'invalid_value', path: 'qa/decisions/GATE1-bad-gate.yaml', line: 3, pointer: '/gate' },
+      { code: 'invalid_value', path: 'qa/decisions/GATE1-bad-id.yaml', line: 2, pointer: '/id' },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/decisions/GATE2-refs.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/questions/Q-missing-feature.yaml',
+        line: 1,
+        pointer: '/feature',
+      },
     ]);
   });
 

@@ -32,6 +32,13 @@ export function isPlainRecord(value: unknown): value is Readonly<Record<string, 
   return proto === Object.prototype || proto === null;
 }
 
+export function strictPlainObject<Shape extends z.core.$ZodShape>(shape: Shape) {
+  return z.pipe(
+    z.unknown().check(z.refine(isPlainRecord, 'オブジェクトである必要があります')),
+    z.strictObject(shape),
+  );
+}
+
 export function expectedPrefixLabel(kind: IdKind): string {
   return ID_PREFIXES[kind].join(' または ');
 }

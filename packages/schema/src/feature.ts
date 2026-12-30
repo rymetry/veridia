@@ -27,6 +27,7 @@ import {
   omitUndefinedProperties,
   parseRequiredArrayRef,
   requiredArrayRefSchema,
+  strictPlainObject,
   validatePresentScalarRef,
 } from './zod-helpers.ts';
 
@@ -156,7 +157,7 @@ const riskScoreSchema: z.ZodMiniType<RiskScore> = z.pipe(
   z.transform((value) => value as RiskScore),
 );
 
-const allocationSchema = z.strictObject({
+const allocationSchema = strictPlainObject({
   formalZ3Mr: z.optional(z.boolean()),
   shiftLeftTarget: z.optional(nonBlankStringSchema()),
   systemVerification: z.optional(z.array(nonBlankStringSchema())),
@@ -170,10 +171,10 @@ const featurePlanSchema = z.strictObject({
   tailoring: z.enum(TAILORING_PROFILES),
   requirements: z
     .array(
-      z.strictObject({
+      strictPlainObject({
         id: idSchema('requirement'),
         summary: nonBlankStringSchema(),
-        risk: z.strictObject({
+        risk: strictPlainObject({
           impact: riskScoreSchema,
           probability: riskScoreSchema,
           level: z.optional(z.enum(RISK_LEVELS)),
