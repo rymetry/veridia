@@ -5,7 +5,7 @@
 `veridia` は、AI 時代のソフトウェア開発における2大品質リスクである **「AI 同士の共倒れ（仕様の読み違い共有・循環オラクル汚染）」** と **「テストケース肥大化による人間レビューの形骸化・仕様風化」** を同時に解決するための品質管理・価値判断基盤です。
 
 > [!NOTE]
-> **現在のフェーズ**: Phase 0 です。TypeScript モノレポ（`packages/` の schema・formal・core・cli）と、ワークスペースを初期化する `veridia init` までを実装しています。仕様の検算・決裁・ブリーフ出力などのコマンドと、`core-assets/`・`plugins/` は未実装です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
+> **現在のフェーズ**: Phase 0 です。TypeScript モノレポ（`packages/` の schema・formal・core・cli）と、`veridia init`・`veridia check`・`veridia status` を実装しています。Z3 による形式検算・決裁・ブリーフ出力などのコマンドと、`core-assets/`・`plugins/` は未実装です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
 
 ## ビジョンと設計の柱
 
@@ -142,6 +142,23 @@ node <このリポジトリ>/packages/cli/dist/veridia.mjs init [--json]
 - Git のリポジトリの外では、`qa/.gitattributes` を作らずに警告します。`git init` の後に、もう一度実行してください。
 - `qa/.gitattributes` がないまま `qa/` を記録したリポジトリを、`core.autocrlf=true` などで改行を変換して clone していると、`init` の後に、編集していないファイルも変更ありと表示されます。`git restore qa` で、記録どおりの改行に戻ります。未コミットの編集も消えるので、先に退避してください。
 - 終了コードは、0 が成功、1 が判定の否、2 が使い方の誤り、3 が実行できなかったことを表します。
+
+### 仕様の整合性とプロジェクトの状態を確認する
+
+```bash
+node <このリポジトリ>/packages/cli/dist/veridia.mjs check [--scope <featureId>] [--json]
+node <このリポジトリ>/packages/cli/dist/veridia.mjs status [--json]
+```
+
+- `check` は Tier 1 の形式・重複・参照を検査します。`--scope FEAT-billing` のように指定すると、その機能への不正な参照や、所属を特定できないファイルの診断も残します。診断があれば終了コードは 1 です。
+- `status` は機能別のリスク水準、未回答の質問、決裁の記録件数を表示します。承認記録があっても有効性は未検証（`unverified`）です。照会に成功すると、診断があっても終了コードは 0 です。
+- 両コマンドは `proposed`・`approved` の不完全さ台帳で `revisitAt` に達した項目を警告します。日付だけなら UTC の当日 0 時が期限です。警告だけなら終了コードは 0 です。
+
+両コマンドは `qa/` を変更しません。Git が追跡するファイルが `.veridia/` にあると停止します。キャッシュの無視設定を確認できないときは、メモリ上で検査します。
+
+`.veridia/index.sqlite` は再構築用に予約しています。他のデータを保存しないでください。ファイルがない場合や破損している場合は、Tier 1 と既存の Tier 2 から再構築します。別用途と識別できる SQLite DB は保護しますが、ヘッダーが壊れていると置換することがあります。実行中に外部ツールからキャッシュを作成・変更したり、破損した DB を開いたままにしたりすると、その DB も置換されることがあります。
+
+`SQLITE_LOCK_CONFLICT`（終了コード 3）が出たら、使用中の処理が終了してから再実行してください。排他用の `.veridia/index.lock` は正常終了後も 0 バイトで残ります。
 
 ## main への直接 push を防ぐ
 

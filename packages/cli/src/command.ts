@@ -16,4 +16,5 @@ export type CommandResult = {
   readonly data: object;
   readonly text: string;
 };
-export type Command = (context: CliContext) => Promise<CommandResult>;
+export type CommandOptions = { readonly scope?: string };
+export type Command = (context: CliContext, options?: CommandOptions) => Promise<CommandResult>;

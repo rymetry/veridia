@@ -1,11 +1,14 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { expect, test } from 'vitest';
 import { runCli } from '../src/run-cli.ts';
 import { contextFor, emptyWorkspace, parseLine } from './streams.ts';
 
 async function run(cwd: string, ...argv: string[]) {
-  const context = contextFor(cwd);
+  return runWithContext(contextFor(cwd), ...argv);
+}
+
+async function runWithContext(context: ReturnType<typeof contextFor>, ...argv: string[]) {
   const code = await runCli(argv, context);
   return { code, stdout: context.stdout.text, stderr: context.stderr.text };
 }
@@ -24,7 +27,13 @@ async function writeFiles(root: string, files: Readonly<Record<string, string>>)
 }
 
 async function snapshotTreeBytes(root: string): Promise<Record<string, Buffer | null>> {
-  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const cache = join(root, '.veridia');
+  const entries = (await readdir(root, { recursive: true, withFileTypes: true })).filter(
+    (entry) =>
+      join(entry.parentPath, entry.name) !== cache &&
+      entry.parentPath !== cache &&
+      !entry.parentPath.startsWith(cache + sep),
+  );
   const pairs = await Promise.all(
     entries.map(async (entry) => {
       const absolute = join(entry.parentPath, entry.name);
@@ -165,6 +174,7 @@ test('check reports exact JSON and text for a passing light-brief workspace', as
       ok: true,
       command: 'check',
       data: {
+        scope: null,
         checked: {
           project: 1,
           features: 1,
@@ -175,6 +185,7 @@ test('check reports exact JSON and text for a passing light-brief workspace', as
           decisions: 2,
         },
         diagnostics: [],
+        warnings: [],
       },
     },
   });
@@ -231,6 +242,7 @@ test('check reports exact JSON and text for a failing workspace with determinist
       ok: false,
       command: 'check',
       data: {
+        scope: null,
         checked: {
           project: 1,
           features: 1,
@@ -270,6 +282,7 @@ test('check reports exact JSON and text for a failing workspace with determinist
             message: expect.any(String),
           },
         ],
+        warnings: [],
       },
     },
   });
@@ -333,6 +346,7 @@ test('init followed immediately by check reports the 4 missing fields of qa/proj
       ok: false,
       command: 'check',
       data: {
+        scope: null,
         checked: {
           project: 1,
           features: 0,
@@ -372,14 +386,15 @@ test('init followed immediately by check reports the 4 missing fields of qa/proj
             message: expect.any(String),
           },
         ],
+        warnings: [],
       },
     },
   });
 });
 
-test('5 consecutive check runs produce identical output and leave every file byte-identical with zero side effects', async () => {
+test('repeated checks produce identical output and preserve the tree outside the cache', async () => {
   const cwd = await emptyWorkspace();
-  await writeFiles(cwd, PASSING_FILES);
+  await writeFiles(cwd, { ...PASSING_FILES, 'qa/generated/proofs/proof.json': '{"proof":true}\n' });
   const beforeTree = await snapshotTreeBytes(cwd);
 
   const jsonRuns = [];
@@ -409,6 +424,196 @@ test('5 consecutive check runs produce identical output and leave every file byt
       expect(afterBytes!.equals(beforeBytes)).toBe(true);
     }
   }
+});
+
+test('check uses the requested scope when the option precedes the command', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, {
+    ...PASSING_FILES,
+    'qa/features/other.yaml': 'schemaVersion: 2\nfeatureId: FEAT-other\n',
+  });
+  const full = await runJson(cwd, 'check', '--json');
+  expect(full.code).toBe(1);
+  expect(full.output['data'].diagnostics).toMatchObject([
+    { code: 'unsupported_schema_version', path: 'qa/features/other.yaml' },
+  ]);
+  expect(await runJson(cwd, '--scope', 'FEAT-banner', '--json', 'check')).toEqual({
+    code: 0,
+    stderr: '',
+    output: {
+      ok: true,
+      command: 'check',
+      data: {
+        scope: 'FEAT-banner',
+        checked: {
+          project: 1,
+          features: 1,
+          exploratory: 0,
+          questions: 1,
+          defects: 1,
+          incompleteness: 1,
+          decisions: 2,
+        },
+        diagnostics: [],
+        warnings: [],
+      },
+    },
+  });
+});
+
+test('a valid scope identifier for a missing feature fails with a reason', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, PASSING_FILES);
+  const result = await runJson(cwd, 'check', '--scope=FEAT-missing', '--json');
+  expect(result.code).toBe(3);
+  expect(result.stderr).toBe('');
+  expect(result.output).toMatchObject({
+    ok: false,
+    command: 'check',
+    error: { code: 'FEATURE_NOT_FOUND', message: expect.stringContaining('FEAT-missing') },
+  });
+});
+
+test.each([
+  ['2027-03-31', 'approved'],
+  ['2027-03-31T09:00:00+09:00', 'proposed'],
+])('check and status warn at and after the revisit deadline %s', async (revisitAt, status) => {
+  const cwd = await emptyWorkspace();
+  const path = 'qa/incompleteness/INC-banner-01.yaml';
+  await writeFiles(cwd, {
+    ...PASSING_FILES,
+    [path]: PASSING_FILES[path]!
+      .replace('2027-03-31', revisitAt)
+      .replace('status: approved', `status: ${status}`),
+  });
+  const deadline = Date.UTC(2027, 2, 31);
+  const warning = {
+    code: 'revisit_at_due',
+    id: 'INC-banner-01',
+    feature: 'FEAT-banner',
+    status,
+    revisitAt,
+    path,
+    line: 9,
+    pointer: '/revisitAt',
+    message: '再評価期限に達しました',
+  };
+  for (const [offset, warnings] of [[-1, []], [0, [warning]], [1, [warning]]] as const) {
+    for (const command of ['check', 'status']) {
+      const result = await runWithContext(
+        { ...contextFor(cwd), now: () => new Date(deadline + offset) },
+        command,
+        '--json',
+      );
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: '' });
+      expect(parseLine(result.stdout)).toMatchObject({ ok: true, command, data: { warnings } });
+    }
+  }
+  const textWarning = `警告\t${path}:9\trevisit_at_due\tINC-banner-01\tFEAT-banner\t${status}\t${revisitAt}\t再評価期限に達しました`;
+  const check = await runWithContext(
+    { ...contextFor(cwd), now: () => new Date(deadline) },
+    'check',
+    '--scope',
+    'FEAT-banner',
+  );
+  expect(check).toEqual({
+    code: 0,
+    stderr: '',
+    stdout: [
+      '検査件数\tproject=1 features=1 exploratory=0 questions=1 defects=1 incompleteness=1 decisions=2',
+      textWarning,
+      '',
+    ].join('\n'),
+  });
+  const report = await runWithContext(
+    { ...contextFor(cwd), now: () => new Date(deadline) },
+    'status',
+  );
+  expect(report.code).toBe(0);
+  expect(report.stderr).toBe('');
+  expect(report.stdout.split('\n').slice(-2)).toEqual([textWarning, '']);
+});
+
+test('status uses placeholders for a feature missing its title and tailoring', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, { 'qa/features/minimal.yaml': 'schemaVersion: 1\nfeatureId: FEAT-minimal\n' });
+  const result = await run(cwd, 'status');
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain('機能\tFEAT-minimal\tqa/features/minimal.yaml\ttitle=-\ttailoring=-\t');
+});
+
+test('status reports exact JSON and escaped text in feature order even with diagnostics', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, {
+    ...PASSING_FILES,
+    'qa/features/last.yaml': [
+      'schemaVersion: 1',
+      'featureId: FEAT-alpha',
+      'title: "前半\\n後半\\t末尾"',
+      'watchPaths: [src/alpha/**]',
+      'tailoring: light-brief',
+      'requirements:',
+      '  - id: REQ-alpha-1',
+      '    summary: 要件',
+      '    risk: { impact: 2, probability: 3 }',
+      '',
+    ].join('\n'),
+    'qa/questions/Q-malformed.yaml': 'schemaVersion: [\n',
+    'qa/decisions/GATE1-rejected.yaml': PASSING_FILES['qa/decisions/GATE1-banner.yaml']!
+      .replace('id: GATE1-banner', 'id: GATE1-rejected')
+      .replace('outcome: approved', 'outcome: rejected'),
+  });
+  const noDecision = { recorded: { approved: 0, rejected: 0 }, validity: 'none' };
+  expect(await runJson(cwd, '--json', 'status')).toEqual({
+    code: 0,
+    stderr: '',
+    output: {
+      ok: true,
+      command: 'status',
+      data: {
+        project: 'valid',
+        diagnosticsCount: 1,
+        unparsedFiles: 1,
+        risks: { High: 0, Medium: 1, Low: 1 },
+        openQuestions: 1,
+        features: [
+          {
+            featureId: 'FEAT-alpha',
+            path: 'qa/features/last.yaml',
+            title: '前半\n後半\t末尾',
+            tailoring: 'light-brief',
+            risks: { High: 0, Medium: 1, Low: 0 },
+            openQuestions: 0,
+            decisions: { gate1: noDecision, gate2: noDecision, 'gate1+2': noDecision },
+          },
+          {
+            featureId: 'FEAT-banner',
+            path: 'qa/features/banner.yaml',
+            title: 'お知らせバナー表示',
+            tailoring: 'light-brief',
+            risks: { High: 0, Medium: 0, Low: 1 },
+            openQuestions: 1,
+            decisions: {
+              gate1: { recorded: { approved: 1, rejected: 1 }, validity: 'unverified' },
+              gate2: { recorded: { approved: 1, rejected: 0 }, validity: 'unverified' },
+              'gate1+2': noDecision,
+            },
+          },
+        ],
+        warnings: [],
+      },
+    },
+  });
+  expect(await run(cwd, 'status')).toEqual({
+    code: 0,
+    stderr: '',
+    stdout: [
+      '集計\tproject=valid features=2 diagnostics=1 unparsed=1 high=0 medium=1 low=1 openQuestions=1 warnings=0',
+      '機能\tFEAT-alpha\tqa/features/last.yaml\ttitle=前半\\n後半\\t末尾\ttailoring=light-brief\thigh=0 medium=1 low=0\topenQuestions=0\tgate1=none(approved=0,rejected=0) gate2=none(approved=0,rejected=0) gate1+2=none(approved=0,rejected=0)',
+      '機能\tFEAT-banner\tqa/features/banner.yaml\ttitle=お知らせバナー表示\ttailoring=light-brief\thigh=0 medium=0 low=1\topenQuestions=1\tgate1=unverified(approved=1,rejected=1) gate2=unverified(approved=1,rejected=0) gate1+2=none(approved=0,rejected=0)',
+      '',
+    ].join('\n'),
+  });
 });
 
 test('alternating and concurrent checks across two different workspaces do not interfere', async () => {

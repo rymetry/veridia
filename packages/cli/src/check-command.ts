@@ -1,18 +1,6 @@
-import { checkWorkspace, openArtifactReader, type Diagnostic, type FileCounts } from '@veridia/core';
+import { checkWorkspaceWithIndex, type Diagnostic, type FileCounts } from '@veridia/core';
 import type { Command } from './command.ts';
-
-const CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g;
-
-function escapeControlChar(char: string): string {
-  if (char === '\n') return '\\n';
-  if (char === '\r') return '\\r';
-  if (char === '\t') return '\\t';
-  return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
-}
-
-function sanitizeTextField(value: string): string {
-  return value.replace(CONTROL_CHARS, escapeControlChar);
-}
+import { formatWarning, sanitizeTextField } from './format-output.ts';
 
 function formatSummary(checked: FileCounts): string {
   return [
@@ -27,13 +15,17 @@ function formatDiagnostic({ path, line, code, pointer, message }: Diagnostic): s
   return `${location}\t${code}\t${sanitizeTextField(pointer)}\t${sanitizeTextField(message)}`;
 }
 
-export const checkCommand: Command = async ({ cwd }) => {
-  const reader = await openArtifactReader(cwd);
-  const { checked, diagnostics } = await checkWorkspace(reader);
-  const lines = [formatSummary(checked), ...diagnostics.map(formatDiagnostic)];
+export const checkCommand: Command = async ({ cwd, env, now }, options) => {
+  const data = await checkWorkspaceWithIndex(cwd, { now: now(), env, ...options });
+  const { checked, diagnostics, warnings } = data;
+  const lines = [
+    formatSummary(checked),
+    ...diagnostics.map(formatDiagnostic),
+    ...warnings.map(formatWarning),
+  ];
   return {
     exitCode: diagnostics.length === 0 ? 0 : 1,
-    data: { checked, diagnostics },
+    data,
     text: lines.join('\n'),
   };
 };

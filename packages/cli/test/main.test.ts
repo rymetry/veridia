@@ -56,6 +56,20 @@ test('a working directory that is gone is a failure, as text and as JSON', async
   });
 });
 
+test.each([[['check', '--', '--json']], [['check', '--scope', '--json']]])(
+  'a host failure only uses JSON for a separate option before the terminator: %j',
+  async (argv) => {
+    const cwd = () => {
+      throw new Error('uv_cwd');
+    };
+    expect(await start(cwd, {}, ...argv)).toEqual({
+      code: 3,
+      stdout: '',
+      stderr: 'INTERNAL: uv_cwd\n',
+    });
+  },
+);
+
 test.each(['stdin', 'stdout', 'stderr'] as const)(
   'a process whose %s cannot be opened fails, and nothing is written',
   async (name) => {

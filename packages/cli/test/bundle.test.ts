@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { execFile, spawnSync } from 'node:child_process';
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { build as esbuild, stop as stopEsbuild } from 'esbuild';
 import ts from 'typescript';
 import { expect, test } from 'vitest';
@@ -19,6 +20,7 @@ const { PATH, SystemRoot } = process.env;
 const env = { PATH, SystemRoot };
 const start = (cwd: string, ...argv: string[]) =>
   spawnSync(process.execPath, [bundle, ...argv], { cwd, env, encoding: 'utf8' });
+const execFileAsync = promisify(execFile);
 
 function staticPropertyName(name: ts.PropertyName): string | undefined {
   if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) {
@@ -224,9 +226,97 @@ test('the bundle exits with 2 for a usage error', async () => {
   expect({ status, stdout, stderr }).toEqual({
     status: 2,
     stdout: '',
-    stderr: 'USAGE: 使い方: veridia init|check [--json]\n',
+    stderr: 'USAGE: 使い方: veridia init|check|status [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test('the bundle forwards other experimental warnings', async () => {
+  const cwd = await emptyWorkspace();
+  const bundleUrl = new URL('../dist/veridia.mjs', import.meta.url).href;
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `process.argv = [process.execPath, 'veridia', 'status', '--json']; await import(${JSON.stringify(bundleUrl)}); process.emitWarning('another experimental feature', 'ExperimentalWarning');`,
+    ],
+    { cwd, env, encoding: 'utf8' },
+  );
+  expect(result.status).toBe(0);
+  expect(parseLine(result.stdout)).toMatchObject({ ok: true, command: 'status' });
+  expect(result.stderr).toContain('ExperimentalWarning: another experimental feature');
+});
+
+test('the bundle reports a locked index as a failure and releases its handles', async () => {
+  const cwd = await emptyWorkspace();
+  try {
+    expect(start(cwd, 'init').status).toBe(0);
+    expect(start(cwd, 'status').status).toBe(0);
+    const project = join(cwd, 'qa/project.yaml');
+    const initialProject = await readFile(project);
+    const cache = join(cwd, '.veridia/index.sqlite');
+    const { DatabaseSync } = await import('node:sqlite');
+    const lock = new DatabaseSync(cache);
+    try {
+      lock.exec('BEGIN EXCLUSIVE');
+      const result = start(cwd, 'check', '--json');
+      expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 3, stderr: '' });
+      expect(parseLine(result.stdout)).toMatchObject({
+        ok: false,
+        command: 'check',
+        error: { code: 'SQLITE_LOCK_CONFLICT' },
+      });
+    } finally {
+      lock.close();
+    }
+    expect(await readFile(project)).toEqual(initialProject);
+    await rename(cache, join(cwd, '.veridia/moved.sqlite'));
+  } finally {
+    await rm(cwd, { recursive: true });
+  }
+});
+
+test('parallel check and status processes recover a corrupt index', async () => {
+  const cwd = await emptyWorkspace();
+  try {
+    expect(start(cwd, 'init').status).toBe(0);
+    const project = [
+      'schemaVersion: 1',
+      'valueProfile:',
+      '  impact: { 1: one, 2: two, 3: three, 4: four, 5: five }',
+      'allowedEnvironments: []',
+      'commonAssumptions: []',
+      'exitCriteria: []',
+      '',
+    ].join('\n');
+    await writeFile(join(cwd, 'qa/project.yaml'), project);
+    const proof = join(cwd, 'qa/generated/proofs/proof.json');
+    await writeFile(proof, '{"proof":true}\n');
+    const commands = ['check', 'status'];
+    const before = commands.map((command) => {
+      const { status, stdout, stderr } = start(cwd, command, '--json');
+      expect({ status, stderr }).toEqual({ status: 0, stderr: '' });
+      return parseLine(stdout);
+    });
+
+    const cache = join(cwd, '.veridia/index.sqlite');
+    await writeFile(cache, 'corrupt cache');
+    const outputs = await Promise.all(commands.map(async (command) => {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [bundle, command, '--json'], {
+        cwd, env, encoding: 'utf8',
+      });
+      expect(stderr).toBe('');
+      return parseLine(stdout);
+    }));
+
+    expect(outputs).toEqual(before);
+    expect((await readFile(cache)).subarray(0, 16)).toEqual(Buffer.from('SQLite format 3\0'));
+    expect(await readFile(join(cwd, 'qa/project.yaml'), 'utf8')).toBe(project);
+    expect(await readFile(proof, 'utf8')).toBe('{"proof":true}\n');
+  } finally {
+    await rm(cwd, { recursive: true });
+  }
 });
 
 test('the bundle runs check --json on valid and failing workspaces', async () => {
@@ -274,6 +364,7 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
     ok: true,
     command: 'check',
     data: {
+      scope: null,
       checked: {
         project: 1,
         features: 1,
@@ -284,9 +375,28 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
         decisions: 0,
       },
       diagnostics: [],
+      warnings: [],
     },
   };
   expect(parseLine(passed.stdout)).toEqual(expectedValidOutput);
+  expect((await readFile(join(validCwd, '.veridia/index.sqlite'))).subarray(0, 16)).toEqual(
+    Buffer.from('SQLite format 3\0'),
+  );
+
+  const scoped = start(validCwd, '--scope=FEAT-light-banner', 'check', '--json');
+  expect({ status: scoped.status, stderr: scoped.stderr }).toEqual({ status: 0, stderr: '' });
+  expect(parseLine(scoped.stdout)).toEqual({
+    ...expectedValidOutput,
+    data: { ...expectedValidOutput.data, scope: 'FEAT-light-banner' },
+  });
+
+  const status = start(validCwd, 'status', '--json');
+  expect({ status: status.status, stderr: status.stderr }).toEqual({ status: 0, stderr: '' });
+  expect(parseLine(status.stdout)).toMatchObject({
+    ok: true,
+    command: 'status',
+    data: { project: 'valid', features: [{ featureId: 'FEAT-light-banner' }], warnings: [] },
+  });
 
   // 親ディレクトリに node_modules がない独立配置でも動き、LOG_STREAM / LOG_TOKENS 設定下でも JSON を汚さない。
   const standaloneDir = await emptyWorkspace();
@@ -356,6 +466,7 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
     ok: false,
     command: 'check',
     data: {
+      scope: null,
       checked: {
         project: 1,
         features: 1,
@@ -374,6 +485,7 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
           message: expect.any(String),
         },
       ],
+      warnings: [],
     },
   });
 });

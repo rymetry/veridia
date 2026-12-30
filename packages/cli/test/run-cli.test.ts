@@ -109,7 +109,7 @@ test.each([
   },
 );
 
-const USAGE = '使い方: veridia init|check [--json]';
+const USAGE = '使い方: veridia init|check|status [--json]';
 
 test.each([[[]], [['unknown']], [['init', 'extra']], [['']]])(
   'a wrong command is a usage error: %j',
@@ -136,6 +136,65 @@ test.each([[['init', '--unknown']], [['init', '--json=yes']], [['init', '-x']]])
     expect(await readdir(cwd)).toEqual([]);
   },
 );
+
+test.each([
+  [['--json', 'check', '--scope'], /--scope/],
+  [['check', '--scope=', '--json'], /--scope.*FEAT-/],
+  [['check', '--scope', 'REQ-1', '--json'], /--scope.*FEAT-/],
+  [['check', '--scope', 'FEAT-a', '--scope=FEAT-b', '--json'], /--scope.*一度だけ/],
+  [['init', '--scope', 'FEAT-a', '--json'], /Unknown option '--scope'/],
+  [['status', '--scope=FEAT-a', '--json'], /Unknown option '--scope'/],
+  [['--json', 'status', '--scope'], /Unknown option '--scope'/],
+  [['--json', 'init', '--scope', '--json'], /Unknown option '--scope'/],
+  [['check', '--scope', '--scope', '--json'], /--scope/],
+])('an invalid scope is rejected before running the command: %j', async (argv, message) => {
+  const cwd = await emptyWorkspace();
+  expect(await runJson(cwd, ...argv)).toEqual({
+    code: 2,
+    stderr: '',
+    output: {
+      ok: false,
+      command: null,
+      error: { code: 'USAGE', message: expect.stringMatching(message), details: {} },
+    },
+  });
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test.each([
+  [['check', '--', '--json'], /veridia init\|check\|status/],
+  [['check', '--scope', '--json'], /--scope/],
+  [['check', '--scope', '--', '--json'], /--scope/],
+])('tokens used as values or after the terminator do not request JSON: %j', async (argv, error) => {
+  const cwd = await emptyWorkspace();
+  const { code, stdout, stderr } = await run(cwd, ...argv);
+  expect({ code, stdout }).toEqual({ code: 2, stdout: '' });
+  expect(stderr).toMatch(/^USAGE: /);
+  expect(stderr).toMatch(error);
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test.each(['check', 'status'])('%s uses the supplied Git environment to decide whether to persist', async (command) => {
+  const { cwd, env } = await repository();
+  expect(await runCli(['init'], { ...contextFor(cwd), env })).toBe(0);
+  const before = await readdir(cwd);
+  expect(before).not.toContain('.veridia');
+  const exitCode = command === 'check' ? 1 : 0;
+  expect(await runCli([command], contextFor(cwd))).toBe(exitCode);
+  expect(await readdir(cwd)).toEqual(before);
+  expect(await runCli([command], { ...contextFor(cwd), env })).toBe(exitCode);
+  expect(await readdir(join(cwd, '.veridia'))).toContain('index.sqlite');
+});
+
+test('an omitted scope leaves the options of a custom command empty', async () => {
+  const run: Command = async (_, options) => ({
+    exitCode: 0, data: { keys: Object.keys(options!) }, text: '',
+  });
+  const cli = createCli([{ name: 'custom', run }]);
+  const context = contextFor(await emptyWorkspace());
+  expect(await cli(['custom', '--json'], context)).toBe(0);
+  expect(parseLine(context.stdout.text).data).toEqual({ keys: [] });
+});
 
 test('a workspace that cannot be used is a failure with the reason', async () => {
   const cwd = await emptyWorkspace();
