@@ -390,7 +390,8 @@ export function checkScope(scope: string | undefined): string | null {
   return scope;
 }
 
-export function clockTime(now: Date): number {
+export function clockTime(options: CheckOptions | undefined): number {
+  const now = options?.now;
   const nowMs = now instanceof Date ? now.getTime() : NaN;
   if (!Number.isSafeInteger(nowMs)) {
     throw new OperationError('USAGE', '基準時刻が不正です');
@@ -477,7 +478,7 @@ export async function checkWorkspace(
   options: CheckOptions = {},
 ): Promise<CheckResult> {
   const scope = checkScope(options.scope);
-  const nowMs = options.now === undefined ? undefined : clockTime(options.now);
+  const nowMs = options.now === undefined ? undefined : clockTime(options);
   const scan = await scanWorkspace(reader);
   return evaluateWorkspace(scan, scan.files.map(extractFile), { scope, nowMs });
 }

@@ -45,7 +45,7 @@ export async function checkWorkspaceWithIndex(
   cwd: string,
   options: IndexedCheckOptions,
 ): Promise<CheckResult> {
-  const nowMs = clockTime(options?.now);
+  const nowMs = clockTime(options);
   const scope = checkScope(options.scope);
   const { scan, files } = await snapshot(cwd, options);
   return evaluateWorkspace(scan, files, { scope, nowMs });
@@ -55,7 +55,7 @@ export async function queryWorkspaceStatus(
   cwd: string,
   options: IndexedStatusOptions,
 ): Promise<WorkspaceStatus> {
-  const nowMs = clockTime(options?.now);
+  const nowMs = clockTime(options);
   const { scan, files } = await snapshot(cwd, options);
   return summarizeWorkspace(scan, files, nowMs);
 }

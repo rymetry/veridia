@@ -59,7 +59,7 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
 export const runCli = createCli(COMMANDS);
 
 function findCommand(commands: readonly NamedCommand[], argv: readonly string[]) {
-  const allOptions: OptionDefinitions = { ...JSON_OPTION };
+  const allOptions: OptionDefinitions = {};
   for (const { options } of commands) Object.assign(allOptions, options);
   const { positionals } = parseCommandArgs([...argv], allOptions, false);
   const command = commands.find(({ name }) => name === positionals[0]);
