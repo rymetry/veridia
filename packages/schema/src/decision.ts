@@ -102,11 +102,12 @@ const decisionBaseSchema = z.strictObject({
   note: z.optional(nonBlankStringSchema()),
 });
 
-function gateIdKind(gate: unknown): IdKind | undefined {
-  if (gate === 'gate1' || gate === 'gate2' || gate === 'gate1+2') {
-    return GATE_ID_KIND[gate];
-  }
-  return undefined;
+export function isValidDecisionIdForGate(id: string, gate: GateKind): boolean {
+  return isValidId(id, GATE_ID_KIND[gate]);
+}
+
+function isGateKind(gate: unknown): gate is GateKind {
+  return gate === 'gate1' || gate === 'gate2' || gate === 'gate1+2';
 }
 
 function checkDecisionCrossFields(
@@ -114,13 +115,12 @@ function checkDecisionCrossFields(
 ): readonly SchemaProblem[] {
   const problems: SchemaProblem[] = [];
 
-  const expectedKind = gateIdKind(record.gate);
-  if (expectedKind !== undefined) {
-    if (typeof record.id !== 'string' || !isValidId(record.id, expectedKind)) {
+  if (isGateKind(record.gate)) {
+    if (typeof record.id !== 'string' || !isValidDecisionIdForGate(record.id, record.gate)) {
       problems.push({
         code: 'invalid_value',
         pointer: '/id',
-        message: `${expectedPrefixLabel(expectedKind)} で始まる識別子が必要です`,
+        message: `${expectedPrefixLabel(GATE_ID_KIND[record.gate])} で始まる識別子が必要です`,
       });
     }
   } else {

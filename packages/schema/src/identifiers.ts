@@ -39,7 +39,7 @@ export const ID_PREFIXES = {
 const ID_BODY = /^[A-Za-z0-9._-]+$/;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIMESTAMP =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2})(?::(\d{2}))?)$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|([+-])(\d{2})(?::(\d{2}))?)$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 // Unicode White_Space（U+0085 NEL 等を含む）と BOM を空白として扱う。
 const NON_BLANK_CHAR = /[^\p{White_Space}\uFEFF]/u;
@@ -96,13 +96,13 @@ export function isIsoTimestampWithTimezone(value: string): boolean {
   if (match[6] !== undefined && !(Number(match[6]) <= 59)) {
     return false;
   }
-  if (match[7] !== undefined) {
-    const offsetHour = Number(match[8]);
-    const offsetMinute = match[9] === undefined ? 0 : Number(match[9]);
+  if (match[8] !== undefined) {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = match[10] === undefined ? 0 : Number(match[10]);
     if (!(offsetHour <= 23 && offsetMinute <= 59)) {
       return false;
     }
-    if (match[7] === '-' && offsetHour === 0 && offsetMinute === 0) {
+    if (match[8] === '-' && offsetHour === 0 && offsetMinute === 0) {
       return false;
     }
   }
@@ -111,6 +111,27 @@ export function isIsoTimestampWithTimezone(value: string): boolean {
 
 export function isRevisitAt(value: string): boolean {
   return isIsoDate(value) || isIsoTimestampWithTimezone(value);
+}
+
+export function isRevisitAtDue(revisitAt: string, nowMs: number): boolean {
+  if (typeof revisitAt !== 'string' || !isRevisitAt(revisitAt)) {
+    throw new RangeError('再評価期限が正しくありません。');
+  }
+  if (!Number.isSafeInteger(nowMs)) throw new RangeError('基準時刻が正しくありません。');
+
+  const parts = ISO_TIMESTAMP.exec(revisitAt) ?? ISO_DATE.exec(revisitAt)!;
+  const [
+    , year, month, day, hour = '0', minute = '0', second = '0', fraction = '',
+    sign, offsetHour = '0', offsetMinute = '0',
+  ] = parts;
+  // Date.UTC は 0〜99 年に 1900 を加える。
+  const date = new Date(0);
+  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  const milliseconds = Number(fraction.slice(0, 3).padEnd(3, '0'));
+  date.setUTCHours(Number(hour), Number(minute), Number(second), milliseconds);
+  const offset = (Number(offsetHour) * 60 + Number(offsetMinute)) * (sign === '-' ? -1 : 1);
+  const epochMs = date.getTime() - offset * 60_000;
+  return /[1-9]/.test(fraction.slice(3)) ? nowMs > epochMs : nowMs >= epochMs;
 }
 
 export function isSha256Hex(value: string): boolean {

@@ -10,6 +10,7 @@ import { joinPointer, SCHEMA_VERSION, type Parsed, type SchemaProblem } from './
 import {
   computeRiskLevel,
   evaluateRisk,
+  isRiskLevel,
   isRiskScore,
   RISK_LEVELS,
   type RiskLevel,
@@ -139,14 +140,9 @@ const DESIGN_MODE_ENTRY_KEY_SET: ReadonlySet<string> = new Set<string>([
 ]);
 
 const DESIGN_MODE_SET: ReadonlySet<unknown> = new Set<string>(DESIGN_MODES);
-const RISK_LEVEL_SET: ReadonlySet<unknown> = new Set<string>(RISK_LEVELS);
 
 function isDesignMode(value: unknown): value is DesignMode {
   return DESIGN_MODE_SET.has(value);
-}
-
-function isRiskLevel(value: unknown): value is RiskLevel {
-  return RISK_LEVEL_SET.has(value);
 }
 
 const riskScoreSchema: z.ZodMiniType<RiskScore> = z.pipe(

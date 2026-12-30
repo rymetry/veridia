@@ -17,6 +17,7 @@ export {
   isIsoTimestampWithTimezone,
   isNonBlankString,
   isRevisitAt,
+  isRevisitAtDue,
   isSha256Hex,
   isValidId,
   normalizeId,
@@ -27,6 +28,7 @@ export {
   computeRiskLevel,
   evaluateRisk,
   isRiskLevelBelowComputed,
+  isRiskLevel,
   isRiskScore,
   RISK_LEVELS,
   RISK_SCORES,
@@ -133,6 +135,7 @@ export {
 export {
   AUDIT_ROLE,
   DECISION_OUTCOMES,
+  isValidDecisionIdForGate,
   parseDecision,
   type AuditUnresolvedFindings,
   type DecisionAudit,
