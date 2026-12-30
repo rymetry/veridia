@@ -6,12 +6,37 @@ export type Mutant = {
   readonly replacement: string;
   readonly status: string;
   readonly statusReason?: string;
+  readonly rechecked?: true;
   readonly killedBy: readonly string[];
   readonly location: { readonly start: { readonly line: number } };
 };
 export type MutationReport = {
   readonly files: Readonly<Record<string, { readonly mutants: readonly Mutant[] }>>;
 };
+
+/** mutator の JSON では対象外も差分外の再検査も Pending になる。agent の集計は判定対象だけを数える。 */
+export function selectDiff(
+  report: MutationReport,
+  counts: Readonly<Record<string, number>>,
+): MutationReport {
+  if (counts.Pending) throw new Error(`判定対象に Pending が${counts.Pending}件あります。`);
+  const files = Object.entries(report.files).map(([file, { mutants }]) => {
+    const selected = mutants.flatMap((mutant): Mutant[] => {
+      if (mutant.status !== 'Pending') return [mutant];
+      const match = mutant.statusReason?.match(
+        /(?:^|; )Rechecked outside the selection: (\w+)(?:; (.*))?$/s,
+      );
+      if (!match?.[1]) return [];
+      return [{ ...mutant, status: match[1], statusReason: match[2], rechecked: true }];
+    });
+    return [file, { mutants: selected }];
+  });
+  const selected: MutationReport = { files: Object.fromEntries(files) };
+  if (mutantsOf(selected).length !== Object.values(counts).reduce((sum, count) => sum + count, 0)) {
+    throw new Error('mutator の報告で判定対象の件数が一致しません。');
+  }
+  return selected;
+}
 
 /**
  * 期待と比べた結果か、コードが自分で投げたもの。ほかの例外は、誤りを検出したのではなく、偶然落ちただけかもしれない。
@@ -46,8 +71,11 @@ export function findUndecided(
     mutants
       .filter((mutant) => {
         if (['RuntimeError', 'Timeout'].includes(mutant.status)) return true;
+        if (mutant.status !== 'Killed') return false;
+        // 差分外の再検査では JSON の killedBy が空になるため、検出したテストを取り直す。
+        if (mutant.rechecked) return true;
         const errors = errorsOf(mutant, records);
-        return mutant.status === 'Killed' && errors.length > 0 && errors.every(isAccidental);
+        return errors.length > 0 && errors.every(isAccidental);
       })
       .map(({ id }) => ({ file, id })),
   );
