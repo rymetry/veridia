@@ -92,9 +92,9 @@ export function parseIncompleteness(raw: unknown): Parsed<IncompletenessRecord> 
   }
   const data = parsed.value;
   const defeaters =
-    data.defeaters !== undefined && (data.defeaters as readonly string[]).length > 0
-      ? (data.defeaters as readonly string[])
-      : undefined;
+    String(data.defeaters) === ''
+      ? undefined
+      : (data.defeaters as readonly string[] | undefined);
 
   return {
     ok: true,

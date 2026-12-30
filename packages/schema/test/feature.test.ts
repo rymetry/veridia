@@ -1638,33 +1638,15 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
       ]);
     }
+  });
 
-    const directCyclicObj: Record<string, unknown> = {};
-    directCyclicObj.self = directCyclicObj;
-    const cyclicArray: unknown[] = [];
-    cyclicArray.push(cyclicArray);
-    expect(
-      parsePlan({
-        schemaVersion: SCHEMA_VERSION,
-        featureId: 'FEAT-cycle',
-        title: 'cycle',
-        watchPaths: ['src/**'],
-        tailoring: 'light-brief',
-        requirements: [
-          { id: 'REQ-1', summary: 's', risk: directCyclicObj },
-          cyclicArray,
-        ],
-      }).ok,
-    ).toBe(false);
-
-    // 同じ非循環オブジェクト／配列を複数箇所で共有（DAG）しても、スナップショットは1回だけ評価して再利用する。
+  test('memoizes shared plain objects and arrays once without re-evaluating getters and rejects null-prototype arrays', () => {
     let sharedRiskReads = 0;
     const sharedRisk = {
       impact: 5,
       probability: 2,
       get level() {
         sharedRiskReads += 1;
-        if (sharedRiskReads > 1) throw new TypeError('must not re-evaluate shared risk getter');
         return 'Low';
       },
     };
@@ -1696,7 +1678,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       enumerable: true,
       get() {
         sharedArrayReads += 1;
-        if (sharedArrayReads > 1) throw new TypeError('must not re-evaluate shared array getter');
         return 'BAD-REQ';
       },
     });
@@ -1729,5 +1710,56 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { code: 'invalid_value', pointer: '/exploratoryCharters' },
       ]);
     }
+  });
+
+  test('terminates cleanly on cyclic plain objects and arrays', () => {
+    const directCyclicObj: Record<string, unknown> = {};
+    directCyclicObj.self = directCyclicObj;
+    const cyclicArray: unknown[] = [];
+    cyclicArray.push(cyclicArray);
+    expect(
+      parsePlan({
+        schemaVersion: SCHEMA_VERSION,
+        featureId: 'FEAT-cycle',
+        title: 'cycle',
+        watchPaths: ['src/**'],
+        tailoring: 'light-brief',
+        requirements: [
+          { id: 'REQ-1', summary: 's', risk: directCyclicObj },
+          cyclicArray,
+        ],
+      }).ok,
+    ).toBe(false);
+  });
+
+  test('handles deeply nested JSON structures without stack overflow in parsePlan and parseDesign', () => {
+    const deep: unknown = JSON.parse(`${'['.repeat(7200)}1${']'.repeat(7200)}`);
+
+    expect(parsePlan({ schemaVersion: 2, requirements: deep })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'unsupported_schema_version',
+          pointer: '/schemaVersion',
+          message: 'schemaVersion は 1 である必要があります',
+        },
+      ],
+    });
+    expect(parseDesign({ schemaVersion: 2, formalModel: { deep } })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'unsupported_schema_version',
+          pointer: '/schemaVersion',
+          message: 'schemaVersion は 1 である必要があります',
+        },
+      ],
+    });
+
+    const deepFormalModel = parseDesign({
+      schemaVersion: SCHEMA_VERSION,
+      formalModel: { nested: deep },
+    });
+    expect(deepFormalModel.ok).toBe(true);
   });
 });

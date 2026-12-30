@@ -268,13 +268,13 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
       ],
     };
   }
-  const planRecord = snapshotPlainTree(
-    pickKnownKeys(raw, FEATURE_PLAN_KEYS),
-  ) as Readonly<Record<string, unknown>>;
-  const versionProblem = checkSchemaVersion(planRecord);
+  const versionProblem = checkSchemaVersion(raw);
   if (versionProblem !== undefined) {
     return { ok: false, problems: [versionProblem] };
   }
+  const planRecord = snapshotPlainTree(
+    pickKnownKeys(raw, FEATURE_PLAN_KEYS),
+  ) as Readonly<Record<string, unknown>>;
 
   const unknownKeyProblems = findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET);
   const parsed = featurePlanSchema.safeParse(planRecord);
@@ -675,13 +675,13 @@ export function parseDesign(raw: unknown): Parsed<FeatureDesign> {
       ],
     };
   }
-  const designRecord = snapshotPlainTree(
-    pickKnownKeys(raw, ['schemaVersion', ...FEATURE_DESIGN_KEYS]),
-  ) as Readonly<Record<string, unknown>>;
-  const versionProblem = checkSchemaVersion(designRecord);
+  const versionProblem = checkSchemaVersion(raw);
   if (versionProblem !== undefined) {
     return { ok: false, problems: [versionProblem] };
   }
+  const designRecord = snapshotPlainTree(
+    pickKnownKeys(raw, FEATURE_DESIGN_KEYS),
+  ) as Readonly<Record<string, unknown>>;
 
   const problems: SchemaProblem[] = [...findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET)];
   const designModes = parseDesignModes(designRecord.designModes, problems);

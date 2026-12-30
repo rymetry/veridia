@@ -1,13 +1,13 @@
 import { TextDecoder } from 'node:util';
 import {
   Composer,
-  CST,
   isAlias,
   isScalar,
   isSeq,
   LineCounter,
   Parser,
   Scalar,
+  type CST,
   type Document,
   type ParsedNode,
   type YAMLError,
@@ -37,7 +37,7 @@ type DecodeResult =
 
 type WalkResult =
   | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly line: number; readonly message: string };
+  | { readonly ok: false; readonly offset: number; readonly message: string };
 
 type WalkContext = {
   readonly doc: Document.Parsed;
@@ -46,7 +46,7 @@ type WalkContext = {
   readonly strictInteger: ((pointer: string) => boolean) | undefined;
   readonly activeAnchors: Set<ParsedNode>;
   aliasExpansions: number;
-  rootAliasLine: number | null;
+  rootAliasOffset: number | null;
 };
 
 const MAX_ALIAS_EXPANSIONS = 100;
@@ -62,9 +62,11 @@ const MAX_SAFE_INTEGER_LENGTH = BigInt(MAX_SAFE_INTEGER_DIGITS.length);
 const PLAIN_NULL_KEY = /^(?:~|[Nn]ull|NULL)?$/;
 const YAML_DIRECTIVE = /^%YAML(?:[ \t]|$)/;
 const TAG_DIRECTIVE = /^%TAG(?:[ \t]|$)/;
-// YAML 1.2.2 §5.1 (c-printable) に含まれない生の制御文字と非文字を拒否する。
-const DISALLOWED_YAML_CHAR =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F\uFFFE\uFFFF]/;
+// YAML 1.2.2 §5.1・§5.2 に従い、引用符内（nb-json）は生 C0 制御文字のみ拒否し、
+// 引用符外（c-printable - c-byte-order-mark）は DEL・C1（NEL 除く）・BOM・非文字も拒否する。
+const DISALLOWED_QUOTED_CHAR = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;
+const DISALLOWED_UNQUOTED_CHAR =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F\uFEFF\uFFFE\uFFFF]/;
 const FRONTMATTER_OPEN = /^---\n/;
 const FRONTMATTER_IMMEDIATE_CLOSE = /^---(?:\n|$)/;
 const FRONTMATTER_CLOSE = /\n---(?:\n|$)/;
@@ -120,40 +122,16 @@ function escapePointerSegment(segment: string): string {
   return segment.replaceAll('~', '~0').replaceAll('/', '~1');
 }
 
-function findDisallowedChar(text: string): TextYamlParseResult | null {
-  const match = DISALLOWED_YAML_CHAR.exec(text);
-  if (match === null) return null;
-  const line = text.slice(0, match.index).split('\n').length;
-  return {
-    ok: false,
-    line,
-    message: 'YAML 1.2 で許可されていない制御文字が含まれています',
-  };
-}
-
 type LocatedFailure = {
   readonly offset: number;
   readonly message: string;
 };
 
-function findForbiddenDirective(tokens: readonly CST.Token[]): LocatedFailure | null {
-  for (const token of tokens) {
-    if (token.type !== 'directive') continue;
-    if (YAML_DIRECTIVE.test(token.source)) {
-      return {
-        offset: token.offset,
-        message: '%YAML ディレクティブは許可されていません',
-      };
-    }
-    if (TAG_DIRECTIVE.test(token.source)) {
-      return {
-        offset: token.offset,
-        message: '%TAG ディレクティブは許可されていません',
-      };
-    }
-  }
-  return null;
-}
+type CstScanResult = {
+  readonly disallowedChar: LocatedFailure | null;
+  readonly forbiddenDirective: LocatedFailure | null;
+  readonly explicitTag: LocatedFailure | null;
+};
 
 function earliestFailure(
   ...candidates: readonly (LocatedFailure | null)[]
@@ -167,23 +145,103 @@ function earliestFailure(
   return first;
 }
 
-function findExplicitTag(tokens: readonly CST.Token[]): LocatedFailure | null {
-  let found: CST.SourceToken | undefined;
-  for (const token of tokens) {
-    if (token.type !== 'document') continue;
-    CST.visit(token, (item) => {
-      const sources = item.sep === undefined ? item.start : [...item.start, ...item.sep];
-      found = sources.find((source) => source.type === 'tag');
-      if (found !== undefined) return CST.visit.BREAK;
-    });
-    if (found !== undefined) {
-      return {
-        offset: found.offset,
+function recordDisallowedChar(
+  current: LocatedFailure | null,
+  source: string,
+  baseOffset: number,
+  pattern: RegExp,
+): LocatedFailure | null {
+  const match = pattern.exec(source);
+  if (match === null) return current;
+  return earliestFailure(current, {
+    offset: baseOffset + match.index,
+    message: 'YAML 1.2 で許可されていない制御文字が含まれています',
+  });
+}
+
+function scanCst(tokens: readonly CST.Token[]): CstScanResult {
+  let disallowedChar: LocatedFailure | null = null;
+  let forbiddenDirective: LocatedFailure | null = null;
+  let explicitTag: LocatedFailure | null = null;
+
+  const queue: CST.Token[] = [...tokens];
+  for (const token of queue) {
+    if (token.type === 'document') {
+      queue.push(...token.start);
+      if (token.value !== undefined) queue.push(token.value);
+      if (token.end !== undefined) queue.push(...token.end);
+      continue;
+    }
+    if (
+      token.type === 'block-map' ||
+      token.type === 'block-seq' ||
+      token.type === 'flow-collection'
+    ) {
+      for (const item of token.items) {
+        queue.push(...item.start);
+        if (item.key !== undefined && item.key !== null) queue.push(item.key);
+        if (item.sep !== undefined) queue.push(...item.sep);
+        if (item.value !== undefined) queue.push(item.value);
+      }
+      if (token.type === 'flow-collection') {
+        queue.push(...token.end);
+      }
+      continue;
+    }
+    if (token.type === 'block-scalar') {
+      let sourceOffset = token.offset;
+      for (const prop of token.props) {
+        queue.push(prop);
+        sourceOffset += (prop as CST.SourceToken).source.length;
+      }
+      disallowedChar = recordDisallowedChar(
+        disallowedChar,
+        token.source,
+        sourceOffset,
+        DISALLOWED_UNQUOTED_CHAR,
+      );
+      continue;
+    }
+    if (token.type === 'single-quoted-scalar' || token.type === 'double-quoted-scalar') {
+      disallowedChar = recordDisallowedChar(
+        disallowedChar,
+        token.source,
+        token.offset,
+        DISALLOWED_QUOTED_CHAR,
+      );
+      if (token.end !== undefined) queue.push(...token.end);
+      continue;
+    }
+    if (token.type === 'directive') {
+      if (YAML_DIRECTIVE.test(token.source)) {
+        forbiddenDirective = earliestFailure(forbiddenDirective, {
+          offset: token.offset,
+          message: '%YAML ディレクティブは許可されていません',
+        });
+      } else if (TAG_DIRECTIVE.test(token.source)) {
+        forbiddenDirective = earliestFailure(forbiddenDirective, {
+          offset: token.offset,
+          message: '%TAG ディレクティブは許可されていません',
+        });
+      }
+    } else if (token.type === 'tag') {
+      explicitTag = earliestFailure(explicitTag, {
+        offset: token.offset,
         message: '明示的なタグは許可されていません',
-      };
+      });
+    }
+    disallowedChar = recordDisallowedChar(
+      disallowedChar,
+      token.source,
+      token.offset,
+      DISALLOWED_UNQUOTED_CHAR,
+    );
+    if ('end' in token && token.end !== undefined) {
+      queue.push(...token.end);
     }
   }
-  return null;
+
+  return { disallowedChar, forbiddenDirective, explicitTag };
 }
 
 function formatYamlIssue(issue: YAMLError | YAMLWarning): string {
@@ -218,38 +276,38 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
     return { ok: true, value: null };
   }
   if (isAlias(node)) {
-    const aliasLine = nodeLine(node, ctx.lineCounter);
+    const aliasOffset = node.range[0];
     // Composer が構築した Document.Parsed 内のアンカー参照先は常に ParsedNode である。
     const target = node.resolve(ctx.doc) as ParsedNode | undefined;
     if (target === undefined) {
       return {
         ok: false,
-        line: aliasLine,
+        offset: aliasOffset,
         message: '未定義のエイリアスは参照できません',
       };
     }
     if (ctx.activeAnchors.has(target)) {
       return {
         ok: false,
-        line: aliasLine,
+        offset: aliasOffset,
         message: '循環エイリアスは許可されていません',
       };
     }
     ctx.aliasExpansions += 1;
-    const reportLine = ctx.rootAliasLine ?? aliasLine;
+    const reportOffset = ctx.rootAliasOffset ?? aliasOffset;
     if (ctx.aliasExpansions > MAX_ALIAS_EXPANSIONS) {
       return {
         ok: false,
-        line: reportLine,
+        offset: reportOffset,
         message: `エイリアスの展開回数が上限（${MAX_ALIAS_EXPANSIONS}）を超えました`,
       };
     }
-    const previousRootAliasLine = ctx.rootAliasLine;
-    if (previousRootAliasLine === null) {
-      ctx.rootAliasLine = aliasLine;
+    const previousRootAliasOffset = ctx.rootAliasOffset;
+    if (previousRootAliasOffset === null) {
+      ctx.rootAliasOffset = aliasOffset;
     }
     const expanded = walkNode(target, pointer, ctx);
-    ctx.rootAliasLine = previousRootAliasLine;
+    ctx.rootAliasOffset = previousRootAliasOffset;
     return expanded;
   }
   if (isScalar(node)) {
@@ -289,7 +347,7 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
       if (keyNode.type === Scalar.PLAIN && PLAIN_NULL_KEY.test(keyNode.source)) {
         return {
           ok: false,
-          line: entryLine,
+          offset: keyNode.range[0],
           message: '空または null のマッピングキーは許可されていません',
         };
       }
@@ -315,45 +373,63 @@ function parseYamlText(
   text: string,
   options?: YamlParseOptions,
 ): TextYamlParseResult {
-  const disallowedChar = findDisallowedChar(text);
-  if (disallowedChar !== null) return disallowedChar;
-
   const lineCounter = new LineCounter();
   const tokens = Array.from(new Parser(lineCounter.addNewLine).parse(text));
   const composer = new Composer({
     stringKeys: true,
+    resolveKnownTags: false,
   });
-  const docs = Array.from(composer.compose(tokens));
+  const docs = Array.from(composer.compose(tokens, true, text.length));
+  const errors: YAMLError[] = [];
+  const warnings: YAMLWarning[] = [];
+  let lines: Map<string, number> | null = null;
+  let walkResult: WalkResult | null = null;
 
-  if (docs.length === 0) {
-    const streamInfo = composer.streamInfo();
-    const firstFailure = earliestFailure(
-      findForbiddenDirective(tokens),
-      firstYamlIssue(streamInfo.errors, streamInfo.warnings),
-    );
-    if (firstFailure !== null) {
-      return {
-        ok: false,
-        line: offsetToLine(lineCounter, firstFailure.offset),
-        message: firstFailure.message,
-      };
+  for (const firstDoc of docs.slice(0, 1)) {
+    errors.push(...firstDoc.errors);
+    warnings.push(...firstDoc.warnings);
+    if (
+      errors.length === 0 &&
+      firstDoc.contents !== null &&
+      !isEmptyScalar(firstDoc.contents)
+    ) {
+      lines = new Map<string, number>();
+      lines.set('', nodeLine(firstDoc.contents, lineCounter));
+      walkResult = walkNode(firstDoc.contents, '', {
+        doc: firstDoc,
+        lineCounter,
+        lines,
+        strictInteger: options?.strictInteger,
+        activeAnchors: new Set<ParsedNode>(),
+        aliasExpansions: 0,
+        rootAliasOffset: null,
+      });
     }
-    return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
-  const [doc, secondDoc] = docs;
-  if (secondDoc !== undefined) {
-    return {
-      ok: false,
-      line: offsetToLine(lineCounter, secondDoc.range[0]),
-      message: '複数の YAML ドキュメントは許可されていません',
-    };
-  }
+  const cst = scanCst(tokens);
+  const secondDoc = docs[1];
+  const secondDocFailure: LocatedFailure | null =
+    secondDoc === undefined
+      ? null
+      : {
+          offset: secondDoc.range[0],
+          message: '複数の YAML ドキュメントは許可されていません',
+        };
+  const yamlIssue = firstYamlIssue(errors, warnings);
+
+  const walkFailure: LocatedFailure | null =
+    walkResult !== null && !walkResult.ok
+      ? { offset: walkResult.offset, message: walkResult.message }
+      : null;
 
   const firstFailure = earliestFailure(
-    findForbiddenDirective(tokens),
-    findExplicitTag(tokens),
-    firstYamlIssue(doc!.errors, doc!.warnings),
+    cst.disallowedChar,
+    cst.forbiddenDirective,
+    cst.explicitTag,
+    secondDocFailure,
+    yamlIssue,
+    walkFailure,
   );
   if (firstFailure !== null) {
     return {
@@ -363,23 +439,9 @@ function parseYamlText(
     };
   }
 
-  if (doc!.contents === null || isEmptyScalar(doc!.contents)) {
+  if (walkResult === null || !walkResult.ok || lines === null) {
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
-
-  const lines = new Map<string, number>();
-  lines.set('', nodeLine(doc!.contents, lineCounter));
-
-  const walkResult = walkNode(doc!.contents, '', {
-    doc: doc!,
-    lineCounter,
-    lines,
-    strictInteger: options?.strictInteger,
-    activeAnchors: new Set<ParsedNode>(),
-    aliasExpansions: 0,
-    rootAliasLine: null,
-  });
-  if (!walkResult.ok) return walkResult;
 
   return {
     ok: true,

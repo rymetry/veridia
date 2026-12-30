@@ -145,7 +145,7 @@ const STRICT_INTEGER_YAML_OPTIONS = {
 } as const;
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return Object.prototype.toString.call(value) === '[object Object]';
 }
 
 function isDesignMode(value: unknown): value is DesignMode {
@@ -966,7 +966,7 @@ function judgeCrossReferences(
   for (const doc of loaded.decisions) {
     const ownerFeatureId = ownerFeatureIdOf(doc.raw);
     checkScalarRef(doc.raw.feature, 'feature', 'feature', undefined, doc, '/feature');
-    if (doc.raw.gate === 'gate2') {
+    if (doc.raw.gate !== 'gate1' && doc.raw.gate !== 'gate1+2') {
       checkScalarRef(
         doc.raw.prerequisiteDecisionId,
         'decisionGate1',

@@ -27,7 +27,7 @@ interface RelativeProblem {
 }
 
 export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (Object.prototype.toString.call(value) !== '[object Object]') return false;
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
@@ -36,34 +36,53 @@ export function isPlainArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype;
 }
 
-export function snapshotPlainTree(
-  value: unknown,
-  seen = new Map<object, unknown>(),
-): unknown {
-  if (isPlainArray(value)) {
-    const existing = seen.get(value);
-    if (existing !== undefined) return existing;
-    const copied: unknown[] = [];
-    seen.set(value, copied);
-    for (const index of Array(value.length).keys()) {
-      copied.push(snapshotPlainTree(value[index], seen));
+export function snapshotPlainTree(root: unknown): unknown {
+  const seen = new Map<object, unknown>();
+  const queue: Array<
+    | { readonly kind: 'array'; readonly source: readonly unknown[]; readonly target: unknown[] }
+    | {
+        readonly kind: 'record';
+        readonly source: Readonly<Record<string, unknown>>;
+        readonly target: Record<string, unknown>;
+      }
+  > = [];
+
+  const materialize = (value: unknown): unknown => {
+    if (isPlainArray(value)) {
+      const existing = seen.get(value);
+      if (existing !== undefined) return existing;
+      const copied: unknown[] = [];
+      seen.set(value, copied);
+      queue.push({ kind: 'array', source: value, target: copied });
+      return copied;
     }
-    return copied;
-  }
-  if (isPlainRecord(value)) {
-    const existing = seen.get(value);
-    if (existing !== undefined) return existing;
-    const copied: Record<string, unknown> = {};
-    seen.set(value, copied);
-    for (const key of Object.keys(value)) {
-      Object.defineProperty(copied, key, {
-        value: snapshotPlainTree(value[key], seen),
-        enumerable: true,
-      });
+    if (isPlainRecord(value)) {
+      const existing = seen.get(value);
+      if (existing !== undefined) return existing;
+      const copied: Record<string, unknown> = {};
+      seen.set(value, copied);
+      queue.push({ kind: 'record', source: value, target: copied });
+      return copied;
     }
-    return copied;
+    return value;
+  };
+
+  const result = materialize(root);
+  for (const frame of queue) {
+    if (frame.kind === 'array') {
+      for (const index of Array(frame.source.length).keys()) {
+        frame.target.push(materialize(frame.source[index]));
+      }
+    } else {
+      for (const key of Object.keys(frame.source)) {
+        Object.defineProperty(frame.target, key, {
+          value: materialize(frame.source[key]),
+          enumerable: true,
+        });
+      }
+    }
   }
-  return value;
+  return result;
 }
 
 export function strictPlainObject<Shape extends z.core.$ZodShape>(shape: Shape) {
@@ -191,11 +210,11 @@ export function parseWithVersionedSchema<T>(
       ],
     };
   }
-  const record = snapshotPlainTree(raw) as Readonly<Record<string, unknown>>;
-  const versionProblem = checkSchemaVersion(record);
+  const versionProblem = checkSchemaVersion(raw);
   if (versionProblem !== undefined) {
     return { ok: false, problems: [versionProblem] };
   }
+  const record = snapshotPlainTree(raw) as Readonly<Record<string, unknown>>;
   const parsed = schema.safeParse(record);
   if (!parsed.success) {
     // Zod は項目レベルの型エラーがあるとオブジェクトレベルの superRefine を実行しないため、失敗時も独立した横断検査を実行する。

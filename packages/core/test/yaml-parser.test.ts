@@ -512,11 +512,71 @@ describe('parseYamlBytes: rejections', () => {
       message: '%YAML ディレクティブは許可されていません',
     });
 
+    const earlierDupBeforeSecondDoc = parseYamlBytes(toBytes('a: 1\na: 2\n---\nb: 3\n'));
+    expect(earlierDupBeforeSecondDoc).toEqual({
+      ok: false,
+      line: 2,
+      message: 'マッピングのキーが重複しています',
+    });
+
+    const earlierUndefinedAliasBeforeTag = parseYamlBytes(toBytes('a: *missing\nb: !!str x\n'));
+    expect(earlierUndefinedAliasBeforeTag).toEqual({
+      ok: false,
+      line: 1,
+      message: '未定義のエイリアスは参照できません',
+    });
+
+    const earlierUndefinedAliasBeforeSecondDoc = parseYamlBytes(
+      toBytes('a: *missing\n---\nb: 2\n'),
+    );
+    expect(earlierUndefinedAliasBeforeSecondDoc).toEqual({
+      ok: false,
+      line: 1,
+      message: '未定義のエイリアスは参照できません',
+    });
+
+    const earlierSecondDocBeforeTag = parseYamlBytes(toBytes('a: 1\n---\nb: !!str x\n'));
+    expect(earlierSecondDocBeforeTag).toEqual({
+      ok: false,
+      line: 2,
+      message: '複数の YAML ドキュメントは許可されていません',
+    });
+
+    const earlierUndefinedAliasBeforeBrokenSecondDoc = parseYamlBytes(
+      toBytes('a: *missing\n---\n[1, 2\n'),
+    );
+    expect(earlierUndefinedAliasBeforeBrokenSecondDoc).toEqual({
+      ok: false,
+      line: 1,
+      message: '未定義のエイリアスは参照できません',
+    });
+
     const sameOffsetErrors = parseYamlBytes(toBytes('a: [1,\n2]\n'));
     expect(sameOffsetErrors).toEqual({
       ok: false,
       line: 2,
       message: 'YAML 構文エラー（BAD_INDENT）',
+    });
+  });
+
+  test('reports document syntax errors without running semantic AST walk on broken document', () => {
+    const syntaxErrorInFirstDocSkipsSemanticWalk = parseYamlBytes(
+      toBytes('a: *missing\nb: 1\nb: 2\n'),
+    );
+    expect(syntaxErrorInFirstDocSkipsSemanticWalk).toEqual({
+      ok: false,
+      line: 3,
+      message: 'マッピングのキーが重複しています',
+    });
+  });
+
+  test('returns yaml_syntax without stack overflow on deeply nested YAML (depth = 7200)', () => {
+    const deep = `schemaVersion: 1\nextra: ${'['.repeat(7200)}1${']'.repeat(7200)}\n`;
+    const result = parseYamlBytes(toBytes(deep));
+    expect(result).toEqual({
+      ok: false,
+      line: 2,
+      message: 'YAML 構文エラー（RESOURCE_EXHAUSTION）',
     });
   });
 
@@ -646,6 +706,13 @@ process.stdout.write(JSON.stringify(results));`,
 
     const undefAlias = parseYamlBytes(toBytes('a: *SECRET_ALIAS\n'));
     expect(undefAlias).toEqual({
+      ok: false,
+      line: 1,
+      message: '未定義のエイリアスは参照できません',
+    });
+
+    const aliasBeforeSetTag = parseYamlBytes(toBytes('a: *missing\nb: !!set\n  x: 1\n'));
+    expect(aliasBeforeSetTag).toEqual({
       ok: false,
       line: 1,
       message: '未定義のエイリアスは参照できません',
@@ -933,28 +1000,66 @@ describe('parseFrontmatterBytes', () => {
   });
 
   test.each([
-    ['raw NUL on line 1', 'title: "a\u0000b"\n', 1],
-    ['raw BEL on line 2', 'a: 1\nb: "a\u0007b"\n', 2],
-    ['raw BS', 'a: "x\u0008y"\n', 1],
-    ['raw VT', 'a: "x\u000by"\n', 1],
-    ['raw FF', 'a: "x\u000cy"\n', 1],
-    ['raw ESC', 'a: "x\u001by"\n', 1],
-    ['raw US', 'a: "x\u001fy"\n', 1],
-    ['raw DEL', 'a: "x\u007fy"\n', 1],
-    ['raw C1 0x80', 'a: "x\u0080y"\n', 1],
-    ['raw C1 0x84', 'a: "x\u0084y"\n', 1],
-    ['raw C1 0x86', 'a: "x\u0086y"\n', 1],
-    ['raw C1 CSI 0x9B', 'a: "x\u009by"\n', 1],
-    ['raw C1 0x9F', 'a: "x\u009fy"\n', 1],
-    ['raw non-character U+FFFE', 'a: "x\ufffey"\n', 1],
-    ['raw non-character U+FFFF', 'a: "x\uffffy"\n', 1],
-  ])('rejects disallowed raw YAML 1.2.2 control characters (%s)', (_, yaml, expectedLine) => {
+    ['raw NUL in double quotes on line 1', 'title: "a\u0000b"\n', 1],
+    ['raw BEL in double quotes on line 2', 'a: 1\nb: "a\u0007b"\n', 2],
+    ['raw BS in single quotes', "a: 'x\u0008y'\n", 1],
+    ['raw VT in double quotes', 'a: "x\u000by"\n', 1],
+    ['raw FF in double quotes', 'a: "x\u000cy"\n', 1],
+    ['raw ESC in double quotes', 'a: "x\u001by"\n', 1],
+    ['raw US in double quotes', 'a: "x\u001fy"\n', 1],
+    ['raw DEL in plain scalar', 'a: x\u007fy\n', 1],
+    ['raw C1 0x80 in plain scalar', 'a: x\u0080y\n', 1],
+    ['raw C1 0x81 in block scalar', 'a: |\n  x\u0081y\n', 2],
+    ['raw C1 0x84 in plain scalar', 'a: x\u0084y\n', 1],
+    ['raw C1 0x86 in plain scalar', 'a: x\u0086y\n', 1],
+    ['raw C1 CSI 0x9B in comment', 'a: 1 # x\u009by\n', 1],
+    ['raw C1 0x9F in plain scalar', 'a: x\u009fy\n', 1],
+    ['raw BOM in plain scalar', 'title: a\uFEFFb\n', 1],
+    ['raw BOM in block scalar on line 3', 'title: |\n  ok\n  a\uFEFFb\n', 3],
+    ['raw BOM in block scalar header comment', 'title: | # hdr\uFEFF\n  ok\n', 1],
+    ['raw BOM after quoted scalar in comment', 'title: "ok" # c\uFEFF\n', 1],
+    ['raw BOM after flow collection in comment', 'items: [1] # c\uFEFF\n', 1],
+    ['raw BOM in trailing document comment', 'a: 1\n# c\uFEFF\n', 2],
+    ['second BOM after stream-start BOM', '\uFEFF\uFEFFa: 1\n', 1],
+    ['raw non-character U+FFFE in plain scalar', 'a: x\ufffey\n', 1],
+    ['raw non-character U+FFFF in block scalar', 'a: |\n  x\uffffy\n', 2],
+  ])('rejects disallowed raw YAML 1.2.2 characters outside allowed positions (%s)', (_, yaml, expectedLine) => {
     const result = parseYamlBytes(toBytes(yaml));
     expect(result).toEqual({
       ok: false,
       line: expectedLine,
       message: expect.stringContaining('制御文字'),
     });
+  });
+
+  test('allows YAML 1.2.2 §5.1 nb-json characters inside quoted scalars and stream-start BOM', () => {
+    const yaml = [
+      '\uFEFFdqDel: "a\u007fb"',
+      'dqC1: "a\u0081b"',
+      'dqBom: "a\uFEFFb"',
+      'dqNonChar: "a\ufffeb"',
+      "sqDel: 'a\u007fb'",
+      "sqC1: 'a\u0081b'",
+      "sqBom: 'a\uFEFFb'",
+      '',
+    ].join('\n');
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.document.value).toEqual({
+      dqDel: 'a\u007fb',
+      dqC1: 'a\u0081b',
+      dqBom: 'a\uFEFFb',
+      dqNonChar: 'a\ufffeb',
+      sqDel: 'a\u007fb',
+      sqC1: 'a\u0081b',
+      sqBom: 'a\uFEFFb',
+    });
+  });
+
+  test('handles explicit empty key in block map during CST scanning', () => {
+    const result = parseYamlBytes(toBytes('?\n: 1\n'));
+    expect(result.ok).toBe(false);
   });
 
   test('allows empty quoted root scalar as empty string rather than empty document', () => {
@@ -1056,6 +1161,8 @@ describe('parseFrontmatterBytes', () => {
     ['huge exponent 1e9999999999', '1e9999999999', false],
     ['hex unsafe 2^53', '0x20000000000000', false],
     ['octal unsafe', '0o400000000000000000', false],
+    ['leading space before hex', ' 0x5', false],
+    ['trailing space after hex', '0x5 ', false],
     ['leading garbage before hex', 'x0x5', false],
     ['trailing garbage after hex', '0x5g', false],
     ['leading garbage before decimal', 'a1', false],

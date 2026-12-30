@@ -4250,6 +4250,99 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
     ]);
   });
 
+  test('continues checking other files when one YAML file exceeds nesting depth (depth = 7200)', async () => {
+    const deepFeature = `schemaVersion: 1\nextra: ${'['.repeat(7200)}1${']'.repeat(7200)}\n`;
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': deepFeature,
+        'qa/features/b.yaml': [
+          'schemaVersion: 1',
+          'featureId: FEAT-b',
+          'title: high risk in light-brief',
+          'watchPaths: [src/b/**]',
+          'tailoring: light-brief',
+          'requirements:',
+          '  - id: REQ-b1',
+          '    summary: high risk',
+          '    risk: { impact: 5, probability: 2 }',
+          '',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      { code: 'yaml_syntax', path: 'qa/features/a.yaml', line: 2, pointer: '' },
+      {
+        code: 'light_brief_with_high_risk',
+        path: 'qa/features/b.yaml',
+        line: 5,
+        pointer: '/tailoring',
+      },
+    ]);
+  });
+
+  test('checks prerequisiteDecisionId references even when gate value has a typo (not gate1 / gate1+2)', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': lightFeature('FEAT-a', ['REQ-a1']),
+        'qa/decisions/GATE2-typo.yaml': [
+          'schemaVersion: 1',
+          'id: GATE2-typo',
+          'gate: gate22',
+          'feature: FEAT-a',
+          'outcome: rejected',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+          'prerequisiteDecisionId: GATE1-missing',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE2-typo-no-prereq.yaml': [
+          'schemaVersion: 1',
+          'id: GATE2-typo-no-prereq',
+          'gate: gate22',
+          'feature: FEAT-a',
+          'outcome: rejected',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE12-extra-prereq.yaml': [
+          'schemaVersion: 1',
+          'id: GATE12-extra-prereq',
+          'gate: gate1+2',
+          'feature: FEAT-a',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+          'prerequisiteDecisionId: GATE1-missing',
+          '',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE12-extra-prereq.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+      { code: 'invalid_value', path: 'qa/decisions/GATE2-typo-no-prereq.yaml', line: 3, pointer: '/gate' },
+      { code: 'invalid_value', path: 'qa/decisions/GATE2-typo.yaml', line: 3, pointer: '/gate' },
+      {
+        code: 'undefined_reference',
+        path: 'qa/decisions/GATE2-typo.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+    ]);
+  });
+
   test('L-R3-3 and L-R3-4: omits foreign_reference when target feature is missing and requires gate === gate1 for prerequisiteDecisionId', async () => {
     const result = await checkWorkspace(
       memoryReader({

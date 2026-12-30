@@ -449,4 +449,72 @@ describe('parseProject', () => {
       ],
     });
   });
+
+  test('memoizes shared plain objects and arrays once without re-evaluating getters', () => {
+    let sharedEnvReads = 0;
+    const sharedEnv = {
+      get key() {
+        sharedEnvReads += 1;
+        return 'staging';
+      },
+      urls: ['https://staging.example.com'],
+    };
+    const duplicateSharedEnv = parseProject({
+      ...validProject(),
+      allowedEnvironments: [sharedEnv, sharedEnv],
+    });
+    expect(sharedEnvReads).toBe(1);
+    expect(duplicateSharedEnv).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/1/key',
+          message: '環境キーが重複しています',
+        },
+      ],
+    });
+
+    let sharedUrlReads = 0;
+    const sharedUrls: unknown[] = ['https://shared.example.com'];
+    Object.defineProperty(sharedUrls, 0, {
+      enumerable: true,
+      get() {
+        sharedUrlReads += 1;
+        return 'https://shared.example.com';
+      },
+    });
+    const sharedUrlsResult = parseProject({
+      ...validProject(),
+      allowedEnvironments: [
+        { key: 'staging', urls: sharedUrls },
+        { key: 'preview', urls: sharedUrls },
+      ],
+    });
+    expect(sharedUrlReads).toBe(1);
+    expect(sharedUrlsResult.ok).toBe(true);
+  });
+
+  test('checks schemaVersion before snapshotting and handles deeply nested JSON without stack overflow', () => {
+    const deep: unknown = JSON.parse(`${'['.repeat(7200)}1${']'.repeat(7200)}`);
+
+    expect(parseProject({ schemaVersion: 2, detail: deep })).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'unsupported_schema_version',
+          pointer: '/schemaVersion',
+          message: 'schemaVersion は 1 である必要があります',
+        },
+      ],
+    });
+
+    const deepUnknownKey = parseProject({ ...validProject(), detail: deep });
+    expect(deepUnknownKey.ok).toBe(false);
+    if (!deepUnknownKey.ok) {
+      expect(deepUnknownKey.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'unknown_key', pointer: '/detail' },
+      ]);
+    }
+  });
 });
