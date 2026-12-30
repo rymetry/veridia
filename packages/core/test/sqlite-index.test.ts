@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
+import { checkWorkspace } from '../src/check-workspace.ts';
 import { openArtifactReader } from '../src/artifact-store.ts';
 import {
   checkWorkspaceWithIndex,
@@ -50,14 +51,14 @@ function database<T>(root: string, action: (db: DatabaseSync) => T): T {
   }
 }
 
-function rowSeal(db: DatabaseSync, path: string): string {
+function rowSeal(db: DatabaseSync, path: string, version = '2'): string {
   const row = db.prepare('SELECT * FROM files WHERE path=?').get(path)!;
   delete row.seal_sha256;
   const statement = db.prepare('SELECT * FROM definitions WHERE path=? ORDER BY ordinal');
   statement.setReadBigInts(true);
   const definitions = statement.all(path);
   const edges = db.prepare('SELECT * FROM trace_edges WHERE source_path=? ORDER BY ordinal').all(path);
-  return hash(JSON.stringify(['1', { file: row, definitions, edges }],
+  return hash(JSON.stringify([version, { file: row, definitions, edges }],
     (_, value) => typeof value === 'bigint' ? Number(value) : value));
 }
 
@@ -78,7 +79,7 @@ async function expectPublished(root: string): Promise<void> {
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
     expect(db.prepare('PRAGMA integrity_check(1)').get()).toEqual({ integrity_check: 'ok' });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '1' }]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '2' }]);
     const schema = db.prepare("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name");
     expect(schema.all().map(({ name }) => name)).toEqual([
       'definitions', 'files', 'idx_definitions_feature', 'idx_definitions_id',
@@ -159,7 +160,7 @@ test('cold and warm reads keep sealed file facts and recompute time-dependent wa
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
   await expectPublished(root);
   const path = join(root, INDEX);
-  const inode = (await stat(path)).ino;
+  const inode = (await stat(path, { bigint: true })).ino;
   const observer = new DatabaseSync(path);
   try {
     const version = observer.prepare('PRAGMA data_version').get();
@@ -170,7 +171,7 @@ test('cold and warm reads keep sealed file facts and recompute time-dependent wa
     const expected = await checkWorkspaceWithIndex(root, { now, reader });
     await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
     expect(observer.prepare('PRAGMA data_version').get()).toEqual(version);
-    expect((await stat(path)).ino).toBe(inode);
+    expect((await stat(path, { bigint: true })).ino).toBe(inode);
   } finally {
     observer.close();
   }
@@ -180,15 +181,22 @@ test('cold and warm reads keep sealed file facts and recompute time-dependent wa
   ].join('\n') });
   for (const run of [queryWorkspaceStatus, checkWorkspaceWithIndex]) {
     await expect(run(root, { now: new Date(now.getTime() - 1) })).resolves.toMatchObject({ warnings: [] });
-    await expect(run(root, { now })).resolves.toMatchObject({ warnings: [{ id: 'INC-1' }] });
+    for (const offset of [0, 1]) {
+      const result = await run(root, { now: new Date(now.getTime() + offset) });
+      expect(result.warnings).toEqual([{
+        code: 'revisit_at_due', id: 'INC-1', feature: 'FEAT-Pay', status: 'proposed',
+        revisitAt: '2027-01-15', path: 'qa/incompleteness/INC-1.yaml', line: 5,
+        pointer: '/revisitAt', message: '再評価期限に達しました',
+      }]);
+    }
   }
-  expect((await stat(path)).ino).toBe(inode);
+  expect((await stat(path, { bigint: true })).ino).toBe(inode);
 });
 
 test('same-size edits, additions, deletions and removal of qa are synchronized in place', async () => {
   const root = await workspaceWith(sources);
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
-  const inode = (await stat(join(root, INDEX))).ino;
+  const inode = (await stat(join(root, INDEX), { bigint: true })).ino;
   const next = feature.replace('REQ-1', 'REQ-2');
   const binary = Buffer.from([0, 255, 14, 26]);
   await put(root, { [FEATURE]: next, [PROOF]: binary, 'qa/generated/briefs/pay.md': 'brief',
@@ -211,7 +219,7 @@ test('same-size edits, additions, deletions and removal of qa are synchronized i
   });
   await rm(join(root, 'qa'), { recursive: true });
   await expect(syncWorkspaceIndex(root)).resolves.toEqual([]);
-  expect((await stat(join(root, INDEX))).ino).toBe(inode);
+  expect((await stat(join(root, INDEX), { bigint: true })).ino).toBe(inode);
   database(root, (db) => {
     expect(db.prepare('SELECT * FROM files').all()).toEqual([]);
     expect(db.prepare('SELECT * FROM definitions').all()).toEqual([]);
@@ -258,10 +266,10 @@ test('a raw NUL after the canonical index DDL triggers a rebuild', async () => {
   expect(offset).toBeGreaterThan(0);
   bytes[offset] = 0;
   await writeFile(path, bytes);
-  const inode = (await stat(path)).ino;
+  const inode = (await stat(path, { bigint: true })).ino;
 
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
-  expect((await stat(path)).ino).not.toBe(inode);
+  expect((await stat(path, { bigint: true })).ino).not.toBe(inode);
   database(root, (db) => {
     expect(db.prepare('SELECT name FROM sqlite_schema WHERE sql = ?').all(ddl))
       .toEqual([{ name: 'idx_definitions_id' }]);
@@ -300,9 +308,9 @@ test.each([
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
   const path = join(root, INDEX);
   database(root, (db) => db.exec(sql));
-  const inode = (await stat(path)).ino;
+  const inode = (await stat(path, { bigint: true })).ino;
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
-  expect((await stat(path)).ino).not.toBe(inode);
+  expect((await stat(path, { bigint: true })).ino).not.toBe(inode);
   await expectPublished(root);
 });
 
@@ -323,10 +331,127 @@ test.each([
     db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, QUESTION), QUESTION);
   });
   const path = join(root, INDEX);
-  const inode = (await stat(path)).ino;
+  const inode = (await stat(path, { bigint: true })).ino;
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
-  if (sql.startsWith('UPDATE definitions')) expect((await stat(path)).ino).not.toBe(inode);
+  if (sql.startsWith('UPDATE definitions')) expect((await stat(path, { bigint: true })).ino).not.toBe(inode);
   await expectPublished(root);
+});
+
+test('reuses all metadata on a warm read, including resolved references and combined decisions', async () => {
+  const root = await workspaceWith({
+    'qa/project.yaml': Buffer.from([0xff]),
+    [FEATURE]: [
+      'schemaVersion: 1', 'featureId: FEAT-Pay', 'tailoring: exploratory-first',
+      'designModes:', '  - mode: exploratory-sbtm', '    externalCharter: SES-a',
+    ].join('\n'),
+    'qa/exploratory/a.md': '---\nschemaVersion: 1\nid: SES-a\nfeature: FEAT-Pay\n---\n',
+    'qa/decisions/GATE12-a.yaml': [
+      'schemaVersion: 1', 'id: GATE12-a', 'feature: FEAT-Pay', 'gate: gate1+2', 'outcome: rejected',
+    ].join('\n'),
+    'qa/incompleteness/INC-a.yaml': [
+      'schemaVersion: 1', 'id: INC-a', 'feature: FEAT-Pay', 'status: approved', 'revisitAt: "2027-01-15"',
+    ].join('\n'),
+  });
+  const reader = await openArtifactReader(root);
+  const direct = await checkWorkspace(reader, { now });
+  expect(direct.diagnostics.filter(({ path }) => path === 'qa/project.yaml')).toEqual([{
+    code: 'yaml_syntax', path: 'qa/project.yaml', line: null, pointer: '',
+    message: 'UTF-8 として解釈できないバイト列が含まれています',
+  }]);
+  expect(direct.diagnostics.map(({ code }) => code)).toContain('design_mode_unimplemented');
+  expect(direct.warnings.map(({ status }) => status)).toEqual(['approved']);
+  await syncWorkspaceIndex(root);
+  const index = join(root, INDEX);
+  const before = (await stat(index, { bigint: true })).ino;
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(direct);
+  const status = await queryWorkspaceStatus(root, { now });
+  expect(status.features[0]?.decisions['gate1+2'].recorded).toEqual({ approved: 0, rejected: 1 });
+  expect((await stat(index, { bigint: true })).ino).toBe(before);
+});
+
+const diagnostic = { path: FEATURE, code: 'invalid_value', pointer: '', line: 1, message: 'invalid' };
+const riskCounts = { High: 0, Medium: 0, Low: 0 };
+const metadataFeature = { featureId: 'FEAT-Pay', title: null, tailoring: null, risks: riskCounts };
+const warning = {
+  path: FEATURE, code: 'revisit_at_due', pointer: '/revisitAt', line: 2, message: 'due',
+  feature: 'FEAT-Pay', id: 'INC-a', status: 'approved', revisitAt: '2027-01-15',
+};
+
+test.each([
+  [PROOF, 'metadata_json', '{}'],
+  [PROOF, 'metadata_json', 'null'],
+  [FEATURE, 'metadata_json', null],
+  [FEATURE, 'metadata_json', '{'],
+  ...[
+    null, [], 'text', { openQuestion: 1 }, { externalCharters: {} },
+    { externalCharters: [null] }, { externalCharters: ['SES-ok', 'invalid'] },
+    { onResolved: {} }, { onResolved: [{ pointers: ['/a'], diagnostic }, null] },
+    { onResolved: [{ pointers: 0, diagnostic }] },
+    { onResolved: [{ pointers: ['/a', null], diagnostic }] }, { onResolved: [{ pointers: [], diagnostic: {} }] },
+    { decision: null }, { decision: { gate: 'gate3', outcome: 'approved' } },
+    { decision: { gate: 'gate1', outcome: 'unknown' } },
+    { feature: null }, { feature: {} },
+    ...[{ featureId: 'invalid' }, { featureId: 1 }, { title: 1 }, { title: ' ' },
+      { tailoring: 'unknown' }, { risks: null }, { risks: { ...riskCounts, High: -1 } },
+      { risks: { ...riskCounts, Medium: 0.5 } }, { risks: { ...riskCounts, Low: '1' } },
+    ].map((patch) => ({ feature: { ...metadataFeature, ...patch } })),
+    { revisit: null },
+    ...[{ code: '' }, { status: 'closed' }, { feature: 'invalid' }, { id: 'invalid' },
+      { feature: 1 }, { id: 1 }, { revisitAt: 0 }, { revisitAt: 'never' }, { pointer: '' },
+      { line: null }, { path: QUESTION }, { message: null },
+    ].map((patch) => ({ revisit: { ...warning, ...patch } })),
+  ].map((value) => [FEATURE, 'metadata_json', JSON.stringify(value)] as const),
+  ...[{}, null, [null], ...[{ path: QUESTION }, { code: 'unknown' }, { line: 0 }, { line: 1.5 },
+    { pointer: 1 }, { message: 1 },
+  ].map((patch) => [{ ...diagnostic, ...patch }])].map(
+    (value) => [FEATURE, 'diagnostics_json', JSON.stringify(value)] as const,
+  ),
+] as const)('rebuilds sealed but malformed JSON in %s %s (%j)', async (path, column, value) => {
+  const root = await workspaceWith(sources);
+  const reader = await openArtifactReader(root);
+  const status = await queryWorkspaceStatus(root, { now, reader });
+  await syncWorkspaceIndex(root);
+  database(root, (db) => {
+    db.prepare(`UPDATE files SET ${column}=? WHERE path=?`).run(value, path);
+    db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, path), path);
+  });
+  const index = join(root, INDEX);
+  const before = (await stat(index, { bigint: true })).ino;
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(status);
+  expect((await stat(index, { bigint: true })).ino).not.toBe(before);
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(await checkWorkspace(reader, { now }));
+});
+
+test('recovers the original inline charter diagnostic from a sealed first-version index', async () => {
+  const source = [
+    'schemaVersion: 1', 'featureId: FEAT-Pay', 'title: ok', 'designModes:',
+    '  - mode: exploratory-sbtm', '    id: SES-inline',
+  ].join('\n');
+  const root = await workspaceWith({ [FEATURE]: source });
+  const reader = await openArtifactReader(root);
+  const direct = await checkWorkspace(reader, { now });
+  const message = 'exploratory-sbtm（SES-inline）に対応するチャーター本体がありません';
+  expect(direct.diagnostics.map((item) => item.message)).toContain(message);
+  await syncWorkspaceIndex(root);
+  database(root, (db) => {
+    db.exec("UPDATE meta SET value='1' WHERE key='EXTRACTOR_VERSION'");
+    const oldMessage = 'exploratory-sbtm（SES-inline） に対応するチャーター本体がありません';
+    db.prepare('UPDATE files SET diagnostics_json=replace(diagnostics_json,?,?)').run(message, oldMessage);
+    db.prepare('UPDATE files SET seal_sha256=?').run(rowSeal(db, FEATURE, '1'));
+  });
+  const index = join(root, INDEX);
+  const old = (await stat(index, { bigint: true })).ino;
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(direct);
+  const rebuilt = (await stat(index, { bigint: true })).ino;
+  expect(rebuilt).not.toBe(old);
+  database(root, (db) => {
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '2' }]);
+    expect(db.prepare('SELECT seal_sha256 FROM files').get()).toEqual({ seal_sha256: rowSeal(db, FEATURE) });
+  });
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(direct);
+  expect((await stat(index, { bigint: true })).ino).toBe(rebuilt);
+  expect(await readFile(join(root, FEATURE), 'utf8')).toBe(source);
 });
 
 test('cache deletion and physical damage recover the same results in parallel', async () => {
@@ -377,11 +502,17 @@ test('a pre-commit failure never publishes partial rows and a later run reads th
     expect(db.prepare('SELECT sha256 FROM files WHERE path=?').get(QUESTION))
       .toEqual({ sha256: hash(question) });
   });
-  await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({ openQuestions: 0 });
+  const reader = await openArtifactReader(root);
+  const status = await queryWorkspaceStatus(root, { now, reader });
+  const expected = await checkWorkspace(reader, { now });
+  expect(status.openQuestions).toBe(0);
+  expect(expected.checked.questions).toBe(1);
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(status);
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
   expect(await readFile(join(root, QUESTION), 'utf8')).toBe(question.replace('open', 'closed'));
   expect(await readFile(join(root, PROOF))).toEqual(proof);
   await rename(path, join(root, 'old'));
-  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toMatchObject({ checked: { questions: 1 } });
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
   await rm(path);
   await rename(join(root, '.veridia'), join(root, 'retired'));
   await rm(root, { recursive: true });
@@ -419,7 +550,68 @@ test('a newly initialized empty qa directory publishes an empty index', async ()
 
 test.each([-1, 0.5, 2147483648])('invalid busy timeout %s is rejected before opening a lock', async (busyTimeoutMs) => {
   const root = await workspaceWith(sources);
+  const before = await everything(root);
   await expect(syncWorkspaceIndex(root, { faultHooks: { busyTimeoutMs } }))
     .rejects.toMatchObject({ code: 'USAGE', message: 'ロック待機時間が範囲外です。' });
-  expect(await readdir(join(root, '.veridia'))).toEqual([]);
+  expect(await everything(root)).toEqual(before);
+});
+
+test.each([undefined, null, 0, '2027-01-15', new Date(NaN), { getTime: (): number => 0 }])(
+  'rejects invalid indexed clocks before touching the workspace (%s)',
+  async (value) => {
+    const root = await workspaceWith(sources);
+    const before = await everything(root);
+    const options = { now: value as Date };
+    const invalid = { code: 'USAGE', message: '基準時刻が不正です' };
+    for (const run of [checkWorkspaceWithIndex, queryWorkspaceStatus]) {
+      await expect(run(root, options)).rejects.toMatchObject(invalid);
+      expect(await everything(root)).toEqual(before);
+    }
+    const reader = await openArtifactReader(root);
+    if (value !== undefined) await expect(checkWorkspace(reader, options)).rejects.toMatchObject(invalid);
+  },
+);
+
+test('missing options on indexed queries fail before opening the workspace', async () => {
+  const root = await workspaceWith(sources);
+  for (const run of [checkWorkspaceWithIndex, queryWorkspaceStatus]) {
+    await expect(Reflect.apply(run, undefined, [root])).rejects.toMatchObject({ code: 'USAGE' });
+  }
+  expect(await readdir(root)).toEqual(['qa']);
+});
+
+test('invalid scopes and timeouts win over workspace and reader errors', async () => {
+  const root = await workspaceWith(sources);
+  const before = await everything(root);
+  for (const scope of ['BAD', null, 0]) {
+    await expect(checkWorkspaceWithIndex(root, { now, scope: scope as string }))
+      .rejects.toMatchObject({ code: 'USAGE', message: 'スコープには機能 ID を指定してください' });
+    expect(await everything(root)).toEqual(before);
+  }
+  const reader = await openArtifactReader(root);
+  await rm(root, { recursive: true });
+  const faultHooks = { busyTimeoutMs: -1 };
+  for (const run of [checkWorkspaceWithIndex, queryWorkspaceStatus, syncWorkspaceIndex]) {
+    await expect(run(root, { now, reader, faultHooks })).rejects.toMatchObject({ code: 'USAGE' });
+    await expect(run(root, { now, faultHooks })).rejects.toMatchObject({ code: 'USAGE' });
+  }
+  await expect(checkWorkspace(reader, { scope: 'BAD' })).rejects.toMatchObject({ code: 'USAGE' });
+});
+
+test('captures the clock and scope before the first asynchronous read', async () => {
+  const root = await workspaceWith({ ...sources, 'qa/incompleteness/INC-1.yaml': [
+    'schemaVersion: 1', 'id: INC-1', 'feature: FEAT-Pay', 'status: proposed', 'revisitAt: "2027-01-15"',
+  ].join('\n') });
+  const reader = await openArtifactReader(root);
+  const options = { now: new Date(now), scope: 'FEAT-Pay' };
+  const direct = checkWorkspace(reader, options);
+  const check = checkWorkspaceWithIndex(root, options);
+  const status = queryWorkspaceStatus(root, { now: options.now });
+  options.now.setTime(0);
+  options.scope = 'FEAT-other';
+  const [first, second, third] = await Promise.all([direct, check, status]);
+  expect(first.scope).toBe('FEAT-Pay');
+  expect(first.warnings.map(({ id }) => id)).toEqual(['INC-1']);
+  expect(second).toEqual(first);
+  expect(third.warnings).toEqual(first.warnings);
 });

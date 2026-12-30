@@ -231,21 +231,41 @@ test('the bundle exits with 2 for a usage error', async () => {
   expect(await readdir(cwd)).toEqual([]);
 });
 
-test('the bundle forwards other experimental warnings', async () => {
+test('the bundle suppresses only the SQLite warning while creating an index', async () => {
   const cwd = await emptyWorkspace();
+  await mkdir(join(cwd, 'qa'));
   const bundleUrl = new URL('../dist/veridia.mjs', import.meta.url).href;
   const result = spawnSync(
     process.execPath,
     [
       '--input-type=module',
       '-e',
-      `process.argv = [process.execPath, 'veridia', 'status', '--json']; await import(${JSON.stringify(bundleUrl)}); process.emitWarning('another experimental feature', 'ExperimentalWarning');`,
+      `process.argv = [process.execPath, 'veridia', 'status', '--json'];
+       await import(${JSON.stringify(bundleUrl)});
+       process.emitWarning('another experimental feature', 'ExperimentalWarning');`,
     ],
     { cwd, env, encoding: 'utf8' },
   );
   expect(result.status).toBe(0);
-  expect(parseLine(result.stdout)).toMatchObject({ ok: true, command: 'status' });
-  expect(result.stderr).toContain('ExperimentalWarning: another experimental feature');
+  expect(parseLine(result.stdout)).toEqual({
+    ok: true,
+    command: 'status',
+    data: {
+      project: 'missing',
+      features: [],
+      diagnosticsCount: 1,
+      unparsedFiles: 0,
+      risks: { High: 0, Medium: 0, Low: 0 },
+      openQuestions: 0,
+      warnings: [],
+    },
+  });
+  expect((await readFile(join(cwd, '.veridia/index.sqlite'))).subarray(0, 16)).toEqual(
+    Buffer.from('SQLite format 3\0'),
+  );
+  expect(result.stderr.match(/ExperimentalWarning: .+/g)).toEqual([
+    'ExperimentalWarning: another experimental feature',
+  ]);
 });
 
 test('the bundle reports a locked index as a failure and releases its handles', async () => {

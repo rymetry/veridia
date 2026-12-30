@@ -111,7 +111,7 @@ test.each([
 
 const USAGE = '使い方: veridia init|check|status [--json]';
 
-test.each([[[]], [['unknown']], [['init', 'extra']], [['']]])(
+test.each([[[]], [['unknown']], [['init', 'extra']], [['check', './scope']], [['']]])(
   'a wrong command is a usage error: %j',
   async (argv) => {
     const cwd = await emptyWorkspace();
@@ -144,6 +144,10 @@ test.each([
   [['check', '--scope', 'FEAT-a', '--scope=FEAT-b', '--json'], /--scope.*一度だけ/],
   [['init', '--scope', 'FEAT-a', '--json'], /Unknown option '--scope'/],
   [['status', '--scope=FEAT-a', '--json'], /Unknown option '--scope'/],
+  [['status', '--scope', '--json'], /Unknown option '--scope'/],
+  [['init', '--scope', '--json'], /Unknown option '--scope'/],
+  [['--scope', '--json', 'status'], /Unknown option '--scope'/],
+  [['--scope', '--json', '--', 'init'], /Unknown option '--scope'/],
   [['--json', 'status', '--scope'], /Unknown option '--scope'/],
   [['--json', 'init', '--scope', '--json'], /Unknown option '--scope'/],
   [['check', '--scope', '--scope', '--json'], /--scope/],
@@ -165,6 +169,10 @@ test.each([
   [['check', '--', '--json'], /veridia init\|check\|status/],
   [['check', '--scope', '--json'], /--scope/],
   [['check', '--scope', '--', '--json'], /--scope/],
+  [['--scope', '--json', 'check'], /--scope/],
+  [['--scope', '--json'], /Unknown option '--scope'/],
+  [['unknown', '--scope', '--json'], /Unknown option '--scope'/],
+  [['status', '--scope', '--', '--json'], /Unknown option '--scope'/],
 ])('tokens used as values or after the terminator do not request JSON: %j', async (argv, error) => {
   const cwd = await emptyWorkspace();
   const { code, stdout, stderr } = await run(cwd, ...argv);
@@ -194,6 +202,51 @@ test('an omitted scope leaves the options of a custom command empty', async () =
   const context = contextFor(await emptyWorkspace());
   expect(await cli(['custom', '--json'], context)).toBe(0);
   expect(parseLine(context.stdout.text).data).toEqual({ keys: [] });
+});
+
+const echoOptions: Command = async (_, options) => ({ exitCode: 0, data: { options }, text: '' });
+const customCli = createCli([
+  { name: 'copy', run: echoOptions, options: { target: { type: 'string' }, dry: { type: 'boolean' } } },
+  { name: 'show', run: echoOptions, options: { adapter: { type: 'string' } } },
+  { name: 'other', run: echoOptions },
+]);
+
+test.each([
+  [['--target', 'show', 'copy', '--dry', '--json'], 'copy', { target: 'show', dry: true }],
+  [['show', '--adapter=--json', '--json'], 'show', { adapter: '--json' }],
+])('a custom command receives only its declared options: %j', async (argv, command, options) => {
+  const context = contextFor(await emptyWorkspace());
+  expect(await customCli(argv, context)).toBe(0);
+  expect(context.stderr.text).toBe('');
+  expect(parseLine(context.stdout.text)).toEqual({ ok: true, command, data: { options } });
+});
+
+test.each([
+  [['copy', '--target', '--json'], false, /Option '--target'/],
+  [['--target', '--json', 'copy'], false, /Option '--target'/],
+  [['--target', '--json'], false, /Unknown option '--target'/],
+  [['--adapter', '--json'], false, /Unknown option '--adapter'/],
+  [['--dry', '--json'], true, /Unknown option '--dry'/],
+  [['copy', '--target', '--', '--json'], false, /Option '--target'/],
+  [['copy', '--target', '--json', '--json'], true, /Option '--target'/],
+  [['copy', '--scope', '--json'], true, /Unknown option '--scope'/],
+  [['show', '--target', '--json'], true, /Unknown option '--target'/],
+  [['other', '--target', '--json'], true, /Unknown option '--target'/],
+  [['--scope', '--json'], true, /Unknown option '--scope'/],
+])('a custom CLI interprets --json using its own option definitions: %j', async (argv, json, message) => {
+  const context = contextFor(await emptyWorkspace());
+  expect(await customCli(argv, context)).toBe(2);
+  if (json) {
+    expect(context.stderr.text).toBe('');
+    expect(parseLine(context.stdout.text)).toEqual({
+      ok: false, command: null,
+      error: { code: 'USAGE', message: expect.stringMatching(message), details: {} },
+    });
+  } else {
+    expect(context.stdout.text).toBe('');
+    expect(context.stderr.text).toMatch(/^USAGE: /);
+    expect(context.stderr.text).toMatch(message);
+  }
 });
 
 test('a workspace that cannot be used is a failure with the reason', async () => {

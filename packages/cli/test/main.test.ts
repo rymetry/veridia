@@ -56,7 +56,13 @@ test('a working directory that is gone is a failure, as text and as JSON', async
   });
 });
 
-test.each([[['check', '--', '--json']], [['check', '--scope', '--json']]])(
+test.each([
+  [['check', '--', '--json']],
+  [['check', '--scope', '--json']],
+  [['--scope', '--json']],
+  [['--scope', '--json', 'check']],
+  [['status', '--scope', '--', '--json']],
+])(
   'a host failure only uses JSON for a separate option before the terminator: %j',
   async (argv) => {
     const cwd = () => {
@@ -66,6 +72,19 @@ test.each([[['check', '--', '--json']], [['check', '--scope', '--json']]])(
       code: 3,
       stdout: '',
       stderr: 'INTERNAL: uv_cwd\n',
+    });
+  },
+);
+
+test.each([[['status', '--scope', '--json']], [['--scope', '--json', 'init']]])(
+  'a host failure still uses JSON after an option unknown to the selected command: %j',
+  async (argv) => {
+    const result = await start(() => { throw new Error('uv_cwd'); }, {}, ...argv);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 3, stderr: '' });
+    expect(parseLine(result.stdout)).toEqual({
+      ok: false,
+      command: null,
+      error: { code: 'INTERNAL', message: 'uv_cwd', details: {} },
     });
   },
 );

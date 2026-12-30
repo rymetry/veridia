@@ -1,8 +1,9 @@
-import { writeFileSync } from 'node:fs';
+import { linkSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
+import { OperationError } from '../src/operation-error.ts';
 import { syncWorkspaceIndex } from '../src/sqlite-index.ts';
 import { workspaceWith } from './workspace.ts';
 
@@ -85,21 +86,44 @@ test.each(['acquisition', 'commit'])('a missing lock after %s prevents publicati
   expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
 });
 
-test('a failed temporary file cleanup reports the removal error to the caller', async () => {
+test.each([
+  { code: 'WRITE_FAILED', cause: new Error('commit aborted') },
+  { code: 'SQLITE_LOCK_CONFLICT', cause: Object.assign(new Error('busy'), { errcode: 261 }) },
+  { code: 'WORKSPACE_CONFLICT', cause: new OperationError('WORKSPACE_CONFLICT', 'conflict', { path: INDEX }) },
+])('cleanup preserves $code and its cause and tries every temporary file', async ({ code, cause }) => {
   const root = await workspaceWith({ ...files, [INDEX]: 'damaged' });
-  const cause = Object.assign(new Error('removal denied'), { code: 'EPERM' });
-  vi.mocked(unlink).mockRejectedValueOnce(cause);
-  const faultHooks = { onBeforeCommit() { throw new Error('commit aborted'); } };
-  await expect(syncWorkspaceIndex(root, { faultHooks })).rejects.toMatchObject({ ...failed, cause });
+  const path = join(root, TEMP);
+  const close = DatabaseSync.prototype.close;
+  vi.spyOn(DatabaseSync.prototype, 'close').mockImplementationOnce(function(this: DatabaseSync) {
+    close.call(this);
+    writeFileSync(path + '-wal', 'wal');
+    linkSync(join(root, INDEX), path + '-shm');
+    writeFileSync(path + '-journal', 'journal');
+  });
+  vi.mocked(unlink).mockImplementation(async (file) => {
+    if (file === path) throw Object.assign(new Error('removal denied'), { code: 'EPERM' });
+    await fs.unlink(file);
+  });
+  const faultHooks = { onBeforeCommit() { throw cause; } };
+  const error = await syncWorkspaceIndex(root, { faultHooks }).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({
+    name: 'OperationError', code,
+    details: { ...(cause instanceof OperationError ? cause.details : {}), leftovers: [path, path + '-shm'] },
+  });
+  expect((error as OperationError).cause).toBe(cause);
   expect(await readFile(join(root, INDEX), 'utf8')).toBe('damaged');
-  expect((await readdir(join(root, '.veridia'))).sort()).toEqual([TEMP.slice(9), 'index.lock', 'index.sqlite']);
+  expect(await readFile(path + '-shm', 'utf8')).toBe('damaged');
+  expect((await readdir(join(root, '.veridia'))).sort())
+    .toEqual([TEMP.slice(9), TEMP.slice(9) + '-shm', 'index.lock', 'index.sqlite']);
 });
 
 test('a sidecar removal error prevents replacing the old database', async () => {
   const root = await workspaceWith({ ...files, [INDEX]: 'damaged', [INDEX + '-wal']: 'old log' });
   const cause = Object.assign(new Error('could not remove WAL'), { code: 'EIO' });
   vi.mocked(unlink).mockRejectedValueOnce(cause);
-  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ ...failed, cause });
+  const result = syncWorkspaceIndex(root);
+  await expect(result).rejects.toMatchObject({ ...failed, cause });
+  await expect(result).rejects.toHaveProperty('details', {});
   expect(await readFile(join(root, INDEX), 'utf8')).toBe('damaged');
   expect(await readFile(join(root, INDEX + '-wal'), 'utf8')).toBe('old log');
   expect((await readdir(join(root, '.veridia'))).sort())
@@ -196,6 +220,7 @@ test('the temporary file handle closes before SQLite takes over', async () => {
     handle.close = async () => { await close(); closed = true; };
     return handle;
   });
-  const faultHooks = { onBeforeCommit() { expect(closed).toBe(true); } };
-  await expect(syncWorkspaceIndex(root, { faultHooks })).resolves.toHaveLength(1);
+  const onBeforeCommit = vi.fn(() => { expect(closed).toBe(true); });
+  await expect(syncWorkspaceIndex(root, { faultHooks: { onBeforeCommit } })).resolves.toHaveLength(1);
+  expect(onBeforeCommit).toHaveBeenCalledTimes(1);
 });

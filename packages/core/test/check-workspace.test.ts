@@ -1,7 +1,8 @@
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import * as artifactStore from '../src/artifact-store.ts';
 import { createArtifactStore } from '../src/artifact-store.ts';
 import { nodeFileOps } from '../src/file-ops.ts';
 import {
@@ -4646,9 +4647,11 @@ describe('workspace revisit deadlines', () => {
     ['2027-01-15T00:00:00+00', 'proposed'],
     ['2027-01-15T00:00:00Z', 'approved'],
     ['2027-01-14T23:59:59.9999Z', 'proposed'],
-  ])(
+    ['0000-02-29', 'approved', new Date('0000-02-29T00:00:00.000Z')],
+    ['0099-12-31T23:59:59.999-01:30', 'proposed', new Date('0100-01-01T01:29:59.999Z')],
+  ] as const)(
     'checks the millisecond boundary of %s (%s) in check and status',
-    async (revisitAt, status) => {
+    async (revisitAt, status, due = deadline) => {
       const path = 'qa/incompleteness/INC-1.yaml';
       const reader = memoryReader({
         ...scopedFiles,
@@ -4667,8 +4670,9 @@ describe('workspace revisit deadlines', () => {
       };
       expect((await checkWorkspace(reader)).warnings).toEqual([]);
       for (const offset of [-1, 0, 1]) {
-        const now = new Date(deadline.getTime() + offset);
+        const now = new Date(due.getTime() + offset);
         const warnings = offset === -1 ? [] : [warning];
+        expect((await checkWorkspace(reader, { now })).warnings).toEqual(warnings);
         const scoped = await checkWorkspaceWithIndex('.', { reader, now, scope: 'FEAT-a' });
         expect(scoped).toMatchObject({ scope: 'FEAT-a', diagnostics: [], warnings });
         const project = await queryWorkspaceStatus('.', { reader, now });
@@ -4718,6 +4722,74 @@ describe('workspace revisit deadlines', () => {
     expect(status.unparsedFiles).toBe(4);
   });
 
+  test('merges each due case variant once in path order and respects its own scope', async () => {
+    const first = 'qa/incompleteness/INC-A.yaml';
+    const later = 'qa/incompleteness/INC-a.yaml';
+    const last = 'qa/incompleteness/INC-z.yaml';
+    const reader = memoryReader({
+      ...scopedFiles,
+      [last]: incompleteness('INC-last', 'FEAT-a', 'approved', '2027-01-14'),
+      [later]: incompleteness('INC-later', 'FEAT-b', 'proposed', '2027-01-15'),
+      [first]: incompleteness('INC-first', 'FEAT-a', 'approved', '2027-01-14'),
+    });
+    const repeated: ArtifactReader = {
+      ...reader,
+      async list(directory) {
+        const entries = await reader.list(directory);
+        return directory === 'qa/incompleteness'
+          ? { ...entries, files: [...entries.files, ...entries.files] }
+          : entries;
+      },
+    };
+    const paths = async (now?: Date, scope?: string) =>
+      (await checkWorkspace(repeated, { now, scope })).warnings.map((warning) => warning.path);
+    expect(await paths()).toEqual([]);
+    expect(await paths(new Date(deadline.getTime() - 1))).toEqual([first, last]);
+    expect(await paths(deadline)).toEqual([first, later, last]);
+    expect(await paths(deadline, 'FEAT-a')).toEqual([first, last]);
+    expect(await paths(deadline, 'FEAT-b')).toEqual([later]);
+  });
+
+  test('ignores missing, malformed and ineligible case variants without reading other duplicates', async () => {
+    const valid = incompleteness('INC-old', 'FEAT-a', 'approved', '2027-01-15');
+    const invalid = [
+      '[',
+      'null',
+      valid.replace('schemaVersion: 1', 'schemaVersion: 2'),
+      valid.replace('INC-old', 'Q-old'),
+      valid.replace('FEAT-a', 'Q-a'),
+      valid.replace('approved', 'closed'),
+      valid.replace('2027-01-15', '2027-02-29'),
+    ];
+    const files: Record<string, string> = {
+      ...scopedFiles,
+      'qa/features/A.yaml': lightFeature('FEAT-a', ['SPEC-a']),
+      'qa/incompleteness/INC-Gone.yaml': valid,
+      'qa/incompleteness/INC-gone.yaml': valid,
+    };
+    for (const [index, content] of invalid.entries()) {
+      files[`qa/incompleteness/INC-X${index}.yaml`] = '[';
+      files[`qa/incompleteness/INC-x${index}.yaml`] = content;
+    }
+    const reader = memoryReader(files);
+    const result = checkWorkspace(
+      {
+        ...reader,
+        async read(path) {
+          if (path === 'qa/features/a.yaml') throw new Error('unexpected read');
+          if (path === 'qa/incompleteness/INC-gone.yaml') return { path, bytes: undefined };
+          return reader.read(path);
+        },
+      },
+      { now: deadline },
+    );
+    await expect(result).resolves.toMatchObject({
+      checked: { incompleteness: 8 },
+      warnings: [{ path: 'qa/incompleteness/INC-Gone.yaml' }],
+    });
+    expect((await result).diagnostics.filter(({ code }) => code === 'unexpected_file')).toHaveLength(9);
+  });
+
   test('rejects invalid clocks even with no records', async () => {
     const reader = memoryReader({});
     const now = new Date(Number.NaN);
@@ -4732,6 +4804,73 @@ describe('workspace revisit deadlines', () => {
 });
 
 describe('workspace scope', () => {
+  test('indexes only the first spelling and promotes the next spelling on a warm sync', async () => {
+    const first = 'qa/features/A.yaml';
+    const later = 'qa/features/a.yaml';
+    const firstInc = 'qa/incompleteness/INC-A.yaml';
+    const laterInc = 'qa/incompleteness/INC-a.yaml';
+    const remaining = {
+      'qa/project.yaml': VALID_PROJECT,
+      [later]: lightFeature('FEAT-next', ['REQ-next']),
+      [laterInc]: incompleteness('INC-next', 'FEAT-next', 'proposed', '2027-01-15'),
+    };
+    const root = await workspaceWith(remaining);
+    const reader = await artifactStore.openIndexReader(root);
+    const both = memoryReader({
+      ...remaining,
+      [first]: lightFeature('FEAT-first', ['REQ-first']),
+      [firstInc]: incompleteness('INC-first', 'FEAT-first', 'approved', '2027-01-14'),
+    });
+    const index = join(root, '.veridia/index.sqlite');
+    async function verifyIndex(featurePath: string, incPath: string, name: string) {
+      const paths = ['qa/project.yaml', featurePath, incPath];
+      const synced = await syncWorkspaceIndex(root);
+      expect(synced.map(({ path }) => path)).toEqual(paths);
+      const db = new DatabaseSync(index, { readOnly: true });
+      try {
+        expect(db.prepare('SELECT path FROM files ORDER BY category_rank, path').all())
+          .toEqual(paths.map((path) => ({ path })));
+        expect(db.prepare('SELECT path, id FROM definitions ORDER BY path, ordinal').all())
+          .toEqual([
+            { path: featurePath, id: `FEAT-${name}` },
+            { path: featurePath, id: `REQ-${name}` },
+            { path: incPath, id: `INC-${name}` },
+            { path: 'qa/project.yaml', id: 'EXIT-01' },
+          ]);
+        expect(db.prepare('SELECT source_path, target_id_json FROM trace_edges').all())
+          .toEqual([{ source_path: incPath, target_id_json: `"FEAT-${name}"` }]);
+      } finally {
+        db.close();
+      }
+    }
+    await verifyIndex(later, laterInc, 'next');
+    const inode = (await stat(index, { bigint: true })).ino;
+    // 大小文字を区別しないファイルシステムでも、先頭の別名がある間だけ両方を列挙する。
+    const open = vi.spyOn(artifactStore, 'openIndexReader').mockResolvedValue({ ...reader, ...both });
+    try {
+      await verifyIndex(first, firstInc, 'first');
+      expect((await stat(index, { bigint: true })).ino).toBe(inode);
+      const status = await queryWorkspaceStatus(root, { now: deadline });
+      expect(status.features.map(({ featureId }) => featureId)).toEqual(['FEAT-first']);
+      expect(status.warnings.map(({ path }) => path)).toEqual([firstInc, laterInc]);
+      expect(status.unparsedFiles).toBe(2);
+      const scoped = await checkWorkspaceWithIndex(root, { now: deadline, scope: 'FEAT-first' });
+      expect(scoped.warnings.map(({ path }) => path)).toEqual([firstInc]);
+      expect(scoped.diagnostics.map(({ path, code }) => [path, code])).toEqual([
+        [later, 'unexpected_file'],
+        [laterInc, 'unexpected_file'],
+      ]);
+    } finally {
+      open.mockRestore();
+    }
+    await verifyIndex(later, laterInc, 'next');
+    expect((await stat(index, { bigint: true })).ino).toBe(inode);
+    const promoted = await checkWorkspaceWithIndex(root, { now: deadline });
+    expect(promoted).toEqual(await checkWorkspace(reader, { now: deadline }));
+    expect(promoted.diagnostics).toEqual([]);
+    expect(promoted.warnings.map(({ path }) => path)).toEqual([laterInc]);
+  });
+
   test('indexes generated files by category and path regardless of reader order', async () => {
     const reader = memoryReader({
       'qa/generated/specs/z.txt': 'z',
@@ -4768,6 +4907,10 @@ describe('workspace scope', () => {
         '  - mode: unknown',
         '    id: MODEL-x',
         '    risks: [RISK-SPEC-a]',
+        '  - mode: exploratory-sbtm',
+        '    externalCharter: REQ-b',
+        '  - mode: exploratory-sbtm',
+        '    externalCharter: [SES-external]',
       ]),
       'qa/exploratory/a.md':
         '---\nschemaVersion: 1\nid: SES-external\nfeature: FEAT-a\nrequirements: [SPEC-a]\nrisks: [RISK-SPEC-a]\n---',
@@ -4788,7 +4931,7 @@ describe('workspace scope', () => {
     ).toEqual([
       '設計モード exploratory-sbtm はまだ実装されていません',
       'structured-model に対応するモデル本体がありません',
-      'exploratory-sbtm（SES-inline） に対応するチャーター本体がありません',
+      'exploratory-sbtm（SES-inline）に対応するチャーター本体がありません',
     ]);
     await expect(queryWorkspaceStatus(root, options)).resolves.toMatchObject({ openQuestions: 0 });
     const db = new DatabaseSync(join(root, '.veridia/index.sqlite'), { readOnly: true });
@@ -4817,6 +4960,8 @@ describe('workspace scope', () => {
         ['SES-inline', '/designModes/2/requirements/0', '"SPEC-a"', 1],
         ['SES-inline', '/designModes/2/risks/0', '"RISK-SPEC-a"', 1],
         ['MODEL-x', '/designModes/3/risks/0', '"RISK-SPEC-a"', 0],
+        ['FEAT-a', '/designModes/4/externalCharter', '"REQ-b"', 0],
+        ['FEAT-a', '/designModes/5/externalCharter/0', '"SES-external"', 0],
       ]);
     } finally {
       db.close();
@@ -5079,24 +5224,37 @@ describe('workspace scope', () => {
     const result = checkWorkspace(
       memoryReader({
         ...scopedFiles,
-        'qa/features/a.yaml': lightFeature('FEAT-a', ['SPEC-first', 'REQ-middle']),
-        'qa/features/b.yaml': lightFeature('FEAT-b', ['SPEC-FIRST', 'SPEC-FIRST', 'REQ-unrelated']),
-        'qa/features/c.yaml': lightFeature('FEAT-c', ['REQ-MIDDLE', 'REQ-UNRELATED']),
-        'qa/features/d.yaml': lightFeature('FEAT-d', ['REQ-middle', 'REQ-unrelated']),
+        'qa/features/a.yaml': lightFeature('FEAT-c', ['REQ-middle', 'REQ-unrelated']),
+        'qa/features/b.yaml': lightFeature('FEAT-b', ['REQ-MIDDLE', 'REQ-UNRELATED']),
+        'qa/features/c.yaml': lightFeature('FEAT-a', ['REQ-Middle', 'SPEC-first']),
+        'qa/features/d.yaml': lightFeature('FEAT-d', [
+          'REQ-middle', 'REQ-unrelated', 'SPEC-FIRST', 'SPEC-FIRST',
+        ]),
       }),
       { scope: 'FEAT-a' },
     );
     await expect(result).resolves.toMatchObject({ checked: { features: 1 } });
     expect((await result).diagnostics.map(({ code, path, pointer }) => [code, path, pointer])).toEqual([
       ['duplicate_id', 'qa/features/b.yaml', '/requirements/0/id'],
-      ['duplicate_id', 'qa/features/b.yaml', '/requirements/1/id'],
       ['duplicate_id', 'qa/features/c.yaml', '/requirements/0/id'],
       ['duplicate_id', 'qa/features/d.yaml', '/requirements/0/id'],
+      ['duplicate_id', 'qa/features/d.yaml', '/requirements/2/id'],
+      ['duplicate_id', 'qa/features/d.yaml', '/requirements/3/id'],
     ]);
   });
 });
 
 describe('workspace status', () => {
+  test('reports blank titles as null and preserves spacing in nonblank titles', async () => {
+    const reader = memoryReader({
+      'qa/features/a.yaml': 'schemaVersion: 1\nfeatureId: FEAT-a\ntitle: ""',
+      'qa/features/b.yaml': 'schemaVersion: 1\nfeatureId: FEAT-b\ntitle: " \\t\\N\\uFEFF"',
+      'qa/features/c.yaml': 'schemaVersion: 1\nfeatureId: FEAT-c\ntitle: " 請求 "',
+    });
+    const status = await queryWorkspaceStatus('.', { reader, now: deadline });
+    expect(status.features.map(({ title }) => title)).toEqual([null, null, ' 請求 ']);
+  });
+
   test.each([
     [{}, 'missing', 1, 0],
     [{ 'qa/Project.yaml': VALID_PROJECT }, 'missing', 2, 1],
