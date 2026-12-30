@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { open, readFile, readdir, rename, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { lstat, open, readFile, readdir, rename, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
@@ -20,8 +20,9 @@ vi.mock('node:process', async (original) => ({
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
-  return { ...fs, open: vi.fn(fs.open), rename: vi.fn(fs.rename) };
+  return { ...fs, lstat: vi.fn(fs.lstat), open: vi.fn(fs.open), rename: vi.fn(fs.rename) };
 });
+const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
 
 vi.mock('node:child_process', async (original) => {
   const child = await original<typeof import('node:child_process')>();
@@ -47,9 +48,56 @@ vi.mock('node:child_process', async (original) => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.mocked(execFile).mockClear();
+  vi.mocked(lstat).mockReset();
   vi.mocked(open).mockReset();
   vi.mocked(rename).mockReset();
   Object.assign(os, { platform: 'linux', dd: true, header: undefined, ioError: false });
+});
+
+function unlinkDuringStat(target: string, replacement?: string): void {
+  let removed = false;
+  vi.mocked(lstat).mockImplementation(async (path) => {
+    const info = await fs.lstat(path);
+    if (path === target && !removed) {
+      removed = true;
+      if (replacement) await fs.rename(replacement, target);
+      else await fs.unlink(target);
+      info.nlink = 0;
+    }
+    return info;
+  });
+}
+
+test.each([INDEX, INDEX + '-wal'])('recovery tolerates a concurrent unlink of %s before locking', async (path) => {
+  const root = await workspaceWith(files);
+  await syncWorkspaceIndex(root);
+  const target = join(root, path);
+  const replacement = path === INDEX ? target + '.new' : undefined;
+  if (replacement) await rename(target, replacement);
+  await writeFile(target, 'stale');
+  unlinkDuringStat(target, replacement);
+  await expect(syncWorkspaceIndex(root)).resolves.toMatchObject([{ path: 'qa/project.yaml' }]);
+  expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+  expect((await readFile(join(root, INDEX))).subarray(68, 72).toString()).toBe('VRDI');
+});
+
+test('a foreign replacement is protected before creating the lock', async () => {
+  const foreign = Buffer.alloc(100);
+  foreign.write('SQLite format 3\0');
+  const root = await workspaceWith({ ...files, [INDEX]: 'stale', [INDEX + '.new']: foreign });
+  unlinkDuringStat(join(root, INDEX), join(root, INDEX + '.new'));
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: 'WORKSPACE_CONFLICT', details: { path: INDEX } });
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+  expect(await readFile(join(root, INDEX))).toEqual(foreign);
+});
+
+test('an unlinked index under lock prevents publication', async () => {
+  const root = await workspaceWith({ ...files, [INDEX]: 'stale', [INDEX + '.new']: 'replacement' });
+  const onBeforeCommit = () => unlinkDuringStat(join(root, INDEX), join(root, INDEX + '.new'));
+  await expect(syncWorkspaceIndex(root, { faultHooks: { onBeforeCommit } })).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { path: INDEX },
+  });
+  expect(await readFile(join(root, INDEX), 'utf8')).toBe('replacement');
 });
 
 test.each(['WORKSPACE_CONFLICT', 'WRITE_FAILED'])('a completed POSIX reader settles the request with %s', async (code) => {
