@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout } from 'node:timers/promises';
 import { expect, test } from 'vitest';
 import { checkWorkspace } from '../src/check-workspace.ts';
 import { openArtifactReader } from '../src/artifact-store.ts';
@@ -162,17 +163,23 @@ test('cold and warm reads keep sealed file facts and recompute time-dependent wa
   const path = join(root, INDEX);
   const inode = (await stat(path, { bigint: true })).ino;
   const observer = new DatabaseSync(path);
+  const controller = new AbortController();
   try {
     const version = observer.prepare('PRAGMA data_version').get();
-    await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({
+    const pending = setTimeout(3000, 'pending', { signal: controller.signal });
+    await expect(Promise.race([queryWorkspaceStatus(root, { now }), pending])).resolves.toMatchObject({
       features: [{ featureId: 'FEAT-Pay', title: '請求\0確定', openQuestions: 1 }],
     });
     const reader = await openArtifactReader(root);
     const expected = await checkWorkspaceWithIndex(root, { now, reader });
+    expect(expected.checked).toEqual({
+      project: 0, features: 1, exploratory: 0, questions: 1, defects: 0, incompleteness: 0, decisions: 0,
+    });
     await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
     expect(observer.prepare('PRAGMA data_version').get()).toEqual(version);
     expect((await stat(path, { bigint: true })).ino).toBe(inode);
   } finally {
+    controller.abort();
     observer.close();
   }
 
@@ -316,6 +323,7 @@ test.each([
 
 test.each([
   'UPDATE files SET tier=2',
+  'UPDATE files SET tier=2, metadata_json=NULL',
   "UPDATE files SET category='features'",
   'UPDATE files SET category_rank=1',
   "UPDATE files SET diagnostics_json='['",

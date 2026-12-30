@@ -106,9 +106,10 @@ test.each([
   });
   const faultHooks = { onBeforeCommit() { throw cause; } };
   const error = await syncWorkspaceIndex(root, { faultHooks }).catch((reason: unknown) => reason);
-  expect(error).toMatchObject({
-    name: 'OperationError', code,
-    details: { ...(cause instanceof OperationError ? cause.details : {}), leftovers: [path, path + '-shm'] },
+  expect(error).toMatchObject({ name: 'OperationError', code });
+  expect((error as OperationError).details).toEqual({
+    ...(cause instanceof OperationError ? { ...cause.details, applied: [] } : {}),
+    leftovers: [path, path + '-shm'],
   });
   expect((error as OperationError).cause).toBe(cause);
   expect(await readFile(join(root, INDEX), 'utf8')).toBe('damaged');

@@ -66,6 +66,23 @@ function unlinkDuringStat(target: string, replacement?: string): void {
   });
 }
 
+test.each(['WORKSPACE_CONFLICT', 'WRITE_FAILED'])('a completed POSIX reader settles the request with %s', async (code) => {
+  const bytes = Buffer.alloc(100);
+  bytes.write('SQLite format 3\0');
+  os.header = bytes;
+  os.ioError = code === 'WRITE_FAILED';
+  const root = await workspaceWith({ ...files, [INDEX]: bytes });
+  // 入力の終了を待つ子プロセスでも、応答を受け取って処理を終えられることを確かめる。
+  const controller = new AbortController();
+  try {
+    const pending = setTimeout(1500, 'pending', { signal: controller.signal });
+    await expect(Promise.race([syncWorkspaceIndex(root), pending])).rejects.toMatchObject({ code });
+  } finally {
+    controller.abort();
+  }
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+});
+
 test.each([INDEX, INDEX + '-wal'])('recovery tolerates a concurrent unlink of %s before locking', async (path) => {
   const root = await workspaceWith(files);
   await syncWorkspaceIndex(root);
@@ -123,23 +140,6 @@ test('an unlinked index under lock prevents publication', async () => {
     code: 'WORKSPACE_CONFLICT', details: { path: INDEX },
   });
   expect(await readFile(join(root, INDEX), 'utf8')).toBe('replacement');
-});
-
-test.each(['WORKSPACE_CONFLICT', 'WRITE_FAILED'])('a completed POSIX reader settles the request with %s', async (code) => {
-  const bytes = Buffer.alloc(100);
-  bytes.write('SQLite format 3\0');
-  os.header = bytes;
-  os.ioError = code === 'WRITE_FAILED';
-  const root = await workspaceWith({ ...files, [INDEX]: bytes });
-  // 入力の終了を待つ子プロセスでも、応答を受け取って処理を終えられることを確かめる。
-  const controller = new AbortController();
-  try {
-    const pending = setTimeout(1500, 'pending', { signal: controller.signal });
-    await expect(Promise.race([syncWorkspaceIndex(root), pending])).rejects.toMatchObject({ code });
-  } finally {
-    controller.abort();
-  }
-  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
 });
 
 test('both POSIX readers request exactly 100 binary bytes before falling back to Node', async () => {
