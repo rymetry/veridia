@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,13 +20,36 @@ import {
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const mutator = fileURLToPath(new URL('./cli.js', import.meta.resolve('@mizchi/mutator')));
 
-function comparisonRef(args: readonly string[]): string | undefined {
+function comparisonCommit(args: readonly string[]): string | undefined {
   if (args.length === 0) return undefined;
   const [mode, ref = 'origin/main'] = args;
   if (mode !== '--diff' || args.length > 2 || !ref || ref.trim() !== ref || ref.startsWith('-')) {
     throw new Error('使い方: pnpm mutation または pnpm mutation:diff [ref]');
   }
-  return ref;
+  // mutator と同じく、呼び出し元の Git hook が指す別のリポジトリを参照しない。
+  const localEnvNames = execFileSync('git', ['rev-parse', '--local-env-vars'], {
+    cwd: repository,
+    encoding: 'utf8',
+  });
+  const env = { ...process.env };
+  for (const name of localEnvNames.trim().split(/\r?\n/)) delete env[name];
+
+  function resolve(revision: string): string {
+    const { error, status, stdout } = spawnSync(
+      'git',
+      ['rev-parse', '--verify', '--end-of-options', revision],
+      { cwd: repository, env, encoding: 'utf8' },
+    );
+    if (error) throw error;
+    // ^HEAD などの除外指定は成功しても、出力に ^ が付く。
+    const id = stdout.trim();
+    if (status !== 0 || !/^[0-9a-f]+$/.test(id)) {
+      throw new Error(`比較先「${ref}」を単一のコミットに解決できません。`);
+    }
+    return id;
+  }
+  // <ref>:<path> の末尾に ^{commit} を付けるとファイル名の一部になる。
+  return resolve(`${resolve(ref)}^{commit}`);
 }
 
 function runMutator(directory: string, options: readonly string[], since?: string): MutationReport {
@@ -69,7 +92,7 @@ function readRecords(): readonly KillRecord[] {
   );
 }
 
-const since = comparisonRef(process.argv.slice(2));
+const since = comparisonCommit(process.argv.slice(2));
 let report = runMutator('.mutator/report', [], since);
 if (since) {
   const targets = mutantsOf(report);

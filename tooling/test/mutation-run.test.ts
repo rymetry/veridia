@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,33 @@ const record = (mutant: string, error = 'AssertionError') => ({
 });
 const outside = mutant('outside', 'Pending');
 const previous = [record('outside'), record('current'), record('error', 'TypeError')];
+const { PATH, SystemRoot } = process.env;
+const env = { PATH, SystemRoot, HOME: tmpdir(), XDG_CONFIG_HOME: tmpdir(), GIT_CONFIG_NOSYSTEM: '1' };
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+}
+
+function createHistory() {
+  const root = mkdtempSync(join(tmpdir(), 'history-'));
+  git(root, 'init', '--quiet', '--template=');
+  git(root, 'config', 'user.name', 'test');
+  git(root, 'config', 'user.email', 'test@example.invalid');
+  writeFileSync(join(root, 'file^{commit}'), 'content');
+  git(root, 'add', 'file^{commit}');
+  function commit(message: string) {
+    git(root, 'commit', '--allow-empty', '-qm', message);
+    return git(root, 'rev-parse', 'HEAD');
+  }
+  const first = commit('first');
+  git(root, 'tag', '-a', 'release', '-m', 'release');
+  const main = commit('main');
+  git(root, 'update-ref', 'refs/remotes/origin/main', main);
+  const head = commit('head');
+  return { root, first, main, head };
+}
+
+const history = createHistory();
 const retrySelection = (...only: string[]) => ({
   'kill-matrix': true,
   shard: '1/1',
@@ -34,6 +61,7 @@ function run(
   mutants: ReturnType<typeof mutant>[],
   counts: Record<string, number> = {},
   options: {
+    origin?: boolean;
     scope?: 'diff' | 'all';
     retry?: ReturnType<typeof mutant>[];
     retryRecords?: KillRecord[];
@@ -41,6 +69,10 @@ function run(
 ) {
   const { scope = 'diff', retry = [], retryRecords = [] } = options;
   const root = mkdtempSync(join(tmpdir(), 'mutation-'));
+  if (args[0] === '--diff') {
+    cpSync(join(history.root, '.git'), join(root, '.git'), { recursive: true });
+    if (options.origin === false) git(root, 'update-ref', '-d', 'refs/remotes/origin/main');
+  }
   cpSync(new URL('../mutation/', import.meta.url), join(root, 'tooling/mutation'), {
     recursive: true,
   });
@@ -64,12 +96,14 @@ function run(
     } });
     const { reporter, 'report-dir': dir, ...selection } = values;
     appendFileSync('calls', JSON.stringify(selection) + '\\n');
-    mkdirSync(dir, { recursive: true });
     const mutants = selection.only ? ${JSON.stringify(retry)} : ${JSON.stringify(mutants)};
     if (selection.only) {
       appendFileSync('.mutator/kill-reasons.jsonl', ${JSON.stringify(formatKillRecords(retryRecords))});
     }
-    writeFileSync(dir + '/mutation.json', JSON.stringify({ files: { '${file}': { mutants } } }));
+    if (reporter.includes('json')) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(dir + '/mutation.json', JSON.stringify({ files: { '${file}': { mutants } } }));
+    }
     if (reporter.includes('agent')) console.log(JSON.stringify({
       scope: ${JSON.stringify(scope)}, counts: ${JSON.stringify(counts)}, warnings: [
         { kind: 'childProcessTest', test: 'x.test.ts#first', message: 'command with arguments' },
@@ -85,7 +119,8 @@ function run(
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
     ['--experimental-strip-types', 'tooling/mutation/run.ts', ...args],
-    { cwd: root, encoding: 'utf8' },
+    // Hook が別のリポジトリを指したままでも、比較先は実行対象のリポジトリで解決する。
+    { cwd: root, env: { ...env, GIT_DIR: join(history.root, '.git') }, encoding: 'utf8' },
   );
   const calls = readFileSync(join(root, 'calls'), 'utf8').split('\n').filter(Boolean);
   return {
@@ -104,7 +139,7 @@ test('an empty diff succeeds without dropping unrelated detections', () => {
   expect(result.stderr).toContain('x.test.ts');
   expect(result.stderr).not.toContain('command with arguments');
   expect(result.stderr).toContain('skipped test');
-  expect(result.calls).toEqual([{ since: 'origin/main' }]);
+  expect(result.calls).toEqual([{ since: history.main }]);
   expect(result.records).toEqual(previous);
 });
 
@@ -112,7 +147,7 @@ test('a full report cannot pass as an empty diff', () => {
   const result = run(['--diff'], [outside], {}, { scope: 'all' });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('mutator の報告が差分ではありません。');
-  expect(result.calls).toEqual([{ since: 'origin/main' }]);
+  expect(result.calls).toEqual([{ since: history.main }]);
   expect(result.records).toEqual(previous);
 });
 
@@ -126,7 +161,7 @@ test('a diff retries only undecided mutants in an isolated snapshot', () => {
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('Killed 1');
   expect(result.stdout).not.toContain('Pending');
-  expect(result.calls).toEqual([{ since: 'HEAD~2' }, retrySelection('fresh')]);
+  expect(result.calls).toEqual([{ since: history.first }, retrySelection('fresh')]);
   expect(result.records).toEqual([...previous, record('fresh')]);
 });
 
@@ -140,7 +175,7 @@ test('a diff fails when a timeout and a built-in error remain after retry', () =
     { retry: [timedOut, accidental] },
   );
   expect(result.status).toBe(1);
-  expect(result.calls).toEqual([{ since: 'origin/main' }, retrySelection('slow', 'error')]);
+  expect(result.calls).toEqual([{ since: history.main }, retrySelection('slow', 'error')]);
   expect(result.stderr).toContain('[slow] 検出されていません（Timeout）');
   expect(result.stderr).toContain('[error] 組み込みの例外（TypeError）で落ちただけです。');
   expect(result.stderr).toContain('変異テストの問題: 2件');
@@ -171,6 +206,36 @@ test.each([[''], ['   '], ['--help'], ['a', 'b']])(
   },
 );
 
+test.each([
+  ['HEAD', history.head],
+  ['release', history.first],
+  [history.main, history.main],
+] as const)('an explicit %s works without origin/main', (ref, commit) => {
+  const result = run(['--diff', ref], [], {}, { origin: false });
+  expect(result.status).toBe(0);
+  expect(result.calls).toEqual([{ since: commit }]);
+});
+
+test.each([
+  'origin/main',
+  'missing',
+  'HEAD..HEAD',
+  'HEAD...HEAD',
+  'HEAD^{tree}',
+  'HEAD:file',
+  '^HEAD',
+  // 親が1つのとき、Git は単一の ID を出力しても失敗する。
+  'HEAD^@',
+])('an invalid comparison %s stops before mutator starts', (ref) => {
+  const useDefault = ref === 'origin/main';
+  const args = useDefault ? ['--diff'] : ['--diff', ref];
+  const result = run(args, [], {}, { origin: !useDefault });
+  expect(result.calls).toEqual([]);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`比較先「${ref}」を単一のコミットに解決できません。`);
+  expect(result.records).toEqual(previous);
+});
+
 test('a kill outside the diff needs its detecting tests before it can pass', () => {
   const rechecked = mutant('current', 'Pending', 'Rechecked outside the selection: Killed');
   const result = run(
@@ -181,7 +246,7 @@ test('a kill outside the diff needs its detecting tests before it can pass', () 
   );
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('Killed 1');
-  expect(result.calls).toEqual([{ since: 'origin/main' }, retrySelection('current')]);
+  expect(result.calls).toEqual([{ since: history.main }, retrySelection('current')]);
 });
 
 test('a survivor outside the diff discovered by a recheck fails', () => {
