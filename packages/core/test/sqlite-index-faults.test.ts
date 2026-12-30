@@ -81,6 +81,33 @@ test.each([INDEX, INDEX + '-wal'])('recovery tolerates a concurrent unlink of %s
   expect((await readFile(join(root, INDEX))).subarray(68, 72).toString()).toBe('VRDI');
 });
 
+test('an unlinked lock is never treated as an absent lock', async () => {
+  const lock = '.veridia/index.lock';
+  const root = await workspaceWith({ ...files, [lock]: '' });
+  unlinkDuringStat(join(root, lock));
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { path: lock },
+  });
+  expect(await readdir(join(root, '.veridia'))).toEqual([]);
+});
+
+test('a hard link observed before locking protects the file even if its alias disappears', async () => {
+  const root = await workspaceWith({ ...files, [INDEX]: 'preserve' });
+  const target = join(root, INDEX);
+  const alias = join(root, 'other');
+  await fs.link(target, alias);
+  vi.mocked(lstat).mockImplementation(async (path) => {
+    const info = await fs.lstat(path);
+    if (path === target && info.nlink === 2) await fs.unlink(alias);
+    return info;
+  });
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { path: INDEX },
+  });
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+  expect(await readFile(target, 'utf8')).toBe('preserve');
+});
+
 test('a foreign replacement is protected before creating the lock', async () => {
   const foreign = Buffer.alloc(100);
   foreign.write('SQLite format 3\0');
