@@ -22,14 +22,24 @@ const record = (mutant: string, error = 'AssertionError') => ({
 });
 const outside = mutant('outside', 'Pending');
 const previous = [record('outside'), record('current'), record('error', 'TypeError')];
+const retrySelection = (...only: string[]) => ({
+  'kill-matrix': true,
+  shard: '1/1',
+  include: [file],
+  only,
+});
 
 function run(
   args: string[],
   mutants: ReturnType<typeof mutant>[],
   counts: Record<string, number> = {},
-  retry: ReturnType<typeof mutant>[] = [],
-  retryRecords: KillRecord[] = [],
+  options: {
+    scope?: 'diff' | 'all';
+    retry?: ReturnType<typeof mutant>[];
+    retryRecords?: KillRecord[];
+  } = {},
 ) {
+  const { scope = 'diff', retry = [], retryRecords = [] } = options;
   const root = mkdtempSync(join(tmpdir(), 'mutation-'));
   cpSync(new URL('../mutation/', import.meta.url), join(root, 'tooling/mutation'), {
     recursive: true,
@@ -42,17 +52,26 @@ function run(
     join(module, 'cli.js'),
     `
     import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-    const args = process.argv.slice(2);
-    appendFileSync('calls', JSON.stringify(args) + '\\n');
-    const dir = args[args.indexOf('--report-dir') + 1];
+    import { parseArgs } from 'node:util';
+    const { values } = parseArgs({ options: {
+      reporter: { type: 'string', multiple: true },
+      'report-dir': { type: 'string' },
+      since: { type: 'string' },
+      'kill-matrix': { type: 'boolean' },
+      shard: { type: 'string' },
+      include: { type: 'string', multiple: true },
+      only: { type: 'string', multiple: true },
+    } });
+    const { reporter, 'report-dir': dir, ...selection } = values;
+    appendFileSync('calls', JSON.stringify(selection) + '\\n');
     mkdirSync(dir, { recursive: true });
-    const mutants = args.includes('--only') ? ${JSON.stringify(retry)} : ${JSON.stringify(mutants)};
-    if (args.includes('--only')) {
+    const mutants = selection.only ? ${JSON.stringify(retry)} : ${JSON.stringify(mutants)};
+    if (selection.only) {
       appendFileSync('.mutator/kill-reasons.jsonl', ${JSON.stringify(formatKillRecords(retryRecords))});
     }
     writeFileSync(dir + '/mutation.json', JSON.stringify({ files: { '${file}': { mutants } } }));
-    if (args.includes('agent')) console.log(JSON.stringify({
-      scope: 'diff', counts: ${JSON.stringify(counts)}, warnings: [
+    if (reporter.includes('agent')) console.log(JSON.stringify({
+      scope: ${JSON.stringify(scope)}, counts: ${JSON.stringify(counts)}, warnings: [
         { kind: 'childProcessTest', test: 'x.test.ts#first', message: 'command with arguments' },
         { kind: 'skippedTest', message: 'skipped test' },
       ],
@@ -85,7 +104,15 @@ test('an empty diff succeeds without dropping unrelated detections', () => {
   expect(result.stderr).toContain('x.test.ts');
   expect(result.stderr).not.toContain('command with arguments');
   expect(result.stderr).toContain('skipped test');
-  expect(result.calls).toEqual([expect.arrayContaining(['--since', 'origin/main'])]);
+  expect(result.calls).toEqual([{ since: 'origin/main' }]);
+  expect(result.records).toEqual(previous);
+});
+
+test('a full report cannot pass as an empty diff', () => {
+  const result = run(['--diff'], [outside], {}, { scope: 'all' });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('mutator の報告が差分ではありません。');
+  expect(result.calls).toEqual([{ since: 'origin/main' }]);
   expect(result.records).toEqual(previous);
 });
 
@@ -94,18 +121,12 @@ test('a diff retries only undecided mutants in an isolated snapshot', () => {
     ['--diff', 'HEAD~2'],
     [outside, mutant('fresh', 'Timeout')],
     { Timeout: 1 },
-    [mutant('fresh', 'Killed')],
-    [record('fresh')],
+    { retry: [mutant('fresh', 'Killed')], retryRecords: [record('fresh')] },
   );
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('Killed 1');
   expect(result.stdout).not.toContain('Pending');
-  expect(result.calls).toEqual([
-    expect.arrayContaining(['--since', 'HEAD~2']),
-    expect.arrayContaining(['--kill-matrix', '--shard', '1/1', '--only', 'fresh']),
-  ]);
-  expect(result.calls[1]).not.toContain('--since');
-  expect(result.calls[1]).not.toContain('outside');
+  expect(result.calls).toEqual([{ since: 'HEAD~2' }, retrySelection('fresh')]);
   expect(result.records).toEqual([...previous, record('fresh')]);
 });
 
@@ -116,10 +137,10 @@ test('a diff fails when a timeout and a built-in error remain after retry', () =
     ['--diff'],
     [outside, timedOut, accidental],
     { Timeout: 1, Killed: 1 },
-    [timedOut, accidental],
+    { retry: [timedOut, accidental] },
   );
   expect(result.status).toBe(1);
-  expect(result.calls[1]).toEqual(expect.arrayContaining(['--kill-matrix', 'slow', 'error']));
+  expect(result.calls).toEqual([{ since: 'origin/main' }, retrySelection('slow', 'error')]);
   expect(result.stderr).toContain('[slow] 検出されていません（Timeout）');
   expect(result.stderr).toContain('[error] 組み込みの例外（TypeError）で落ちただけです。');
   expect(result.stderr).toContain('変異テストの問題: 2件');
@@ -136,7 +157,7 @@ test('a full run checks all mutants and prunes old detections', () => {
   const result = run([], [mutant('current', 'Killed'), outside]);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('[outside] 検出されていません（Pending）');
-  expect(result.calls[0]).not.toContain('--since');
+  expect(result.calls).toEqual([{}]);
   expect(result.records).toEqual([record('current')]);
 });
 
@@ -152,13 +173,15 @@ test.each([[''], ['   '], ['--help'], ['a', 'b']])(
 
 test('a kill outside the diff needs its detecting tests before it can pass', () => {
   const rechecked = mutant('current', 'Pending', 'Rechecked outside the selection: Killed');
-  const result = run(['--diff'], [outside, rechecked], { Killed: 1 }, [
-    mutant('current', 'Killed'),
-  ]);
+  const result = run(
+    ['--diff'],
+    [outside, rechecked],
+    { Killed: 1 },
+    { retry: [mutant('current', 'Killed')] },
+  );
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('Killed 1');
-  expect(result.calls[1]).toEqual(expect.arrayContaining(['--kill-matrix', '--only', 'current']));
-  expect(result.calls[1]).not.toContain('outside');
+  expect(result.calls).toEqual([{ since: 'origin/main' }, retrySelection('current')]);
 });
 
 test('a survivor outside the diff discovered by a recheck fails', () => {
@@ -212,7 +235,12 @@ test('a recheck preserves the reason for ignoring a mutant', () => {
 
 test('a rechecked kill with no matching record fails', () => {
   const rechecked = mutant('previous', 'Pending', 'Rechecked outside the selection: Killed');
-  const result = run(['--diff'], [rechecked], { Killed: 1 }, [mutant('previous', 'Killed')]);
+  const result = run(
+    ['--diff'],
+    [rechecked],
+    { Killed: 1 },
+    { retry: [mutant('previous', 'Killed')] },
+  );
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('[previous] テストが落ちた理由の記録がありません');
 });
