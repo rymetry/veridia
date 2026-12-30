@@ -1,12 +1,16 @@
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, test } from 'vitest';
 import { createArtifactStore } from '../src/artifact-store.ts';
 import { nodeFileOps } from '../src/file-ops.ts';
 import {
   checkWorkspace,
+  checkWorkspaceWithIndex,
   openArtifactReader,
   OperationError,
+  queryWorkspaceStatus,
+  syncWorkspaceIndex,
   type ArtifactDirectory,
   type ArtifactReader,
   type CheckResult,
@@ -1121,6 +1125,26 @@ describe('checkWorkspace: design modes, undeclared models, and tailoring', () =>
 });
 
 describe('checkWorkspace: envelope risks', () => {
+  test('detects a partially matching set of valid risks of the same size', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/env.yaml': lightFeature('FEAT-env', ['REQ-a', 'REQ-b', 'REQ-c'], [
+          'designModes:',
+          '  - mode: structured-model',
+          '    id: MODEL-env',
+          '    requirements: [REQ-a, REQ-b]',
+          '    risks: [RISK-REQ-a, RISK-REQ-c]',
+          'structuredModel: {}',
+        ]),
+      }),
+    );
+    expect(result.diagnostics.map(({ code, pointer }) => [code, pointer])).toEqual([
+      ['design_mode_unimplemented', '/designModes/0/mode'],
+      ['traceability_bypass', '/designModes/0/risks'],
+    ]);
+  });
+
   test.each([
     [
       'exact match',
@@ -4180,6 +4204,33 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
     ]);
   });
 
+  test('does not declare an external charter through an array or a different design mode', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        ...scopedFiles,
+        'qa/features/a.yaml': lightFeature('FEAT-a', ['SPEC-a'], [
+          'designModes:',
+          '  - mode: exploratory-sbtm',
+          '    externalCharter: [SES-a]',
+          '  - mode: structured-model',
+          '    externalCharter: SES-a',
+        ]),
+        'qa/exploratory/a.md': [
+          '---',
+          'schemaVersion: 1',
+          'id: SES-a',
+          'feature: FEAT-a',
+          'requirements: [SPEC-a]',
+          'risks: [RISK-SPEC-a]',
+          '---',
+        ].join('\n'),
+      }),
+    );
+    expect(summarize(result).filter(({ path }) => path === 'qa/exploratory/a.md')).toEqual([
+      { code: 'undeclared_design_model', path: 'qa/exploratory/a.md', line: 3, pointer: '/id' },
+    ]);
+  });
+
   test('does not emit spurious undeclared_design_model on duplicate external charter IDs declared by both features', async () => {
     const charterFor = (featureId: string, reqId: string) =>
       [
@@ -4529,5 +4580,637 @@ describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
         pointer: '',
       },
     ]);
+  });
+});
+
+test('returns every diagnostic when a single file exceeds the argument limit', async () => {
+  const count = 130_000;
+  const path = 'qa/features/many.yaml';
+  const result = await checkWorkspace(
+    memoryReader({
+      'qa/project.yaml': VALID_PROJECT,
+      [path]: lightFeature(
+        'FEAT-many',
+        ['REQ-many'],
+        [
+          'designModes:',
+          '  - mode: formal-z3-mr',
+          '    id: MODEL-many',
+          `    requirements: [${'1,'.repeat(count)}]`,
+          '    risks: [RISK-REQ-many]',
+        ],
+      ),
+    }),
+  );
+  expect(result.diagnostics).toHaveLength(count + 1);
+  expect(result.diagnostics[0]).toMatchObject({ path, code: 'design_model_missing' });
+  const pointers = new Set(
+    result.diagnostics
+      .slice(1)
+      .filter((item) => item.path === path && item.code === 'invalid_value')
+      .map((item) => item.pointer),
+  );
+  expect(pointers.size).toBe(count);
+  const missing = Array.from({ length: count }, (_, index) => index).find(
+    (index) => !pointers.has(`/designModes/0/requirements/${index}`),
+  );
+  expect(missing).toBeUndefined();
+}, 20_000);
+
+const deadline = new Date('2027-01-15T00:00:00.000Z');
+
+function incompleteness(id: string, feature: string, status: string, revisitAt: string): string {
+  return [
+    'schemaVersion: 1',
+    `id: ${id}`,
+    `feature: ${feature}`,
+    'scope: plan',
+    'description: 制限事項',
+    'safetyNet: 手動確認',
+    `revisitAt: "${revisitAt}"`,
+    `status: ${status}`,
+  ].join('\n');
+}
+
+const scopedFiles = {
+  'qa/project.yaml': VALID_PROJECT,
+  'qa/features/a.yaml': lightFeature('FEAT-a', ['SPEC-a']),
+  'qa/features/b.yaml': lightFeature('FEAT-b', ['REQ-b']),
+};
+
+describe('workspace revisit deadlines', () => {
+  test.each([
+    ['2027-01-15', 'approved'],
+    ['2027-01-15T09:00:00+09:00', 'proposed'],
+    ['2027-01-15T09:00:00+09', 'approved'],
+    ['2027-01-15T00:00:00+00', 'proposed'],
+    ['2027-01-15T00:00:00Z', 'approved'],
+    ['2027-01-14T23:59:59.9999Z', 'proposed'],
+  ])(
+    'checks the millisecond boundary of %s (%s) in check and status',
+    async (revisitAt, status) => {
+      const path = 'qa/incompleteness/INC-1.yaml';
+      const reader = memoryReader({
+        ...scopedFiles,
+        [path]: incompleteness('INC-1', 'FEAT-a', status, revisitAt),
+      });
+      const warning = {
+        code: 'revisit_at_due',
+        id: 'INC-1',
+        feature: 'FEAT-a',
+        status,
+        revisitAt,
+        path,
+        line: 7,
+        pointer: '/revisitAt',
+        message: '再評価期限に達しました',
+      };
+      expect((await checkWorkspace(reader)).warnings).toEqual([]);
+      for (const offset of [-1, 0, 1]) {
+        const now = new Date(deadline.getTime() + offset);
+        const warnings = offset === -1 ? [] : [warning];
+        const scoped = await checkWorkspaceWithIndex('.', { reader, now, scope: 'FEAT-a' });
+        expect(scoped).toMatchObject({ scope: 'FEAT-a', diagnostics: [], warnings });
+        const project = await queryWorkspaceStatus('.', { reader, now });
+        expect(project.warnings).toEqual(warnings);
+        expect(project.diagnosticsCount).toBe(0);
+      }
+    },
+  );
+
+  test('includes later case variants in warnings only and checks the five required fields independently', async () => {
+    const valid = incompleteness('INC-1', 'FEAT-a', 'approved', '2027-01-15');
+    const reader = memoryReader({
+      ...scopedFiles,
+      'qa/incompleteness/INC-a.yaml': valid.replace('safetyNet: 手動確認', ''),
+      'qa/incompleteness/INC-A.yaml': valid.replace('approved', 'closed'),
+      'qa/incompleteness/INC-0.yaml': incompleteness('INC-0', 'FEAT-b', 'proposed', '0001-01-01'),
+      'qa/incompleteness/INC-D.yaml': valid
+        .replace('INC-1', 'INC-D')
+        .replace('description: 制限事項', ''),
+      'qa/incompleteness/INC-2.yaml': valid.replace('schemaVersion: 1', 'schemaVersion: 2'),
+      'qa/incompleteness/INC-3.yaml': valid.replace('id: INC-1', 'id: BAD'),
+      'qa/incompleteness/INC-4.yaml': valid.replace('FEAT-a', 'BAD'),
+      'qa/incompleteness/INC-5.yaml': valid.replace('approved', 'unknown'),
+      'qa/incompleteness/INC-6.yaml': valid.replace('2027-01-15', '2027-02-29'),
+      'qa/incompleteness/INC-7.yaml': valid.replace('INC-1', '123'),
+      'qa/incompleteness/INC-8.yaml': valid.replace('FEAT-a', 'false'),
+      'qa/incompleteness/INC-9.yaml': valid.replace('"2027-01-15"', 'null'),
+      'qa/incompleteness/INC-x.yaml': '[',
+      'qa/incompleteness/inc-wrong.yaml': valid,
+    });
+    const full = await checkWorkspace(reader, { now: deadline });
+    expect(full.scope).toBeNull();
+    expect(full.checked.incompleteness).toBe(12);
+    expect(full.warnings.map(({ id, path }) => [id, path])).toEqual([
+      ['INC-0', 'qa/incompleteness/INC-0.yaml'],
+      ['INC-D', 'qa/incompleteness/INC-D.yaml'],
+      ['INC-1', 'qa/incompleteness/INC-a.yaml'],
+    ]);
+    const scoped = await checkWorkspace(reader, { now: deadline, scope: 'FEAT-a' });
+    expect(scoped.checked.incompleteness).toBe(11);
+    expect(scoped.warnings).toEqual(full.warnings.slice(1));
+    expect(
+      scoped.diagnostics.filter((item) => item.path === 'qa/incompleteness/INC-a.yaml'),
+    ).toEqual([expect.objectContaining({ code: 'unexpected_file' })]);
+    const status = await queryWorkspaceStatus('.', { reader, now: deadline });
+    expect(status.warnings).toEqual(full.warnings);
+    expect(status.unparsedFiles).toBe(4);
+  });
+
+  test('rejects invalid clocks even with no records', async () => {
+    const reader = memoryReader({});
+    const now = new Date(Number.NaN);
+    await expect(checkWorkspace(reader, { now })).rejects.toMatchObject({
+      code: 'USAGE',
+      message: '基準時刻が不正です',
+    });
+    await expect(queryWorkspaceStatus('.', { reader, now })).rejects.toMatchObject({
+      code: 'USAGE',
+    });
+  });
+});
+
+describe('workspace scope', () => {
+  test('indexes generated files by category and path regardless of reader order', async () => {
+    const reader = memoryReader({
+      'qa/generated/specs/z.txt': 'z',
+      'qa/generated/briefs/b.md': 'b',
+      'qa/generated/proofs/z.json': 'z',
+      'qa/generated/proofs/A.json': 'A',
+    });
+    const entries = await syncWorkspaceIndex('.', { reader });
+    expect(entries.map(({ path, tier, category }) => [path, tier, category])).toEqual([
+      ['qa/generated/proofs/A.json', 2, 'proofs'],
+      ['qa/generated/proofs/z.json', 2, 'proofs'],
+      ['qa/generated/briefs/b.md', 2, 'briefs'],
+      ['qa/generated/specs/z.txt', 2, 'specs'],
+    ]);
+  });
+
+  test('indexes malformed and forbidden references without resolving them', async () => {
+    const root = await workspaceWith({
+      ...scopedFiles,
+      'qa/features/a.yaml': lightFeature('FEAT-a', ['SPEC-a'], [
+        'designModes:',
+        '  - mode: exploratory-sbtm',
+        '    externalCharter: SES-external',
+        '    requirements: [REQ-b]',
+        '  - mode: structured-model',
+        '    id: MODEL-a',
+        '    externalCharter: SES-forbidden',
+        '    requirements: SPEC-a',
+        '    risks: [RISK-SPEC-a, 5, "", BAD]',
+        '  - mode: exploratory-sbtm',
+        '    id: SES-inline',
+        '    requirements: [SPEC-a]',
+        '    risks: [RISK-SPEC-a]',
+        '  - mode: unknown',
+        '    id: MODEL-x',
+        '    risks: [RISK-SPEC-a]',
+      ]),
+      'qa/exploratory/a.md':
+        '---\nschemaVersion: 1\nid: SES-external\nfeature: FEAT-a\nrequirements: [SPEC-a]\nrisks: [RISK-SPEC-a]\n---',
+      'qa/defects/BUG-a.yaml':
+        'schemaVersion: 1\nid: BUG-a\nfeature: FEAT-a\nstatus: open\ndefeaters: [DEF-absent]',
+    });
+    const options = { now: deadline, scope: 'FEAT-a' };
+    const check = checkWorkspaceWithIndex(root, options);
+    await expect(check).resolves.toMatchObject({
+      checked: { features: 1, exploratory: 1, project: 1, defects: 1 },
+    });
+    const warm = await checkWorkspaceWithIndex(root, options);
+    expect(warm).toEqual(await check);
+    expect(
+      warm.diagnostics
+        .filter(({ code }) => code === 'design_model_missing' || code === 'design_mode_unimplemented')
+        .map(({ message }) => message),
+    ).toEqual([
+      '設計モード exploratory-sbtm はまだ実装されていません',
+      'structured-model に対応するモデル本体がありません',
+      'exploratory-sbtm（SES-inline） に対応するチャーター本体がありません',
+    ]);
+    await expect(queryWorkspaceStatus(root, options)).resolves.toMatchObject({ openQuestions: 0 });
+    const db = new DatabaseSync(join(root, '.veridia/index.sqlite'), { readOnly: true });
+    try {
+      const edges = db.prepare(`
+        SELECT source_id, pointer, target_id_json, check_cross_ref FROM trace_edges
+        WHERE source_path IN ('qa/features/a.yaml', 'qa/defects/BUG-a.yaml')
+        ORDER BY source_path, ordinal
+      `).all();
+      expect(edges.map((edge) => [
+        edge.source_id, edge.pointer, edge.target_id_json, edge.check_cross_ref,
+      ])).toEqual([
+        ['BUG-a', '/feature', '"FEAT-a"', 1],
+        ['FEAT-a', '/designModes/0/externalCharter', '"SES-external"', 1],
+        ['FEAT-a', '/designModes/0/requirements/0', '"REQ-b"', 0],
+        ['MODEL-a', '/designModes/1/externalCharter', '"SES-forbidden"', 0],
+        ['MODEL-a', '/designModes/1/requirements', '"SPEC-a"', 0],
+        ['MODEL-a', '/designModes/1/risks/0', '"RISK-SPEC-a"', 1],
+        ['MODEL-a', '/designModes/1/risks/3', '"BAD"', 0],
+        ['SES-inline', '/designModes/2/requirements/0', '"SPEC-a"', 1],
+        ['SES-inline', '/designModes/2/risks/0', '"RISK-SPEC-a"', 1],
+        ['MODEL-x', '/designModes/3/risks/0', '"RISK-SPEC-a"', 0],
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('reports missing features only after identifying every feature entry', async () => {
+    const scope = 'FEAT-missing';
+    await expect(checkWorkspace(memoryReader(scopedFiles), { scope })).rejects.toMatchObject({
+      code: 'FEATURE_NOT_FOUND',
+      message: '機能 FEAT-missing が見つかりません',
+    });
+    await expect(checkWorkspace(memoryReader({}), { scope: 'SPEC-a' })).rejects.toMatchObject({
+      code: 'USAGE',
+      message: 'スコープには機能 ID を指定してください',
+    });
+    await expect(
+      checkWorkspace(memoryReader({}), { scope: 1 as unknown as string }),
+    ).rejects.toMatchObject({ code: 'USAGE' });
+
+    const invalid = await checkWorkspace(
+      memoryReader({
+        ...scopedFiles,
+        'qa/features/x.yaml': 'schemaVersion: 1\nfeatureId: INVALID',
+      }),
+      { scope },
+    );
+    expect(invalid.checked.features).toBe(1);
+    expect(invalid.diagnostics).toContainEqual(expect.objectContaining({ pointer: '/featureId' }));
+    const syntax = await checkWorkspace(
+      memoryReader({
+        ...scopedFiles,
+        'qa/features/x.yaml': '[',
+      }),
+      { scope },
+    );
+    expect(summarize(syntax)).toEqual([
+      { code: 'yaml_syntax', path: 'qa/features/x.yaml', line: 1, pointer: '' },
+    ]);
+    const unexpected = await checkWorkspace(
+      memoryReader({
+        ...scopedFiles,
+        'qa/features/A.yaml': scopedFiles['qa/features/a.yaml'],
+        'qa/features/readme.txt': '',
+      }),
+      { scope },
+    );
+    expect(unexpected.checked.features).toBe(0);
+    expect(summarize(unexpected)).toEqual([
+      { code: 'unexpected_file', path: 'qa/features/a.yaml', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/features/readme.txt', line: null, pointer: '' },
+    ]);
+    await expect(
+      checkWorkspace(
+        memoryReader({
+          ...scopedFiles,
+          'qa/questions/wrong.yaml': '',
+        }),
+        { scope },
+      ),
+    ).rejects.toMatchObject({ code: 'FEATURE_NOT_FOUND' });
+  });
+
+  test('always checks the project even if it contains an unrelated feature field', async () => {
+    const reader = memoryReader({
+      ...scopedFiles,
+      'qa/project.yaml': 'schemaVersion: 2\nfeature: FEAT-b',
+    });
+    await expect(checkWorkspace(reader, { scope: 'FEAT-a' })).resolves.toMatchObject({
+      checked: { project: 1, features: 1 },
+      diagnostics: [{ code: 'unsupported_schema_version', path: 'qa/project.yaml' }],
+    });
+  });
+
+  test('retains every unowned file and walk diagnostic, even when other features use a future version', async () => {
+    const reader = memoryReader({
+      'qa/features/a.yaml': 'schemaVersion: 2\nfeatureId: FEAT-a',
+      'qa/features/b.yaml': 'schemaVersion: 2\nfeatureId: FEAT-b',
+      'qa/questions/Q-b.yaml': 'schemaVersion: 1\nfeature: FEAT-b',
+      'qa/questions/Q-a.yaml': 'schemaVersion: 1\nfeature: FEAT-a',
+      'qa/questions/Q-unowned.yaml': 'schemaVersion: 1',
+      'qa/questions/Q-invalid.yaml': 'schemaVersion: 1\nfeature: 2',
+      'qa/questions/Q-missing.yaml': 'schemaVersion: 1\nfeature: FEAT-missing',
+      'qa/defects/BUG-bad.yaml': '[',
+      'qa/exploratory/wrong.yaml': '',
+      'qa/incompleteness/INC-2.yaml': incompleteness(
+        'INC-2',
+        'FEAT-missing',
+        'approved',
+        '2027-01-15',
+      ),
+      'qa/decisions/GATE1-a.yaml': 'schemaVersion: 1\nfeature: FEAT-b',
+    });
+    const result = await checkWorkspace(reader, { scope: 'FEAT-a', now: deadline });
+    expect(result.checked).toEqual({
+      project: 0,
+      features: 1,
+      questions: 4,
+      exploratory: 0,
+      defects: 1,
+      incompleteness: 1,
+      decisions: 0,
+    });
+    expect(result.warnings).toEqual([]);
+    expect([...new Set(result.diagnostics.map((d) => d.path))]).toEqual([
+      'qa/defects/BUG-bad.yaml',
+      'qa/exploratory/wrong.yaml',
+      'qa/features/a.yaml',
+      'qa/incompleteness/INC-2.yaml',
+      'qa/project.yaml',
+      'qa/questions/Q-a.yaml',
+      'qa/questions/Q-invalid.yaml',
+      'qa/questions/Q-missing.yaml',
+      'qa/questions/Q-unowned.yaml',
+    ]);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'unsupported_schema_version',
+        path: 'qa/features/a.yaml',
+      }),
+    );
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'undefined_reference',
+        path: 'qa/questions/Q-a.yaml',
+        pointer: '/feature',
+      }),
+    );
+  });
+
+  test('uses global definitions and keeps only inbound diagnostics from other features, including malformed slots', async () => {
+    const reader = memoryReader({
+      ...scopedFiles,
+      'qa/features/a.yaml': lightFeature(
+        'FEAT-a',
+        ['SPEC-a'],
+        [
+          'defeaters:',
+          '  - id: DEF-a',
+          '    doubt: missing case',
+          '    requirements: [REQ-b, REQ-absent]',
+        ],
+      ),
+      'qa/features/b.yaml': lightFeature(
+        'FEAT-b',
+        ['REQ-b'],
+        [
+          'designModes:',
+          '  - mode: exploratory-sbtm',
+          '    externalCharter: SES-b',
+          '    requirements: [SPEC-a]',
+          '    risks: [RISK-SPEC-A]',
+          '  - mode: structured-model',
+          '    id: MODEL-b',
+          '    requirements: [REQ-b]',
+          '    risks: [RISK-SPEC-a, RISK-SPEC-A, RISK-REQ-absent, RISK-FEAT-a]',
+          '    externalCharter: SPEC-a',
+          'defeaters:',
+          '  - id: DEF-b',
+          '    requirements: SPEC-a',
+        ],
+      ),
+      'qa/questions/Q-other.yaml':
+        'schemaVersion: 1\nfeature: FEAT-b\nrequirements: [SPEC-a, REQ-b, SPEC-A, REQ-missing, DEF-a, FEAT-a]',
+      'qa/questions/Q-scalar.yaml': 'schemaVersion: 1\nfeature: FEAT-b\nrequirements: SPEC-a',
+      'qa/incompleteness/INC-other.yaml':
+        'schemaVersion: 1\nfeature: FEAT-b\nscope: plan\ndefeaters: [DEF-a]',
+      'qa/decisions/GATE1-other.yaml':
+        'schemaVersion: 1\nfeature: FEAT-b\ngate: gate1\nprerequisiteDecisionId: [SPEC-a]\nquestions: [SPEC-a]\ndefeaters: [DEF-a]\nincompleteness: SPEC-a',
+      'qa/decisions/GATE2-other.yaml':
+        'schemaVersion: 1\nfeature: FEAT-b\ngate: gate2\nprerequisiteDecisionId: [SPEC-a]',
+      'qa/defects/BUG-other.yaml': 'schemaVersion: 1\nfeature: FEAT-b\nrequirements: SPEC-a',
+      'qa/exploratory/other.md':
+        '---\nschemaVersion: 1\nfeature: FEAT-b\nrequirements: [SPEC-a]\nrisks: RISK-SPEC-a\n---',
+    });
+    const options = { reader, now: deadline, scope: 'FEAT-a' };
+    const result = await checkWorkspaceWithIndex('.', options);
+    expect(result).toEqual(await checkWorkspace(reader, options));
+    expect(result.checked).toEqual({
+      project: 1,
+      features: 1,
+      questions: 0,
+      exploratory: 0,
+      decisions: 0,
+      defects: 0,
+      incompleteness: 0,
+    });
+    expect(result.diagnostics.map(({ path, pointer, code }) => [path, pointer, code])).toEqual([
+      ['qa/decisions/GATE1-other.yaml', '/prerequisiteDecisionId', 'invalid_value'],
+      ['qa/decisions/GATE1-other.yaml', '/questions/0', 'traceability_bypass'],
+      ['qa/decisions/GATE1-other.yaml', '/defeaters/0', 'foreign_reference'],
+      ['qa/decisions/GATE1-other.yaml', '/incompleteness', 'invalid_value'],
+      ['qa/decisions/GATE2-other.yaml', '/prerequisiteDecisionId', 'invalid_value'],
+      ['qa/defects/BUG-other.yaml', '/requirements', 'invalid_value'],
+      ['qa/exploratory/other.md', '/requirements/0', 'foreign_reference'],
+      ['qa/exploratory/other.md', '/risks', 'invalid_value'],
+      ['qa/features/a.yaml', '/defeaters/0/requirements/0', 'foreign_reference'],
+      ['qa/features/a.yaml', '/defeaters/0/requirements/1', 'undefined_reference'],
+      ['qa/features/b.yaml', '/designModes/0/requirements', 'invalid_value'],
+      ['qa/features/b.yaml', '/designModes/0/risks', 'invalid_value'],
+      ['qa/features/b.yaml', '/designModes/1/risks/0', 'foreign_reference'],
+      ['qa/features/b.yaml', '/designModes/1/risks/1', 'undefined_reference'],
+      ['qa/features/b.yaml', '/designModes/1/externalCharter', 'invalid_value'],
+      ['qa/features/b.yaml', '/defeaters/0/requirements', 'invalid_value'],
+      ['qa/incompleteness/INC-other.yaml', '/defeaters', 'invalid_value'],
+      ['qa/questions/Q-other.yaml', '/requirements/0', 'foreign_reference'],
+      ['qa/questions/Q-other.yaml', '/requirements/2', 'undefined_reference'],
+      ['qa/questions/Q-other.yaml', '/requirements/4', 'traceability_bypass'],
+      ['qa/questions/Q-other.yaml', '/requirements/5', 'traceability_bypass'],
+      ['qa/questions/Q-scalar.yaml', '/requirements', 'invalid_value'],
+    ]);
+  });
+
+  test('keeps inbound risk references to the first normalized owner and the exact owner', async () => {
+    const reader = memoryReader({
+      ...scopedFiles,
+      'qa/features/a.yaml': lightFeature('FEAT-a', ['SPEC-First']),
+      'qa/features/b.yaml': lightFeature('FEAT-b', ['SPEC-FIRST']),
+      'qa/features/c.yaml': lightFeature('FEAT-c', ['REQ-c'], [
+        'designModes:',
+        '  - mode: structured-model',
+        '    id: MODEL-c',
+        '    requirements: [REQ-c]',
+        '    risks: [RISK-SPEC-first, RISK-SPEC-FIRST, RISK-SPEC-First]',
+      ]),
+    });
+    const inbound = async (scope: string) => {
+      const result = await checkWorkspace(reader, { scope });
+      return result.diagnostics
+        .filter(({ path }) => path === 'qa/features/c.yaml')
+        .map(({ pointer, code }) => [pointer, code]);
+    };
+    expect(await inbound('FEAT-a')).toEqual([
+      ['/designModes/0/risks/0', 'undefined_reference'],
+      ['/designModes/0/risks/1', 'foreign_reference'],
+      ['/designModes/0/risks/2', 'foreign_reference'],
+    ]);
+    expect(await inbound('FEAT-b')).toEqual([
+      ['/designModes/0/risks/1', 'foreign_reference'],
+    ]);
+  });
+
+  test('keeps case-folded duplicates of a scoped feature even if its own version is unknown', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        ...scopedFiles,
+        'qa/features/a.yaml': 'schemaVersion: 2\nfeatureId: FEAT-a',
+        'qa/features/y.yaml': lightFeature('FEAT-A', ['REQ-y']),
+        'qa/features/z.yaml': lightFeature('FEAT-A', ['REQ-z']),
+      }),
+      { scope: 'FEAT-a' },
+    );
+    expect(result.diagnostics.map(({ path, code }) => [path, code])).toEqual([
+      ['qa/features/a.yaml', 'unsupported_schema_version'],
+      ['qa/features/z.yaml', 'duplicate_id'],
+    ]);
+  });
+
+  test('reports the entire duplicate group on either side of a scoped definition', async () => {
+    const result = checkWorkspace(
+      memoryReader({
+        ...scopedFiles,
+        'qa/features/a.yaml': lightFeature('FEAT-a', ['SPEC-first', 'REQ-middle']),
+        'qa/features/b.yaml': lightFeature('FEAT-b', ['SPEC-FIRST', 'SPEC-FIRST', 'REQ-unrelated']),
+        'qa/features/c.yaml': lightFeature('FEAT-c', ['REQ-MIDDLE', 'REQ-UNRELATED']),
+        'qa/features/d.yaml': lightFeature('FEAT-d', ['REQ-middle', 'REQ-unrelated']),
+      }),
+      { scope: 'FEAT-a' },
+    );
+    await expect(result).resolves.toMatchObject({ checked: { features: 1 } });
+    expect((await result).diagnostics.map(({ code, path, pointer }) => [code, path, pointer])).toEqual([
+      ['duplicate_id', 'qa/features/b.yaml', '/requirements/0/id'],
+      ['duplicate_id', 'qa/features/b.yaml', '/requirements/1/id'],
+      ['duplicate_id', 'qa/features/c.yaml', '/requirements/0/id'],
+      ['duplicate_id', 'qa/features/d.yaml', '/requirements/0/id'],
+    ]);
+  });
+});
+
+describe('workspace status', () => {
+  test.each([
+    [{}, 'missing', 1, 0],
+    [{ 'qa/Project.yaml': VALID_PROJECT }, 'missing', 2, 1],
+    [{ 'qa/project.yaml': VALID_PROJECT, 'qa/Project.yaml': VALID_PROJECT }, 'invalid', 1, 1],
+    [{ 'qa/project.yaml': 'schemaVersion: 1\n' }, 'invalid', 4, 0],
+    [{ 'qa/project.yaml': 'schemaVersion: 2\n' }, 'invalid', 1, 1],
+    [{ 'qa/project.yaml': 'schemaVersion: 2\n', 'qa/features/new.yaml': '[' }, 'invalid', 2, 2],
+    [{ 'qa/project.yaml': VALID_PROJECT, 'qa/features/new.yaml': '[' }, 'valid', 1, 1],
+  ] as const)(
+    'reports project and unparsed entries in %j',
+    async (files, project, diagnosticsCount, unparsedFiles) => {
+      const status = await queryWorkspaceStatus('.', {
+        reader: memoryReader(files),
+        now: deadline,
+      });
+      expect(status).toEqual({
+        project,
+        diagnosticsCount,
+        unparsedFiles,
+        risks: { High: 0, Medium: 0, Low: 0 },
+        openQuestions: 0,
+        features: [],
+        warnings: [],
+      });
+    },
+  );
+
+  test('summarizes each canonical feature once with exact owners, partial records and a computed risk floor', async () => {
+    const decision = (id: string, gate: string, outcome: string, feature = 'FEAT-z') =>
+      `schemaVersion: 1\nid: ${id}\nfeature: ${feature}\ngate: ${gate}\noutcome: ${outcome}`;
+    const reader = memoryReader({
+      'qa/project.yaml': VALID_PROJECT,
+      'qa/features/z.yaml': lightFeature('FEAT-A', ['REQ-dup']),
+      'qa/features/b.yaml': lightFeature('FEAT-a', ['REQ-canonical', 'REQ-canonical2']),
+      'qa/features/c.yaml': lightFeature('FEAT-a', ['REQ-dup2']),
+      'qa/features/BAD.yaml': 'schemaVersion: 2\nfeatureId: FEAT-v2',
+      'qa/features/bad.yaml': lightFeature('FEAT-later', ['REQ-later']),
+      'qa/features/Z0.yaml': [
+        'schemaVersion: 1',
+        'featureId: FEAT-z',
+        'title: 2',
+        'tailoring: wrong',
+        'requirements:',
+        '  - { risk: { impact: 5, probability: 2, level: Low } }',
+        '  - { risk: { impact: 2, probability: 3, level: unknown } }',
+        '  - { risk: { impact: 1, probability: 1, level: High } }',
+        '  - { risk: { impact: 1, probability: 1, level: Medium } }',
+        '  - { risk: { impact: 3, probability: 3 } }',
+        '  - { risk: { impact: 1, probability: 1 } }',
+        '  - { risk: { impact: 6, probability: 1, level: High } }',
+        '  - { risk: { impact: 1, probability: 0, level: Medium } }',
+        '  - { risk: { impact: 1, probability: 1.000000000000000001 } }',
+        '  - { risk: .nan }',
+        '  - null',
+      ].join('\n'),
+      'qa/questions/Q-A.yaml': 'schemaVersion: 1\nfeature: FEAT-A\nstatus: open',
+      'qa/questions/Q-orphan.yaml': 'schemaVersion: 1\nfeature: FEAT-absent\nstatus: open',
+      'qa/questions/Q-missing.yaml': 'schemaVersion: 1\nstatus: open',
+      'qa/questions/Q-answer.yaml': 'schemaVersion: 1\nfeature: FEAT-a\nstatus: answered',
+      'qa/questions/Q-v2.yaml': 'schemaVersion: 2\nfeature: FEAT-z\nstatus: open',
+      'qa/questions/Q-z.yaml': 'schemaVersion: 1\nfeature: FEAT-z\nstatus: open',
+      'qa/decisions/GATE1-1.yaml': decision('GATE1-1', 'gate1', 'approved'),
+      'qa/decisions/GATE1-2.yaml': decision('GATE1-2', 'gate1', 'approved'),
+      'qa/decisions/GATE1-3.yaml': decision('GATE1-3', 'gate1', 'rejected'),
+      'qa/decisions/GATE2-1.yaml': decision('GATE2-1', 'gate2', 'rejected'),
+      'qa/decisions/GATE2-2.yaml': decision('GATE2-2', 'gate2', 'approved', 'FEAT-a'),
+      'qa/decisions/GATE12-1.yaml': decision('GATE12-1', 'gate1+2', 'approved'),
+      'qa/decisions/GATE12-2.yaml': decision('GATE12-2', 'gate1+2', 'rejected', 'FEAT-a'),
+      'qa/decisions/GATE1-wrong.yaml': decision('GATE1-wrong', 'gate2', 'approved'),
+      'qa/decisions/GATE1-invalid.yaml': decision('GATE1-invalid', 'invalid', 'approved'),
+      'qa/decisions/GATE1-bad.yaml': decision('GATE1-bad', 'gate1', 'unknown'),
+      'qa/decisions/GATE1-no-id.yaml': decision('123', 'gate1', 'approved'),
+      'qa/decisions/GATE1-unknown.yaml': decision('GATE1-unknown', 'gate1', 'approved', 'FEAT-A'),
+      'qa/decisions/GATE1-v2.yaml': decision('GATE1-v2', 'gate1', 'approved').replace(
+        'schemaVersion: 1',
+        'schemaVersion: 2',
+      ),
+    });
+    const check = checkWorkspace(reader, { now: deadline });
+    await expect(check).resolves.toMatchObject({ checked: { features: 5 } });
+    const { diagnostics } = await check;
+    expect(diagnostics.filter((d) => d.code === 'duplicate_id').map((d) => d.path)).toEqual([
+      'qa/features/c.yaml',
+      'qa/features/z.yaml',
+    ]);
+    await expect(queryWorkspaceStatus('.', { reader, now: deadline })).resolves.toEqual({
+      project: 'valid',
+      diagnosticsCount: diagnostics.length,
+      unparsedFiles: 4,
+      risks: { High: 2, Medium: 3, Low: 3 },
+      openQuestions: 4,
+      features: [
+        {
+          featureId: 'FEAT-a',
+          path: 'qa/features/b.yaml',
+          title: 'FEAT-a の機能',
+          tailoring: 'light-brief',
+          risks: { High: 0, Medium: 0, Low: 2 },
+          openQuestions: 0,
+          decisions: {
+            gate1: { recorded: { approved: 0, rejected: 0 }, validity: 'none' },
+            gate2: { recorded: { approved: 1, rejected: 0 }, validity: 'unverified' },
+            'gate1+2': { recorded: { approved: 0, rejected: 1 }, validity: 'none' },
+          },
+        },
+        {
+          featureId: 'FEAT-z',
+          path: 'qa/features/Z0.yaml',
+          title: null,
+          tailoring: null,
+          risks: { High: 2, Medium: 3, Low: 1 },
+          openQuestions: 1,
+          decisions: {
+            gate1: { recorded: { approved: 2, rejected: 1 }, validity: 'unverified' },
+            gate2: { recorded: { approved: 0, rejected: 1 }, validity: 'none' },
+            'gate1+2': { recorded: { approved: 1, rejected: 0 }, validity: 'unverified' },
+          },
+        },
+      ],
+      warnings: [],
+    });
   });
 });

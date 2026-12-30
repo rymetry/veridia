@@ -57,7 +57,7 @@ export type IndexReader = ArtifactReader &
 
 export async function openIndexReader(cwd: string): Promise<IndexReader> {
   const { read, list, caseVariants, hasDirectory, findUpward, isWorkspace } =
-    await createArtifactStore(cwd, nodeFileOps, () => false);
+    await storeForDirectories(cwd, []);
   return { read, list, caseVariants, hasDirectory, findUpward, isWorkspace };
 }
 
@@ -66,6 +66,13 @@ export function openArtifactStore(
   cwd: string,
   directories: readonly ArtifactDirectory[],
 ): Promise<ArtifactStore> {
+  return storeForDirectories(cwd, directories);
+}
+
+function storeForDirectories(
+  cwd: string,
+  directories: readonly ArtifactDirectory[],
+): Promise<InitialStore> {
   // 写しを取る。開いた後で呼び出し側が一覧を変えても、書ける場所は変わらない。
   const writable = new Set(directories);
   return createArtifactStore(cwd, nodeFileOps, (path) => {

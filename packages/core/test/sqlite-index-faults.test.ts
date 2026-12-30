@@ -1,0 +1,260 @@
+import { execFile } from 'node:child_process';
+import { open, readFile, readdir, rename, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout } from 'node:timers/promises';
+import { afterEach, expect, test, vi } from 'vitest';
+import { syncWorkspaceIndex } from '../src/sqlite-index.ts';
+import { workspaceWith } from './workspace.ts';
+
+const INDEX = '.veridia/index.sqlite';
+const files = { 'qa/project.yaml': 'schemaVersion: 1\n' };
+const failure = { name: 'OperationError', code: 'WRITE_FAILED' };
+const os = vi.hoisted(() => ({ platform: 'linux', dd: true, header: undefined as Buffer | undefined, ioError: false }));
+
+// 同じ実ファイルで、POSIX の dd 不在や Windows の一時的な共有違反を再現する。
+vi.mock('node:process', async (original) => ({
+  ...await original<typeof import('node:process')>(),
+  get platform() { return os.platform; },
+}));
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open), rename: vi.fn(fs.rename) };
+});
+
+vi.mock('node:child_process', async (original) => {
+  const child = await original<typeof import('node:child_process')>();
+  return {
+    ...child,
+    execFile: vi.fn((file: string, args: string[], options: { encoding: 'buffer' },
+      done: (error: Error | null, data?: Buffer) => void) => {
+      if (os.ioError || (!os.dd && file.endsWith('/dd'))) done(new Error('read failed'));
+      else if (os.header) done(null, os.header);
+      else return child.execFile(file, args, options, done);
+      return { stdin: null };
+    }),
+  };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(execFile).mockClear();
+  vi.mocked(open).mockReset();
+  vi.mocked(rename).mockReset();
+  Object.assign(os, { platform: 'linux', dd: true, header: undefined, ioError: false });
+});
+
+test.each(['WORKSPACE_CONFLICT', 'WRITE_FAILED'])('a completed POSIX reader settles the request with %s', async (code) => {
+  const bytes = Buffer.alloc(100);
+  bytes.write('SQLite format 3\0');
+  os.header = bytes;
+  os.ioError = code === 'WRITE_FAILED';
+  const root = await workspaceWith({ ...files, [INDEX]: bytes });
+  // 子プロセスは同期的に応答済み。コールバックの結果を捨てて待ち続けるケースも検出する。
+  const controller = new AbortController();
+  try {
+    const pending = setTimeout(1500, 'pending', { signal: controller.signal });
+    await expect(Promise.race([syncWorkspaceIndex(root), pending])).rejects.toMatchObject({ code });
+  } finally {
+    controller.abort();
+  }
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+});
+
+test('both POSIX readers request exactly 100 binary bytes before falling back to Node', async () => {
+  os.dd = false;
+  const bytes = Buffer.alloc(1024);
+  bytes.write('SQLite format 3\0');
+  const root = await workspaceWith({ ...files, [INDEX]: bytes });
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: 'WORKSPACE_CONFLICT' });
+  for (const dd of ['/bin/dd', '/usr/bin/dd']) {
+    expect(execFile).toHaveBeenCalledWith(dd, ['ibs=1', 'count=100', 'if=' + join(root, INDEX)],
+      { encoding: 'buffer' }, expect.any(Function));
+  }
+  expect(execFile).toHaveBeenCalledWith(process.execPath,
+    ['--no-warnings', '-e', expect.any(String), join(root, INDEX)], { encoding: 'buffer' }, expect.any(Function));
+});
+
+test('a file below 100 bytes needs no header I/O even when no POSIX reader is available', async () => {
+  os.ioError = true;
+  const root = await workspaceWith({ ...files, [INDEX]: Buffer.alloc(99) });
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  expect(execFile).not.toHaveBeenCalled();
+});
+
+test('the Node fallback reads a binary header and propagates I/O failures without publishing', async () => {
+  os.dd = false;
+  const bytes = Buffer.alloc(100);
+  bytes.write('SQLite format 3\0');
+  bytes.set([0xc2, 0x80], 44);
+  bytes.writeUInt32BE(0x56524449, 69);
+  const root = await workspaceWith({ ...files, [INDEX]: bytes });
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: 'WORKSPACE_CONFLICT' });
+  os.ioError = true;
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject(failure);
+  expect(await readFile(join(root, INDEX))).toEqual(bytes);
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+});
+
+test('a successful read ending before byte 100 does not establish foreign ownership', async () => {
+  os.header = Buffer.alloc(99);
+  os.header.write('SQLite format 3\0');
+  const root = await workspaceWith({ ...files, [INDEX]: Buffer.alloc(100) });
+  await expect(syncWorkspaceIndex(root)).resolves.toMatchObject([{ path: 'qa/project.yaml' }]);
+  expect((await readFile(join(root, INDEX))).subarray(68, 72).toString()).toBe('VRDI');
+});
+
+test('a Windows header read error closes the handle and preserves the index', async () => {
+  os.platform = 'win32';
+  const bytes = Buffer.alloc(100);
+  const root = await workspaceWith({ ...files, [INDEX]: bytes });
+  const cause = new Error('disk failure');
+  const close = vi.fn();
+  vi.mocked(open).mockResolvedValueOnce({
+    read: vi.fn().mockRejectedValue(cause), close,
+  } as unknown as FileHandle);
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ ...failure, cause });
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(await readFile(join(root, INDEX))).toEqual(bytes);
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+});
+
+test.each([99, 100])('Windows reads to EOF or byte 100 over multiple reads (%d bytes)', async (size) => {
+  os.platform = 'win32';
+  const root = await workspaceWith({ ...files, [INDEX]: Buffer.alloc(100) });
+  const input = Buffer.alloc(size);
+  input.write('SQLite format 3\0');
+  const close = vi.fn();
+  let position = 0;
+  const read = async (target: Buffer, start: number, length: number) => {
+    if (length <= 0 || position > input.length) throw new Error('read past the requested header');
+    const copied = input.copy(target, start, position, position + Math.min(47, length));
+    position += copied;
+    return { bytesRead: copied };
+  };
+  vi.mocked(open).mockResolvedValueOnce({ read, close } as unknown as FileHandle);
+  if (size === 100) {
+    await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: 'WORKSPACE_CONFLICT' });
+    expect(await readdir(join(root, '.veridia'))).toEqual(['index.sqlite']);
+  } else {
+    await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  }
+  expect(position).toBe(size);
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test.each(['EBUSY', 'EACCES', 'EPERM'])('temporary Windows %s retries the publish operation', async (code) => {
+  os.platform = 'win32';
+  vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+  const root = await workspaceWith({ ...files, [INDEX]: 'broken' });
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  expect(rename).toHaveBeenCalledTimes(2);
+  expect((await readFile(join(root, INDEX))).subarray(68, 72).toString()).toBe('VRDI');
+});
+
+test('a Windows retry rechecks ownership before replacing the destination', async () => {
+  os.platform = 'win32';
+  const root = await workspaceWith({ ...files, [INDEX]: 'broken' });
+  const foreign = Buffer.alloc(100);
+  foreign.write('SQLite format 3\0');
+  vi.mocked(rename).mockImplementationOnce(async () => {
+    await writeFile(join(root, INDEX), foreign);
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: 'WORKSPACE_CONFLICT' });
+  expect(rename).toHaveBeenCalledTimes(1);
+  expect(await readFile(join(root, INDEX))).toEqual(foreign);
+  expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+});
+
+test.each([
+  ['win32', 'EBUSY', 'SQLITE_LOCK_CONFLICT'],
+  ['win32', 'EIO', 'WRITE_FAILED'],
+  ['linux', 'EBUSY', 'WRITE_FAILED'],
+])('failed publish on %s with %s preserves the old file and cleans up', async (platform, code, expected) => {
+  os.platform = platform!;
+  const cause = Object.assign(new Error(code), { code });
+  vi.mocked(rename).mockImplementation(async () => {
+    if (vi.mocked(rename).mock.calls.length > 7) throw new Error('retry limit exceeded');
+    throw cause;
+  });
+  const root = await workspaceWith({ ...files, [INDEX]: 'broken' });
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ code: expected, cause });
+  expect(rename).toHaveBeenCalledTimes(expected === 'SQLITE_LOCK_CONFLICT' ? 7 : 1);
+  expect(await readFile(join(root, INDEX), 'utf8')).toBe('broken');
+  expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+});
+
+test.each([5, 6, 261, 262])('SQLite lock code %i retains the original failure', async (errcode) => {
+  const root = await workspaceWith(files);
+  const cause = Object.assign(new Error('busy'), { errcode });
+  const faultHooks = { onBeforeCommit() { throw cause; } };
+  await expect(syncWorkspaceIndex(root, { faultHooks })).rejects.toMatchObject({
+    code: 'SQLITE_LOCK_CONFLICT', cause,
+    message: 'インデックスのロックを取得できませんでした。ほかの処理の終了後に再実行してください。',
+  });
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.lock']);
+});
+
+test('an invalid timeout reports the usage error before opening the gate', async () => {
+  const root = await workspaceWith(files);
+  await expect(syncWorkspaceIndex(root, { faultHooks: { busyTimeoutMs: NaN } })).rejects.toMatchObject({
+    code: 'USAGE', message: 'ロック待機時間が範囲外です。',
+  });
+  expect(await readdir(join(root, '.veridia'))).toEqual([]);
+});
+
+test('gate, bootstrap and warm connections each receive a full busy timeout', async () => {
+  const root = await workspaceWith(files);
+  const original = DatabaseSync.prototype.exec;
+  const timeouts: unknown[] = [];
+  vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function(this: DatabaseSync, sql) {
+    original.call(this, sql);
+    if (/busy_timeout/i.test(sql)) timeouts.push(this.prepare('PRAGMA busy_timeout').get()?.timeout);
+  });
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  for (const busyTimeoutMs of [0, 73, 2147483647]) {
+    await expect(syncWorkspaceIndex(root, { faultHooks: { busyTimeoutMs } })).resolves.toHaveLength(1);
+  }
+  expect(timeouts).toEqual([5000, 5000, 5000, 5000, 0, 0, 73, 73, 2147483647, 2147483647]);
+});
+
+test.each([
+  ['journal_mode', "SELECT 'delete' AS journal_mode"],
+  ['wal_checkpoint', 'SELECT 1 AS busy, 0 AS log, 0 AS checkpointed'],
+  ['wal_checkpoint', 'SELECT 0 AS busy, 2 AS log, 1 AS checkpointed'],
+])('a failed %s on bootstrap never publishes a partial database (%s)', async (pragma, sql) => {
+  const root = await workspaceWith({ ...files, [INDEX]: 'broken' });
+  const original = DatabaseSync.prototype.prepare;
+  vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function(this: DatabaseSync, query) {
+    return original.call(this, query.includes(pragma!) ? sql! : query);
+  });
+  const message = pragma === 'journal_mode'
+    ? 'インデックスを WAL モードに変更できませんでした。'
+    : 'インデックスのチェックポイントが完了しませんでした。';
+  await expect(syncWorkspaceIndex(root)).rejects.toMatchObject({ ...failure, message });
+  expect(await readFile(join(root, INDEX), 'utf8')).toBe('broken');
+  expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+});
+
+test.each([
+  ['journal_mode', "SELECT 'delete' AS journal_mode"],
+  ['integrity_check', "SELECT 'malformed' AS integrity_check"],
+])('a failed %s on an owned database triggers full recovery', async (pragma, sql) => {
+  const root = await workspaceWith(files);
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  const inode = (await stat(join(root, INDEX))).ino;
+  const original = DatabaseSync.prototype.prepare;
+  let first = true;
+  vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function(this: DatabaseSync, query) {
+    if (first && query.includes(pragma!)) {
+      first = false;
+      return original.call(this, sql!);
+    }
+    return original.call(this, query);
+  });
+  await expect(syncWorkspaceIndex(root)).resolves.toHaveLength(1);
+  expect((await stat(join(root, INDEX))).ino).not.toBe(inode);
+});

@@ -1,156 +1,113 @@
+import { createHash } from 'node:crypto';
 import {
-  checkTailoringConstraints,
-  classifyId,
-  DESIGN_MODES,
+  isRevisitAtDue,
   isValidId,
-  joinPointer,
   normalizeId,
-  parseDecision,
-  parseDefect,
-  parseDesign,
-  parseExternalCharter,
-  parseIncompleteness,
-  parsePlan,
-  parseProject,
-  parseQuestion,
   riskIdFor,
-  SCHEMA_VERSION,
-  TAILORING_PROFILES,
-  type DesignMode,
-  type DiagnosticCode,
-  type IdKind,
-  type Parsed,
-  type SchemaProblem,
+  type GateKind,
+  type TailoringProfile,
 } from '@veridia/schema';
 import type { ArtifactReader, FileSnapshot } from './artifact-store.ts';
 import { PROJECT_FILE, type ArtifactDirectory } from './layout.ts';
 import { managedPath } from './managed-path.ts';
 import { OperationError } from './operation-error.ts';
-import { parseFrontmatterBytes, parseYamlBytes } from './yaml-parser.ts';
+import {
+  extractFile,
+  type Diagnostic,
+  type FileCounts,
+  type FileFacts,
+  type FileInput,
+  type FileMetadata,
+  type RiskCounts,
+  type WorkspaceWarning,
+} from './workspace-facts.ts';
 
-export type FileCounts = {
-  readonly project: number;
-  readonly features: number;
-  readonly exploratory: number;
-  readonly questions: number;
-  readonly defects: number;
-  readonly incompleteness: number;
-  readonly decisions: number;
-};
+export {
+  extractFile,
+  type Diagnostic,
+  type FileCounts,
+  type FileFacts,
+  type FileInput,
+  type IndexedArtifactHash,
+  type RevisitAtWarning,
+  type RiskCounts,
+  type WorkspaceWarning,
+} from './workspace-facts.ts';
 
-export type Diagnostic = {
-  readonly code: DiagnosticCode;
-  readonly path: string;
-  readonly line: number | null;
-  readonly pointer: string;
-  readonly message: string;
+export type CheckOptions = {
+  readonly now?: Date;
+  readonly scope?: string;
 };
 
 export type CheckResult = {
+  readonly scope: string | null;
   readonly checked: FileCounts;
   readonly diagnostics: readonly Diagnostic[];
+  readonly warnings: readonly WorkspaceWarning[];
 };
 
-type DirectoryCategory = Exclude<keyof FileCounts, 'project'>;
+export type RecordedDecisionCounts = {
+  readonly approved: number;
+  readonly rejected: number;
+};
+
+export type GateDecisionValidity = 'none' | 'unverified' | 'valid' | 'stale' | 'invalid';
+
+export type GateStatus = {
+  readonly recorded: RecordedDecisionCounts;
+  readonly validity: GateDecisionValidity;
+};
+
+export type FeatureDecisionsStatus = {
+  readonly gate1: GateStatus;
+  readonly gate2: GateStatus;
+  readonly 'gate1+2': GateStatus;
+};
+
+export type FeatureStatus = {
+  readonly featureId: string;
+  readonly path: string;
+  readonly title: string | null;
+  readonly tailoring: TailoringProfile | null;
+  readonly risks: RiskCounts;
+  readonly openQuestions: number;
+  readonly decisions: FeatureDecisionsStatus;
+};
+
+export type ProjectFileStatus = 'valid' | 'invalid' | 'missing';
+
+export type WorkspaceStatus = {
+  readonly project: ProjectFileStatus;
+  readonly diagnosticsCount: number;
+  readonly unparsedFiles: number;
+  readonly risks: RiskCounts;
+  readonly openQuestions: number;
+  readonly features: readonly FeatureStatus[];
+  readonly warnings: readonly WorkspaceWarning[];
+};
+
+export type WorkspaceScan = {
+  readonly files: readonly FileInput[];
+  readonly walkDiagnostics: readonly Diagnostic[];
+  readonly duplicates: ReadonlySet<string>;
+};
 
 type DirectorySpec = {
-  readonly category: DirectoryCategory;
+  readonly category: Exclude<keyof FileCounts, 'project'>;
   readonly directory: ArtifactDirectory;
   readonly pattern: RegExp;
-  readonly format: 'yaml' | 'frontmatter';
 };
 
-type ParsedDocument = {
-  readonly path: string;
-  readonly raw: Readonly<Record<string, unknown>>;
-  readonly lines: ReadonlyMap<string, number>;
-};
-
-type LoadedWorkspace = {
-  project: ParsedDocument | undefined;
-  readonly features: ParsedDocument[];
-  readonly exploratory: ParsedDocument[];
-  readonly questions: ParsedDocument[];
-  readonly incompleteness: ParsedDocument[];
-  readonly decisions: ParsedDocument[];
-  readonly defects: ParsedDocument[];
-};
-
-type DefinitionKind =
-  | 'exitCriterion'
-  | 'feature'
-  | 'requirement'
-  | 'risk'
-  | 'model'
-  | 'inlineSession'
-  | 'externalSession'
-  | 'defeater'
-  | 'question'
-  | 'incompleteness'
-  | 'decisionGate1'
-  | 'decisionOther'
-  | 'defect';
-
-type Definition = {
-  readonly id: string;
-  readonly kind: DefinitionKind;
-  readonly featureId: string | undefined;
-  readonly path: string;
-  readonly line: number;
-  readonly pointer: string;
-};
-
-type DefinitionIndex = {
-  readonly byLower: Map<string, Definition>;
-  readonly byExact: Map<string, Definition>;
-};
-
+// カテゴリの順序は識別子が重複したときに優先する定義を決める。
 const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
-  { category: 'features', directory: 'qa/features', pattern: /\.yaml$/, format: 'yaml' },
-  {
-    category: 'exploratory',
-    directory: 'qa/exploratory',
-    pattern: /\.md$/,
-    format: 'frontmatter',
-  },
-  { category: 'questions', directory: 'qa/questions', pattern: /^Q-.*\.yaml$/, format: 'yaml' },
-  { category: 'defects', directory: 'qa/defects', pattern: /^BUG-.*\.yaml$/, format: 'yaml' },
-  {
-    category: 'incompleteness',
-    directory: 'qa/incompleteness',
-    pattern: /^INC-.*\.yaml$/,
-    format: 'yaml',
-  },
-  { category: 'decisions', directory: 'qa/decisions', pattern: /^GATE.*\.yaml$/, format: 'yaml' },
+  { category: 'features', directory: 'qa/features', pattern: /\.yaml$/ },
+  { category: 'exploratory', directory: 'qa/exploratory', pattern: /\.md$/ },
+  { category: 'questions', directory: 'qa/questions', pattern: /^Q-.*\.yaml$/ },
+  { category: 'incompleteness', directory: 'qa/incompleteness', pattern: /^INC-.*\.yaml$/ },
+  { category: 'decisions', directory: 'qa/decisions', pattern: /^GATE.*\.yaml$/ },
+  { category: 'defects', directory: 'qa/defects', pattern: /^BUG-.*\.yaml$/ },
 ];
-
-const SINGLE_PARSERS: Readonly<
-  Record<Exclude<DirectoryCategory, 'features'>, (raw: unknown) => Parsed<unknown>>
-> = {
-  exploratory: parseExternalCharter,
-  questions: parseQuestion,
-  defects: parseDefect,
-  incompleteness: parseIncompleteness,
-  decisions: parseDecision,
-};
-
-const DESIGN_MODE_SET: ReadonlySet<unknown> = new Set<string>(DESIGN_MODES);
-
-const PROJECT_YAML_OPTIONS = {
-  strictInteger: (pointer: string) => pointer === '/schemaVersion',
-} as const;
-
-const STRICT_INTEGER_YAML_OPTIONS = {
-  strictInteger: () => true,
-} as const;
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return Object.prototype.toString.call(value) === '[object Object]';
-}
-
-function isDesignMode(value: unknown): value is DesignMode {
-  return DESIGN_MODE_SET.has(value);
-}
+const TIER2_CATEGORIES = ['proofs', 'briefs', 'specs'] as const;
 
 function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -165,78 +122,17 @@ function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
   );
 }
 
-function resolveLine(lines: ReadonlyMap<string, number>, pointer: string): number {
-  const segments = pointer.split('/');
-  for (const offset of segments.keys()) {
-    const line = lines.get(segments.slice(0, segments.length - offset).join('/'));
-    if (line !== undefined) return line;
+export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceScan> {
+  const files: FileInput[] = [];
+  const diagnostics: Diagnostic[] = [];
+  const duplicates = new Set<string>();
+
+  function add(snapshot: FileSnapshot, tier: 1 | 2, category: string, categoryRank: number): void {
+    const { path, bytes } = snapshot;
+    if (bytes === undefined) return;
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    files.push({ path, tier, category, categoryRank, bytes, sha256 });
   }
-  return 1;
-}
-
-function pushSchemaProblem(
-  diagnostics: Diagnostic[],
-  path: string,
-  lines: ReadonlyMap<string, number>,
-  problem: SchemaProblem,
-): void {
-  diagnostics.push({
-    code: problem.code,
-    path,
-    line: resolveLine(lines, problem.pointer),
-    pointer: problem.pointer,
-    message: problem.message,
-  });
-}
-
-function pushDiagnostic(
-  diagnostics: Diagnostic[],
-  code: DiagnosticCode,
-  doc: ParsedDocument,
-  pointer: string,
-  message: string,
-): void {
-  diagnostics.push({
-    code,
-    path: doc.path,
-    line: resolveLine(doc.lines, pointer),
-    pointer,
-    message,
-  });
-}
-
-function ownerFeatureIdOf(raw: Readonly<Record<string, unknown>>): string | undefined {
-  return typeof raw.feature === 'string' && isValidId(raw.feature, 'feature')
-    ? raw.feature
-    : undefined;
-}
-
-function isVersionedRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return isPlainRecord(value) && value.schemaVersion === SCHEMA_VERSION;
-}
-
-async function readAndValidateFiles(
-  reader: ArtifactReader,
-  diagnostics: Diagnostic[],
-): Promise<{ readonly checked: FileCounts; readonly loaded: LoadedWorkspace }> {
-  const counts: Record<keyof FileCounts, number> = {
-    project: 0,
-    features: 0,
-    exploratory: 0,
-    questions: 0,
-    defects: 0,
-    incompleteness: 0,
-    decisions: 0,
-  };
-  const loaded: LoadedWorkspace = {
-    project: undefined,
-    features: [],
-    exploratory: [],
-    questions: [],
-    incompleteness: [],
-    decisions: [],
-    defects: [],
-  };
 
   let projectSnapshot: FileSnapshot | undefined;
   try {
@@ -273,31 +169,7 @@ async function readAndValidateFiles(
         message: `${PROJECT_FILE} が見つかりません`,
       });
     } else {
-      counts.project = 1;
-      const yaml = parseYamlBytes(projectSnapshot.bytes, PROJECT_YAML_OPTIONS);
-      if (!yaml.ok) {
-        diagnostics.push({
-          code: 'yaml_syntax',
-          path: PROJECT_FILE,
-          line: yaml.line,
-          pointer: '',
-          message: yaml.message,
-        });
-      } else {
-        const parsed = parseProject(yaml.document.value);
-        if (!parsed.ok) {
-          for (const problem of parsed.problems) {
-            pushSchemaProblem(diagnostics, PROJECT_FILE, yaml.document.lines, problem);
-          }
-        }
-        if (isVersionedRecord(yaml.document.value)) {
-          loaded.project = {
-            path: PROJECT_FILE,
-            raw: yaml.document.value,
-            lines: yaml.document.lines,
-          };
-        }
-      }
+      add(projectSnapshot, 1, 'project', 0);
     }
   }
 
@@ -311,7 +183,7 @@ async function readAndValidateFiles(
     });
   }
 
-  for (const spec of TIER1_DIRECTORIES) {
+  for (const [index, spec] of TIER1_DIRECTORIES.entries()) {
     const snapshot = await reader.list(spec.directory);
     for (const unexpectedPath of snapshot.unexpected) {
       diagnostics.push({
@@ -324,7 +196,7 @@ async function readAndValidateFiles(
     }
 
     const sortedFiles = [...snapshot.files].sort(compareCodeUnit);
-    const seenLower = new Set<string>();
+    const firstByLower = new Map<string, string>();
 
     for (const file of sortedFiles) {
       const name = file.slice(spec.directory.length + 1);
@@ -339,9 +211,10 @@ async function readAndValidateFiles(
         continue;
       }
 
-      // mutator-disable-next-line MethodExpression: 大文字にそろえても、重複の判定は同じになる。
+      // mutator-disable-next-line MethodExpression: 管理パスは ASCII のため、大文字にそろえても重複判定は変わらない。
       const lower = file.toLowerCase();
-      if (seenLower.has(lower)) {
+      const first = firstByLower.get(lower);
+      if (first !== undefined) {
         diagnostics.push({
           code: 'unexpected_file',
           path: file,
@@ -349,654 +222,337 @@ async function readAndValidateFiles(
           pointer: '',
           message: '大文字と小文字だけが違う重複ファイル名です',
         });
-        continue;
-      }
-      seenLower.add(lower);
-
-      const fileSnapshot = await reader.read(file);
-      if (fileSnapshot.bytes === undefined) continue;
-      counts[spec.category] += 1;
-
-      const yaml =
-        spec.format === 'frontmatter'
-          ? parseFrontmatterBytes(fileSnapshot.bytes, STRICT_INTEGER_YAML_OPTIONS)
-          : parseYamlBytes(fileSnapshot.bytes, STRICT_INTEGER_YAML_OPTIONS);
-      if (!yaml.ok) {
-        diagnostics.push({
-          code: 'yaml_syntax',
-          path: file,
-          line: yaml.line,
-          pointer: '',
-          message: yaml.message,
-        });
-        continue;
-      }
-
-      if (spec.category === 'features') {
-        const plan = parsePlan(yaml.document.value);
-        const design = parseDesign(yaml.document.value);
-        const planProblemKeys = new Set<string>();
-        if (!plan.ok) {
-          for (const problem of plan.problems) {
-            planProblemKeys.add(`${problem.code}\0${problem.pointer}`);
-            pushSchemaProblem(diagnostics, file, yaml.document.lines, problem);
-          }
-        }
-        if (!design.ok) {
-          for (const problem of design.problems) {
-            if (planProblemKeys.has(`${problem.code}\0${problem.pointer}`)) continue;
-            pushSchemaProblem(diagnostics, file, yaml.document.lines, problem);
-          }
-        }
+        if (first === file) continue;
+        duplicates.add(file);
       } else {
-        const parsed = SINGLE_PARSERS[spec.category](yaml.document.value);
-        if (!parsed.ok) {
-          for (const problem of parsed.problems) {
-            pushSchemaProblem(diagnostics, file, yaml.document.lines, problem);
-          }
-        }
+        firstByLower.set(lower, file);
       }
-
-      if (isVersionedRecord(yaml.document.value)) {
-        loaded[spec.category].push({
-          path: file,
-          raw: yaml.document.value,
-          lines: yaml.document.lines,
-        });
-      }
+      // 後順位のファイルも期限警告と、先頭が消えた後の再判定に必要。
+      add(await reader.read(file), 1, spec.category, index + 1);
     }
   }
 
-  return { checked: counts, loaded };
+  for (const [index, category] of TIER2_CATEGORIES.entries()) {
+    const snapshot = await reader.list(`qa/generated/${category}`);
+    for (const file of [...snapshot.files].sort(compareCodeUnit)) {
+      add(await reader.read(file), 2, category, TIER1_DIRECTORIES.length + index + 1);
+    }
+  }
+  return { files, walkDiagnostics: diagnostics, duplicates };
 }
 
-function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]): DefinitionIndex {
+type Document = FileFacts & { readonly metadata: FileMetadata };
+type Definition = FileFacts['definitions'][number] & { readonly path: string };
+type ReferenceTarget = Pick<Definition, 'kind' | 'featureId'>;
+
+function collectDefinitions(
+  docs: readonly Document[],
+  scope: string | null,
+  included: ReadonlySet<string>,
+) {
   const byLower = new Map<string, Definition>();
-  const byExact = new Map<string, Definition>();
+  const byExact = new Map<string, ReferenceTarget>();
+  const riskFeatureByLower = new Map<string, string | null>();
+  const scopedGroups = new Set<string>();
+  if (scope !== null) scopedGroups.add(normalizeId(scope));
+  const duplicates: Definition[] = [];
 
-  function register(
-    id: string,
-    kind: DefinitionKind,
-    featureId: string | undefined,
-    doc: ParsedDocument,
-    pointer: string,
-  ): void {
-    const definition: Definition = {
-      id,
-      kind,
-      featureId,
-      path: doc.path,
-      line: resolveLine(doc.lines, pointer),
-      pointer,
-    };
-    const normalized = normalizeId(id);
-    const existing = byLower.get(normalized);
-    if (existing !== undefined) {
-      pushDiagnostic(
-        diagnostics,
-        'duplicate_id',
-        doc,
+  for (const doc of docs) {
+    for (const item of doc.definitions) {
+      const definition = { ...item, path: doc.path };
+      const { id, featureId } = item;
+      const lower = normalizeId(id);
+      if (included.has(doc.path)) scopedGroups.add(lower);
+      if (byLower.has(lower)) duplicates.push(definition);
+      else byLower.set(lower, definition);
+      if (!byExact.has(id)) byExact.set(id, definition);
+      if (item.kind === 'requirement') {
+        const risk = riskIdFor(id);
+        if (!byExact.has(risk)) byExact.set(risk, { kind: 'risk', featureId });
+        const key = normalizeId(risk);
+        if (!riskFeatureByLower.has(key)) riskFeatureByLower.set(key, featureId);
+      }
+    }
+  }
+
+  const diagnostics: Diagnostic[] = [];
+  for (const { id, path, line, pointer } of duplicates) {
+    const key = normalizeId(id);
+    if (scopedGroups.has(key)) {
+      diagnostics.push({
+        code: 'duplicate_id',
+        path,
+        line,
         pointer,
-        `識別子 ${id} は ${existing.path} で既に定義されています`,
-      );
-    } else {
-      byLower.set(normalized, definition);
-    }
-    if (!byExact.has(id)) {
-      byExact.set(id, definition);
+        message: `識別子 ${id} は ${byLower.get(key)!.path} で既に定義されています`,
+      });
     }
   }
 
-  if (loaded.project !== undefined && Array.isArray(loaded.project.raw.exitCriteria)) {
-    const entries: readonly unknown[] = loaded.project.raw.exitCriteria;
-    for (const [index, entry] of entries.entries()) {
-      if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'exitCriterion')) {
-        register(
-          entry.id,
-          'exitCriterion',
-          undefined,
-          loaded.project,
-          joinPointer(['exitCriteria', index, 'id']),
-        );
-      }
-    }
+  function targetsScope(id: string): boolean {
+    const lower = normalizeId(id);
+    return (
+      byExact.get(id)?.featureId === scope ||
+      byLower.get(lower)?.featureId === scope ||
+      riskFeatureByLower.get(lower) === scope
+    );
   }
 
-  for (const doc of loaded.features) {
-    const ownerFeatureId =
-      typeof doc.raw.featureId === 'string' && isValidId(doc.raw.featureId, 'feature')
-        ? doc.raw.featureId
-        : undefined;
-    if (ownerFeatureId !== undefined) {
-      register(ownerFeatureId, 'feature', ownerFeatureId, doc, '/featureId');
-    }
-
-    if (Array.isArray(doc.raw.requirements)) {
-      const entries: readonly unknown[] = doc.raw.requirements;
-      for (const [index, entry] of entries.entries()) {
-        if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'requirement')) {
-          const pointer = joinPointer(['requirements', index, 'id']);
-          register(entry.id, 'requirement', ownerFeatureId, doc, pointer);
-          const derivedRiskId = riskIdFor(entry.id);
-          if (!byExact.has(derivedRiskId)) {
-            byExact.set(derivedRiskId, {
-              id: derivedRiskId,
-              kind: 'risk',
-              featureId: ownerFeatureId,
-              path: doc.path,
-              line: resolveLine(doc.lines, pointer),
-              pointer,
-            });
-          }
-        }
-      }
-    }
-
-    if (Array.isArray(doc.raw.designModes)) {
-      const entries: readonly unknown[] = doc.raw.designModes;
-      for (const [index, entry] of entries.entries()) {
-        if (!isPlainRecord(entry)) continue;
-        if (
-          (entry.mode === 'formal-z3-mr' || entry.mode === 'structured-model') &&
-          typeof entry.id === 'string' &&
-          isValidId(entry.id, 'model')
-        ) {
-          register(entry.id, 'model', ownerFeatureId, doc, joinPointer(['designModes', index, 'id']));
-        } else if (
-          entry.mode === 'exploratory-sbtm' &&
-          entry.externalCharter === undefined &&
-          typeof entry.id === 'string' &&
-          isValidId(entry.id, 'session')
-        ) {
-          register(
-            entry.id,
-            'inlineSession',
-            ownerFeatureId,
-            doc,
-            joinPointer(['designModes', index, 'id']),
-          );
-        }
-      }
-    }
-
-    if (Array.isArray(doc.raw.defeaters)) {
-      const entries: readonly unknown[] = doc.raw.defeaters;
-      for (const [index, entry] of entries.entries()) {
-        if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'defeater')) {
-          register(entry.id, 'defeater', ownerFeatureId, doc, joinPointer(['defeaters', index, 'id']));
-        }
-      }
-    }
-  }
-
-  for (const doc of loaded.exploratory) {
-    if (typeof doc.raw.id === 'string' && isValidId(doc.raw.id, 'session')) {
-      register(doc.raw.id, 'externalSession', ownerFeatureIdOf(doc.raw), doc, '/id');
-    }
-  }
-
-  for (const doc of loaded.questions) {
-    if (typeof doc.raw.id === 'string' && isValidId(doc.raw.id, 'question')) {
-      register(doc.raw.id, 'question', ownerFeatureIdOf(doc.raw), doc, '/id');
-    }
-  }
-
-  for (const doc of loaded.incompleteness) {
-    if (typeof doc.raw.id === 'string' && isValidId(doc.raw.id, 'incompleteness')) {
-      register(doc.raw.id, 'incompleteness', ownerFeatureIdOf(doc.raw), doc, '/id');
-    }
-  }
-
-  for (const doc of loaded.decisions) {
-    if (typeof doc.raw.id === 'string') {
-      const idKind = classifyId(doc.raw.id);
-      if (idKind === 'decisionGate1' || idKind === 'decisionGate2' || idKind === 'decisionGate12') {
-        const kind: DefinitionKind =
-          doc.raw.gate === 'gate1' ? 'decisionGate1' : 'decisionOther';
-        register(doc.raw.id, kind, ownerFeatureIdOf(doc.raw), doc, '/id');
-      }
-    }
-  }
-
-  for (const doc of loaded.defects) {
-    if (typeof doc.raw.id === 'string' && isValidId(doc.raw.id, 'defect')) {
-      register(doc.raw.id, 'defect', ownerFeatureIdOf(doc.raw), doc, '/id');
-    }
-  }
-
-  return { byLower, byExact };
+  return { byExact, targetsScope, diagnostics };
 }
 
 function judgeCrossReferences(
-  loaded: LoadedWorkspace,
-  definitions: DefinitionIndex,
-  diagnostics: Diagnostic[],
-): void {
-  function checkRef(
-    refId: string,
-    expectedKind: DefinitionKind,
-    ownerFeatureId: string | undefined,
-    doc: ParsedDocument,
-    pointer: string,
-  ): boolean {
-    const target = definitions.byExact.get(refId);
+  doc: Document,
+  byExact: ReadonlyMap<string, ReferenceTarget>,
+  declaredCharters: ReadonlySet<string>,
+): Diagnostic[] {
+  const { path, ownerFeatureId: owner } = doc;
+  const diagnostics: Diagnostic[] = [];
+  const resolved = new Set<string>();
+  for (const edge of doc.edges) {
+    if (!edge.checkCrossRef) continue;
+    const { targetId, expectedKind, pointer, line } = edge;
+    const target = byExact.get(targetId);
     if (target === undefined) {
-      pushDiagnostic(
-        diagnostics,
-        'undefined_reference',
-        doc,
+      diagnostics.push({
+        code: 'undefined_reference',
+        path,
+        line,
         pointer,
-        `参照先 ${refId} が定義されていません`,
-      );
-      return false;
-    }
-    if (target.kind !== expectedKind) {
-      pushDiagnostic(
-        diagnostics,
-        'traceability_bypass',
-        doc,
-        pointer,
-        `参照先 ${refId} の種類が期待される種類と一致しません`,
-      );
-      return false;
-    }
-    if (
-      ownerFeatureId !== undefined &&
-      target.featureId !== undefined &&
-      target.featureId !== ownerFeatureId
-    ) {
-      pushDiagnostic(
-        diagnostics,
-        'foreign_reference',
-        doc,
-        pointer,
-        `参照先 ${refId} は別の機能（${target.featureId}）に属しています`,
-      );
-      return false;
-    }
-    return true;
-  }
-
-  function checkScalarRef(
-    value: unknown,
-    baseKind: IdKind,
-    expectedKind: DefinitionKind,
-    ownerFeatureId: string | undefined,
-    doc: ParsedDocument,
-    pointer: string,
-  ): boolean {
-    if (typeof value !== 'string' || !isValidId(value, baseKind)) return false;
-    return checkRef(value, expectedKind, ownerFeatureId, doc, pointer);
-  }
-
-  function checkArrayRef(
-    value: unknown,
-    baseKind: IdKind,
-    expectedKind: DefinitionKind,
-    ownerFeatureId: string | undefined,
-    doc: ParsedDocument,
-    basePath: readonly (string | number)[],
-  ): void {
-    if (!Array.isArray(value)) return;
-    const entries: readonly unknown[] = value;
-    for (const [index, entry] of entries.entries()) {
-      if (typeof entry === 'string' && isValidId(entry, baseKind)) {
-        checkRef(entry, expectedKind, ownerFeatureId, doc, joinPointer([...basePath, index]));
-      }
-    }
-  }
-
-  function checkEnvelope(
-    rawRequirements: unknown,
-    rawRisks: unknown,
-    reqBasePath: readonly (string | number)[],
-    riskBasePath: readonly (string | number)[],
-    ownerFeatureId: string | undefined,
-    doc: ParsedDocument,
-  ): void {
-    let allRequirementsValid = Array.isArray(rawRequirements) && rawRequirements.length > 0;
-    const validRequirements: string[] = [];
-    if (Array.isArray(rawRequirements)) {
-      const entries: readonly unknown[] = rawRequirements;
-      for (const [index, entry] of entries.entries()) {
-        if (typeof entry !== 'string' || !isValidId(entry, 'requirement')) {
-          allRequirementsValid = false;
-          continue;
-        }
-        if (
-          checkRef(
-            entry,
-            'requirement',
-            ownerFeatureId,
-            doc,
-            joinPointer([...reqBasePath, index]),
-          )
-        ) {
-          validRequirements.push(entry);
-        } else {
-          allRequirementsValid = false;
-        }
-      }
-    }
-
-    let allRisksValid = Array.isArray(rawRisks) && rawRisks.length > 0;
-    const validRisks: string[] = [];
-    if (Array.isArray(rawRisks)) {
-      const entries: readonly unknown[] = rawRisks;
-      for (const [index, entry] of entries.entries()) {
-        if (typeof entry !== 'string' || !isValidId(entry, 'risk')) {
-          allRisksValid = false;
-          continue;
-        }
-        if (checkRef(entry, 'risk', ownerFeatureId, doc, joinPointer([...riskBasePath, index]))) {
-          validRisks.push(entry);
-        } else {
-          allRisksValid = false;
-        }
-      }
-    }
-
-    if (!allRequirementsValid || !allRisksValid) return;
-
-    const expectedRisks = new Set(validRequirements.map(riskIdFor));
-    const actualRisks = new Set(validRisks);
-    const hasMismatch =
-      [...expectedRisks].some((riskId) => !actualRisks.has(riskId)) ||
-      [...actualRisks].some((riskId) => !expectedRisks.has(riskId));
-    if (hasMismatch) {
-      pushDiagnostic(
-        diagnostics,
-        'traceability_bypass',
-        doc,
-        joinPointer(riskBasePath),
-        'risks は requirements に対応するリスク識別子を過不足なく含める必要があります',
-      );
-    }
-  }
-
-  function checkSingletonModelBody(
-    body: unknown,
-    mode: 'formal-z3-mr' | 'structured-model',
-    doc: ParsedDocument,
-    modePointer: string,
-  ): void {
-    if (body === undefined || body === null) {
-      pushDiagnostic(
-        diagnostics,
-        'design_model_missing',
-        doc,
-        modePointer,
-        `${mode} に対応するモデル本体がありません`,
-      );
-    } else {
-      pushDiagnostic(
-        diagnostics,
-        'design_mode_unimplemented',
-        doc,
-        modePointer,
-        `設計モード ${mode} はまだ実装されていません`,
-      );
-    }
-  }
-
-  const declaredExternalChartersByFeature = new Map<string, Set<string>>();
-
-  function recordDeclaredExternalCharter(featureId: string, charterId: string): void {
-    let set = declaredExternalChartersByFeature.get(featureId);
-    if (set === undefined) {
-      set = new Set<string>();
-      declaredExternalChartersByFeature.set(featureId, set);
-    }
-    set.add(charterId);
-  }
-
-  for (const doc of loaded.features) {
-    const ownerFeatureId =
-      typeof doc.raw.featureId === 'string' && isValidId(doc.raw.featureId, 'feature')
-        ? doc.raw.featureId
-        : undefined;
-
-    const validModes: DesignMode[] = [];
-    if (Array.isArray(doc.raw.designModes)) {
-      const entries: readonly unknown[] = doc.raw.designModes;
-      for (const entry of entries) {
-        if (isPlainRecord(entry) && isDesignMode(entry.mode)) {
-          validModes.push(entry.mode);
-        }
-      }
-    }
-
-    const tailoring = TAILORING_PROFILES.find((profile) => profile === doc.raw.tailoring);
-    if (tailoring !== undefined) {
-      const violations = checkTailoringConstraints({
-        tailoring,
-        designModes: validModes,
-        requirements: [],
+        message: `参照先 ${targetId} が定義されていません`,
       });
-      if (violations.includes('required_design_mode_missing')) {
-        pushDiagnostic(
-          diagnostics,
-          'required_design_mode_missing',
-          doc,
-          '/tailoring',
-          `tailoring（${tailoring}）に必須の設計モードが宣言されていません`,
-        );
-      }
+    } else if (target.kind !== expectedKind) {
+      diagnostics.push({
+        code: 'traceability_bypass',
+        path,
+        line,
+        pointer,
+        message: `参照先 ${targetId} の種類が期待される種類と一致しません`,
+      });
+    } else if (owner !== null && target.featureId !== null && target.featureId !== owner) {
+      diagnostics.push({
+        code: 'foreign_reference',
+        path,
+        line,
+        pointer,
+        message: `参照先 ${targetId} は別の機能（${target.featureId}）に属しています`,
+      });
+    } else {
+      resolved.add(pointer);
     }
+  }
 
-    const declaredSingletonModes = new Set<'formal-z3-mr' | 'structured-model'>();
-    const declaredInlineCharters = new Set<string>();
+  for (const { pointers, diagnostic } of doc.metadata.onResolved ?? []) {
+    if (pointers.every((pointer) => resolved.has(pointer))) diagnostics.push(diagnostic);
+  }
 
-    if (Array.isArray(doc.raw.designModes)) {
-      const entries: readonly unknown[] = doc.raw.designModes;
-      for (const [index, entry] of entries.entries()) {
-        if (!isPlainRecord(entry) || !isDesignMode(entry.mode)) continue;
-        const modePointer = joinPointer(['designModes', index, 'mode']);
-
-        if (entry.mode === 'formal-z3-mr' || entry.mode === 'structured-model') {
-          declaredSingletonModes.add(entry.mode);
-          checkEnvelope(
-            entry.requirements,
-            entry.risks,
-            ['designModes', index, 'requirements'],
-            ['designModes', index, 'risks'],
-            ownerFeatureId,
-            doc,
-          );
-          const body =
-            entry.mode === 'formal-z3-mr' ? doc.raw.formalModel : doc.raw.structuredModel;
-          checkSingletonModelBody(body, entry.mode, doc, modePointer);
-          continue;
-        }
-
-        if (entry.externalCharter !== undefined) {
-          if (
-            ownerFeatureId !== undefined &&
-            typeof entry.externalCharter === 'string' &&
-            isValidId(entry.externalCharter, 'session')
-          ) {
-            recordDeclaredExternalCharter(ownerFeatureId, entry.externalCharter);
-          }
-          const validExternalRef = checkScalarRef(
-            entry.externalCharter,
-            'session',
-            'externalSession',
-            ownerFeatureId,
-            doc,
-            joinPointer(['designModes', index, 'externalCharter']),
-          );
-          if (validExternalRef) {
-            pushDiagnostic(
-              diagnostics,
-              'design_mode_unimplemented',
-              doc,
-              modePointer,
-              '設計モード exploratory-sbtm はまだ実装されていません',
-            );
-          }
-          continue;
-        }
-
-        checkEnvelope(
-          entry.requirements,
-          entry.risks,
-          ['designModes', index, 'requirements'],
-          ['designModes', index, 'risks'],
-          ownerFeatureId,
-          doc,
-        );
-        if (typeof entry.id === 'string' && isValidId(entry.id, 'session')) {
-          declaredInlineCharters.add(entry.id);
-          const body = isPlainRecord(doc.raw.exploratoryCharters)
-            ? doc.raw.exploratoryCharters[entry.id]
-            : undefined;
-          if (body === undefined || body === null) {
-            pushDiagnostic(
-              diagnostics,
-              'design_model_missing',
-              doc,
-              modePointer,
-              `exploratory-sbtm（${entry.id}）に対応するチャーター本体がありません`,
-            );
-          } else {
-            pushDiagnostic(
-              diagnostics,
-              'design_mode_unimplemented',
-              doc,
-              modePointer,
-              '設計モード exploratory-sbtm はまだ実装されていません',
-            );
-          }
-        }
-      }
-    }
-
-    if (doc.raw.formalModel !== undefined && !declaredSingletonModes.has('formal-z3-mr')) {
-      pushDiagnostic(
-        diagnostics,
-        'undeclared_design_model',
-        doc,
-        '/formalModel',
-        'designModes に formal-z3-mr の宣言がないため formalModel を配置できません',
-      );
-    }
-    if (doc.raw.structuredModel !== undefined && !declaredSingletonModes.has('structured-model')) {
-      pushDiagnostic(
-        diagnostics,
-        'undeclared_design_model',
-        doc,
-        '/structuredModel',
-        'designModes に structured-model の宣言がないため structuredModel を配置できません',
-      );
-    }
-    if (isPlainRecord(doc.raw.exploratoryCharters)) {
-      for (const key of Object.keys(doc.raw.exploratoryCharters)) {
-        if (!declaredInlineCharters.has(key)) {
-          pushDiagnostic(
-            diagnostics,
-            'undeclared_design_model',
-            doc,
-            joinPointer(['exploratoryCharters', key]),
-            `designModes にインライン宣言のない探索チャーター ${key} です`,
-          );
-        }
-      }
-    }
-
-    if (Array.isArray(doc.raw.defeaters)) {
-      const entries: readonly unknown[] = doc.raw.defeaters;
-      for (const [index, entry] of entries.entries()) {
-        if (!isPlainRecord(entry)) continue;
-        checkArrayRef(entry.requirements, 'requirement', 'requirement', ownerFeatureId, doc, [
-          'defeaters',
-          index,
-          'requirements',
-        ]);
+  if (doc.category === 'exploratory' && owner !== null && byExact.has(owner)) {
+    for (const { id, line, pointer } of doc.definitions) {
+      if (!declaredCharters.has(`${owner}\0${id}`)) {
+        diagnostics.push({
+          code: 'undeclared_design_model',
+          path,
+          line,
+          pointer,
+          message: `機能 ${owner} の designModes に externalCharter として宣言されていない外部チャーターです`,
+        });
       }
     }
   }
-
-  for (const doc of loaded.exploratory) {
-    const ownerFeatureId = ownerFeatureIdOf(doc.raw);
-    checkScalarRef(doc.raw.feature, 'feature', 'feature', undefined, doc, '/feature');
-    checkEnvelope(
-      doc.raw.requirements,
-      doc.raw.risks,
-      ['requirements'],
-      ['risks'],
-      ownerFeatureId,
-      doc,
-    );
-    if (
-      typeof doc.raw.id === 'string' &&
-      isValidId(doc.raw.id, 'session') &&
-      ownerFeatureId !== undefined &&
-      definitions.byExact.get(ownerFeatureId)?.kind === 'feature' &&
-      !declaredExternalChartersByFeature.get(ownerFeatureId)?.has(doc.raw.id)
-    ) {
-      pushDiagnostic(
-        diagnostics,
-        'undeclared_design_model',
-        doc,
-        '/id',
-        `機能 ${ownerFeatureId} の designModes に externalCharter として宣言されていない外部チャーターです`,
-      );
-    }
-  }
-
-  for (const doc of loaded.questions) {
-    const ownerFeatureId = ownerFeatureIdOf(doc.raw);
-    checkScalarRef(doc.raw.feature, 'feature', 'feature', undefined, doc, '/feature');
-    checkArrayRef(doc.raw.requirements, 'requirement', 'requirement', ownerFeatureId, doc, [
-      'requirements',
-    ]);
-  }
-
-  for (const doc of loaded.incompleteness) {
-    const ownerFeatureId = ownerFeatureIdOf(doc.raw);
-    checkScalarRef(doc.raw.feature, 'feature', 'feature', undefined, doc, '/feature');
-    checkArrayRef(doc.raw.requirements, 'requirement', 'requirement', ownerFeatureId, doc, [
-      'requirements',
-    ]);
-    if (doc.raw.scope !== 'plan') {
-      checkArrayRef(doc.raw.defeaters, 'defeater', 'defeater', ownerFeatureId, doc, ['defeaters']);
-    }
-  }
-
-  for (const doc of loaded.decisions) {
-    const ownerFeatureId = ownerFeatureIdOf(doc.raw);
-    checkScalarRef(doc.raw.feature, 'feature', 'feature', undefined, doc, '/feature');
-    if (doc.raw.gate !== 'gate1' && doc.raw.gate !== 'gate1+2') {
-      checkScalarRef(
-        doc.raw.prerequisiteDecisionId,
-        'decisionGate1',
-        'decisionGate1',
-        ownerFeatureId,
-        doc,
-        '/prerequisiteDecisionId',
-      );
-    }
-    checkArrayRef(doc.raw.questions, 'question', 'question', ownerFeatureId, doc, ['questions']);
-    checkArrayRef(doc.raw.defeaters, 'defeater', 'defeater', ownerFeatureId, doc, ['defeaters']);
-    checkArrayRef(doc.raw.incompleteness, 'incompleteness', 'incompleteness', ownerFeatureId, doc, [
-      'incompleteness',
-    ]);
-  }
-
-  for (const doc of loaded.defects) {
-    const ownerFeatureId = ownerFeatureIdOf(doc.raw);
-    checkScalarRef(doc.raw.feature, 'feature', 'feature', undefined, doc, '/feature');
-    checkArrayRef(doc.raw.requirements, 'requirement', 'requirement', ownerFeatureId, doc, [
-      'requirements',
-    ]);
-  }
+  return diagnostics;
 }
 
-export async function checkWorkspace(reader: ArtifactReader): Promise<CheckResult> {
-  const diagnostics: Diagnostic[] = [];
-  const { checked, loaded } = await readAndValidateFiles(reader, diagnostics);
-  const definitions = collectDefinitions(loaded, diagnostics);
-  judgeCrossReferences(loaded, definitions, diagnostics);
+function inboundDiagnosticPointers(doc: Document, targetsScope: (id: string) => boolean) {
+  const pointers = new Set<string>();
+  for (const edge of doc.edges) {
+    if (!targetsScope(edge.targetId)) continue;
+    // 型誤りや禁止位置の診断は参照要素の親を指すことがある。
+    let pointer = '';
+    for (const segment of edge.pointer.split('/').slice(1)) {
+      pointer += `/${segment}`;
+      pointers.add(pointer);
+    }
+  }
+  return pointers;
+}
+
+function inspect(scan: WorkspaceScan, files: readonly FileFacts[], options: CheckOptions) {
+  const { scope = null, now } = options;
+  if (scope !== null && (typeof scope !== 'string' || !isValidId(scope, 'feature'))) {
+    throw new OperationError('USAGE', 'スコープには機能 ID を指定してください');
+  }
+  const nowMs = now?.getTime();
+  if (now !== undefined && !Number.isSafeInteger(nowMs)) {
+    throw new OperationError('USAGE', '基準時刻が不正です');
+  }
+
+  const warnings: WorkspaceWarning[] = [];
+  const docs: Document[] = [];
+  const features = new Set<string>();
+  const declaredCharters = new Set<string>();
+  let unidentified = scan.walkDiagnostics.some(({ path }) => path.startsWith('qa/features/'));
+  for (const file of files) {
+    if (file.tier !== 1) continue;
+    const metadata: FileMetadata = JSON.parse(file.metadataJson!);
+    const warning = metadata.revisit;
+    if (
+      warning &&
+      nowMs !== undefined &&
+      (scope === null || warning.feature === scope) &&
+      isRevisitAtDue(warning.revisitAt, nowMs)
+    ) {
+      // 期限警告は incompleteness の走査順（パス昇順）で、1ファイルにつき最大1件。
+      warnings.push(warning);
+    }
+    if (scan.duplicates.has(file.path)) continue;
+    docs.push({ ...file, metadata });
+    if (file.category === 'features') {
+      if (file.ownerFeatureId === null) unidentified = true;
+      else {
+        features.add(file.ownerFeatureId);
+        // ID が重複して参照解決に失敗しても、各機能の宣言は有効。
+        for (const id of metadata.externalCharters ?? []) {
+          declaredCharters.add(`${file.ownerFeatureId}\0${id}`);
+        }
+      }
+    }
+  }
+  if (scope !== null && !features.has(scope) && !unidentified) {
+    throw new OperationError('FEATURE_NOT_FOUND', `機能 ${scope} が見つかりません`);
+  }
+
+  const included = new Set<string>();
+  const checked = {
+    project: 0,
+    features: 0,
+    exploratory: 0,
+    questions: 0,
+    defects: 0,
+    incompleteness: 0,
+    decisions: 0,
+  };
+  for (const { path, ownerFeatureId: owner, category } of docs) {
+    if (scope !== null && owner !== null && owner !== scope && features.has(owner)) continue;
+    included.add(path);
+    checked[category as keyof FileCounts]++;
+  }
+
+  const definitions = collectDefinitions(docs, scope, included);
+  const diagnostics = [...scan.walkDiagnostics, ...definitions.diagnostics];
+  for (const doc of docs) {
+    const cross = judgeCrossReferences(doc, definitions.byExact, declaredCharters);
+    const pointers = included.has(doc.path)
+      ? null
+      : inboundDiagnosticPointers(doc, definitions.targetsScope);
+    for (const problems of [doc.diagnostics, cross]) {
+      for (const problem of problems) {
+        if (pointers === null || pointers.has(problem.pointer)) diagnostics.push(problem);
+      }
+    }
+  }
   diagnostics.sort(compareDiagnostics);
-  return { checked, diagnostics };
+  return { docs, result: { scope, checked, diagnostics, warnings } };
+}
+
+export function evaluateWorkspace(
+  scan: WorkspaceScan,
+  files: readonly FileFacts[],
+  options: CheckOptions,
+): CheckResult {
+  return inspect(scan, files, options).result;
+}
+
+export async function checkWorkspace(
+  reader: ArtifactReader,
+  options: CheckOptions = {},
+): Promise<CheckResult> {
+  const scan = await scanWorkspace(reader);
+  return evaluateWorkspace(scan, scan.files.map(extractFile), options);
+}
+
+function gateStatus(recorded: RecordedDecisionCounts): GateStatus {
+  return { recorded, validity: recorded.approved === 0 ? 'none' : 'unverified' };
+}
+
+export function summarizeWorkspace(
+  scan: WorkspaceScan,
+  files: readonly FileFacts[],
+  now: Date,
+): WorkspaceStatus {
+  const {
+    docs,
+    result: { diagnostics, warnings },
+  } = inspect(scan, files, { now });
+  const project: ProjectFileStatus = diagnostics.some((item) => item.code === 'project_missing')
+    ? 'missing'
+    : diagnostics.some(({ path }) => path.toLowerCase() === PROJECT_FILE)
+      ? 'invalid'
+      : 'valid';
+  const unparsedFiles = diagnostics.filter(
+    ({ code }) =>
+      code === 'unexpected_file' || code === 'yaml_syntax' || code === 'unsupported_schema_version',
+  ).length;
+
+  const risks = { High: 0, Medium: 0, Low: 0 };
+  let openQuestions = 0;
+  const features: FeatureStatus[] = [];
+  const counts = new Map<
+    string,
+    {
+      feature: NonNullable<FileMetadata['feature']>;
+      path: string;
+      openQuestions: number;
+      decisions: Record<GateKind, { approved: number; rejected: number }>;
+    }
+  >();
+  for (const { path, ownerFeatureId: owner, metadata } of docs) {
+    const { feature, decision } = metadata;
+    if (metadata.openQuestion) openQuestions++;
+    if (owner === null) continue;
+    const key = normalizeId(owner);
+    if (feature) {
+      if (counts.has(key)) continue;
+      counts.set(key, {
+        feature,
+        path,
+        openQuestions: 0,
+        decisions: {
+          gate1: { approved: 0, rejected: 0 },
+          gate2: { approved: 0, rejected: 0 },
+          'gate1+2': { approved: 0, rejected: 0 },
+        },
+      });
+      risks.High += feature.risks.High;
+      risks.Medium += feature.risks.Medium;
+      risks.Low += feature.risks.Low;
+      continue;
+    }
+    // 機能の重複は大小文字を無視するが、質問・決裁の参照は完全一致だけを数える。
+    const count = counts.get(key);
+    if (count?.feature.featureId !== owner) continue;
+    if (metadata.openQuestion) count.openQuestions++;
+    if (decision) count.decisions[decision.gate][decision.outcome]++;
+  }
+  for (const { feature, path, openQuestions, decisions } of counts.values()) {
+    features.push({
+      ...feature,
+      path,
+      openQuestions,
+      decisions: {
+        gate1: gateStatus(decisions.gate1),
+        gate2: gateStatus(decisions.gate2),
+        'gate1+2': gateStatus(decisions['gate1+2']),
+      },
+    });
+  }
+  features.sort((a, b) => compareCodeUnit(a.featureId, b.featureId));
+  return {
+    project,
+    diagnosticsCount: diagnostics.length,
+    unparsedFiles,
+    risks,
+    openQuestions,
+    features,
+    warnings,
+  };
 }

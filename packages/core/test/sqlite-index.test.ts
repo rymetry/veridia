@@ -1,0 +1,365 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { expect, test } from 'vitest';
+import { openArtifactReader } from '../src/artifact-store.ts';
+import {
+  checkWorkspaceWithIndex,
+  queryWorkspaceStatus,
+  serialize,
+  syncWorkspaceIndex,
+} from '../src/sqlite-index.ts';
+import { emptyWorkspace, everything, put, workspaceWith } from './workspace.ts';
+
+const now = new Date('2027-01-15T00:00:00Z');
+const INDEX = '.veridia/index.sqlite';
+const LOCK = '.veridia/index.lock';
+const FEATURE = 'qa/features/pay.yaml';
+const QUESTION = 'qa/questions/Q-1.yaml';
+const PROOF = 'qa/generated/proofs/pay.proof.json';
+const feature = [
+  'schemaVersion: 1',
+  'featureId: FEAT-Pay',
+  'title: "請求\\0確定"',
+  'requirements:',
+  '  - id: REQ-1',
+].join('\n');
+const question = [
+  'schemaVersion: 1',
+  'id: Q-1',
+  'feature: FEAT-Pay',
+  'status: open',
+  'requirements: [REQ-1, "REQ-2\\0a"]',
+].join('\n');
+const proof = Buffer.from([0, 255, 14, 25]);
+const sources = { [FEATURE]: feature, [QUESTION]: question, [PROOF]: proof };
+const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const hashes = [
+  { path: FEATURE, tier: 1, category: 'features', sha256: hash(feature) },
+  { path: QUESTION, tier: 1, category: 'questions', sha256: hash(question) },
+  { path: PROOF, tier: 2, category: 'proofs', sha256: hash(proof) },
+];
+
+function database<T>(root: string, action: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(join(root, INDEX));
+  try {
+    return action(db);
+  } finally {
+    db.close();
+  }
+}
+
+function rowSeal(db: DatabaseSync, path: string): string {
+  const row = db.prepare('SELECT * FROM files WHERE path=?').get(path)!;
+  delete row.seal_sha256;
+  const statement = db.prepare('SELECT * FROM definitions WHERE path=? ORDER BY ordinal');
+  statement.setReadBigInts(true);
+  const definitions = statement.all(path);
+  const edges = db.prepare('SELECT * FROM trace_edges WHERE source_path=? ORDER BY ordinal').all(path);
+  return hash(JSON.stringify(['1', { file: row, definitions, edges }],
+    (_, value) => typeof value === 'bigint' ? Number(value) : value));
+}
+
+async function expectOriginalFiles(root: string): Promise<void> {
+  for (const [path, content] of Object.entries(sources)) {
+    expect(await readFile(join(root, path))).toEqual(Buffer.from(content));
+  }
+}
+
+async function expectPublished(root: string): Promise<void> {
+  expect((await readdir(join(root, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+  expect((await stat(join(root, LOCK))).size).toBe(0);
+  const header = await readFile(join(root, INDEX));
+  expect(header.subarray(0, 16).toString()).toBe('SQLite format 3\0');
+  expect(header.subarray(68, 72).toString()).toBe('VRDI');
+  database(root, (db) => {
+    expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
+    expect(db.prepare('PRAGMA integrity_check(1)').get()).toEqual({ integrity_check: 'ok' });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '1' }]);
+    const schema = db.prepare("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name");
+    expect(schema.all().map(({ name }) => name)).toEqual([
+      'definitions', 'files', 'idx_definitions_feature', 'idx_definitions_id',
+      'idx_definitions_normalized', 'idx_files_owner_feature', 'idx_files_rank_path',
+      'idx_trace_edges_source_feature', 'idx_trace_edges_target', 'meta', 'trace_edges',
+    ]);
+    expect(db.prepare('SELECT path,tier,category,sha256 FROM files ORDER BY category_rank').all())
+      .toEqual(hashes);
+    expect(db.prepare('SELECT * FROM definitions ORDER BY path,ordinal').all()).toEqual([
+      { path: FEATURE, ordinal: 0, id: 'FEAT-Pay', normalized_id: 'feat-pay', kind: 'feature',
+        feature_id: 'FEAT-Pay', line: 2, pointer: '/featureId' },
+      { path: FEATURE, ordinal: 1, id: 'REQ-1', normalized_id: 'req-1', kind: 'requirement',
+        feature_id: 'FEAT-Pay', line: 5, pointer: '/requirements/0/id' },
+      { path: QUESTION, ordinal: 0, id: 'Q-1', normalized_id: 'q-1', kind: 'question',
+        feature_id: 'FEAT-Pay', line: 2, pointer: '/id' },
+    ]);
+    const source = { source_path: QUESTION, source_id: 'Q-1', source_feature_id: 'FEAT-Pay' };
+    expect(db.prepare('SELECT * FROM trace_edges ORDER BY ordinal').all()).toEqual([
+      { ...source, ordinal: 0, relation: 'feature', target_id_json: '"FEAT-Pay"',
+        expected_kind: 'feature', check_cross_ref: 1, line: 3, pointer: '/feature' },
+      { ...source, ordinal: 1, relation: 'requirements', target_id_json: '"REQ-1"',
+        expected_kind: 'requirement', check_cross_ref: 1, line: 5, pointer: '/requirements/0' },
+      { ...source, ordinal: 2, relation: 'requirements', target_id_json: '"REQ-2\\u0000a"',
+        expected_kind: 'requirement', check_cross_ref: 0, line: 5, pointer: '/requirements/1' },
+    ]);
+    const rows = db.prepare('SELECT * FROM files ORDER BY category_rank').all();
+    expect(rows.map((row) => row.owner_feature_id)).toEqual(['FEAT-Pay', 'FEAT-Pay', null]);
+    expect(rows.map((row) => row.category_rank)).toEqual([1, 3, 7]);
+    expect(rows[2]).toMatchObject({ metadata_json: null, diagnostics_json: '[]' });
+    for (const row of rows) {
+      expect(row.seal_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.seal_sha256).toBe(rowSeal(db, String(row.path)));
+    }
+  });
+  await expectOriginalFiles(root);
+}
+
+test('the queue releases finished workspaces without dropping a queued successor', async () => {
+  const queue = new Map<string, Promise<unknown>>();
+  const start = Promise.withResolvers<void>();
+  const first = serialize(queue, 'a', () => start.promise);
+  const finish = Promise.withResolvers<void>();
+  const second = serialize(queue, 'a', () => finish.promise);
+  await expect(serialize(queue, 'b', async () => 'independent')).resolves.toBe('independent');
+  expect([...queue.keys()]).toEqual(['a']);
+  start.resolve();
+  await first;
+  expect([...queue.keys()]).toEqual(['a']);
+  finish.reject(new Error('aborted'));
+  await expect(second).rejects.toThrow('aborted');
+  expect(queue.size).toBe(0);
+  await expect(serialize(queue, 'a', async () => 1)).resolves.toBe(1);
+  expect(queue.size).toBe(0);
+});
+
+test('empty roots and injected readers never need an index', async () => {
+  const root = await emptyWorkspace();
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual([]);
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({ project: 'missing', features: [] });
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toMatchObject({
+    diagnostics: [{ code: 'project_missing' }],
+  });
+  expect(await everything(root)).toEqual({});
+
+  const injected = await workspaceWith(sources);
+  const reader = await openArtifactReader(injected);
+  await put(root, { '.veridia': '利用者のファイル' });
+  await expect(syncWorkspaceIndex(root, { reader })).resolves.toEqual(hashes);
+  await expect(queryWorkspaceStatus(root, { now, reader })).resolves.toMatchObject({ openQuestions: 1 });
+  await expect(checkWorkspaceWithIndex(root, { now, reader, scope: 'FEAT-Pay' }))
+    .resolves.toMatchObject({ checked: { features: 1, questions: 1 } });
+  expect(await everything(root)).toEqual({ '.veridia': '利用者のファイル' });
+  expect(await readdir(injected)).toEqual(['qa']);
+});
+
+test('cold and warm reads keep sealed file facts and recompute time-dependent warnings', async () => {
+  const root = await workspaceWith(sources);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  await expectPublished(root);
+  const path = join(root, INDEX);
+  const inode = (await stat(path)).ino;
+  const observer = new DatabaseSync(path);
+  try {
+    const version = observer.prepare('PRAGMA data_version').get();
+    await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({
+      features: [{ featureId: 'FEAT-Pay', title: '請求\0確定', openQuestions: 1 }],
+    });
+    const reader = await openArtifactReader(root);
+    const expected = await checkWorkspaceWithIndex(root, { now, reader });
+    await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
+    expect(observer.prepare('PRAGMA data_version').get()).toEqual(version);
+    expect((await stat(path)).ino).toBe(inode);
+  } finally {
+    observer.close();
+  }
+
+  await put(root, { 'qa/incompleteness/INC-1.yaml': [
+    'schemaVersion: 1', 'id: INC-1', 'feature: FEAT-Pay', 'status: proposed', 'revisitAt: "2027-01-15"',
+  ].join('\n') });
+  for (const run of [queryWorkspaceStatus, checkWorkspaceWithIndex]) {
+    await expect(run(root, { now: new Date(now.getTime() - 1) })).resolves.toMatchObject({ warnings: [] });
+    await expect(run(root, { now })).resolves.toMatchObject({ warnings: [{ id: 'INC-1' }] });
+  }
+  expect((await stat(path)).ino).toBe(inode);
+});
+
+test('same-size edits, additions, deletions and removal of qa are synchronized in place', async () => {
+  const root = await workspaceWith(sources);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  const inode = (await stat(join(root, INDEX))).ino;
+  const next = feature.replace('REQ-1', 'REQ-2');
+  const binary = Buffer.from([0, 255, 14, 26]);
+  await put(root, { [FEATURE]: next, [PROOF]: binary, 'qa/generated/briefs/pay.md': 'brief',
+    'qa/generated/specs/pay.md': 'spec' });
+  await rm(join(root, QUESTION));
+  const updated = [
+    { path: FEATURE, tier: 1, category: 'features', sha256: hash(next) },
+    { path: PROOF, tier: 2, category: 'proofs', sha256: hash(binary) },
+    { path: 'qa/generated/briefs/pay.md', tier: 2, category: 'briefs', sha256: hash('brief') },
+    { path: 'qa/generated/specs/pay.md', tier: 2, category: 'specs', sha256: hash('spec') },
+  ];
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(updated);
+  database(root, (db) => {
+    expect(db.prepare('SELECT path,tier,category,sha256 FROM files ORDER BY category_rank').all())
+      .toEqual(updated);
+    expect(db.prepare('SELECT id FROM definitions ORDER BY ordinal').all()).toEqual([
+      { id: 'FEAT-Pay' }, { id: 'REQ-2' },
+    ]);
+    expect(db.prepare('SELECT * FROM trace_edges').all()).toEqual([]);
+  });
+  await rm(join(root, 'qa'), { recursive: true });
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual([]);
+  expect((await stat(join(root, INDEX))).ino).toBe(inode);
+  database(root, (db) => {
+    expect(db.prepare('SELECT * FROM files').all()).toEqual([]);
+    expect(db.prepare('SELECT * FROM definitions').all()).toEqual([]);
+  });
+});
+
+test.each([
+  'PRAGMA user_version = 0',
+  "UPDATE meta SET value='0'",
+  'DELETE FROM meta',
+  "INSERT INTO meta VALUES ('unexpected','1')",
+  'DROP INDEX idx_definitions_normalized',
+  'CREATE TRIGGER unexpected BEFORE DELETE ON files BEGIN SELECT 1; END',
+  `CREATE TABLE extra(n INTEGER CHECK(abs(n)));
+   PRAGMA ignore_check_constraints = ON;
+   INSERT INTO extra VALUES (-9223372036854775808)`,
+  'CREATE TABLE extra(x REFERENCES extra(x))',
+  'PRAGMA foreign_keys = OFF; DELETE FROM files WHERE tier=1',
+  'DELETE FROM trace_edges WHERE ordinal=1',
+  'DELETE FROM definitions',
+  'UPDATE definitions SET line=9223372036854775807',
+  'UPDATE trace_edges SET ordinal=-9223372036854775808 WHERE ordinal=1',
+  'UPDATE files SET category_rank=9007199254740992',
+  "UPDATE files SET diagnostics_json='[]' WHERE tier=1",
+  "UPDATE files SET metadata_json='{'",
+  "UPDATE trace_edges SET target_id_json='null'",
+  "UPDATE definitions SET normalized_id='changed'",
+  "UPDATE files SET seal_sha256='broken' WHERE tier=2",
+])('a noncanonical index is atomically rebuilt after %s', async (sql) => {
+  const root = await workspaceWith(sources);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  const path = join(root, INDEX);
+  database(root, (db) => db.exec(sql));
+  const inode = (await stat(path)).ino;
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  expect((await stat(path)).ino).not.toBe(inode);
+  await expectPublished(root);
+});
+
+test.each([
+  'UPDATE files SET tier=2',
+  "UPDATE files SET category='features'",
+  'UPDATE files SET category_rank=1',
+  "UPDATE files SET diagnostics_json='['",
+  "UPDATE trace_edges SET target_id_json='null'",
+  "UPDATE trace_edges SET target_id_json='{'",
+  'UPDATE definitions SET line=9007199254740993',
+])('a matching seal does not make wrong file attributes or invalid records usable (%s)', async (sql) => {
+  const root = await workspaceWith(sources);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  database(root, (db) => {
+    const key = sql.startsWith('UPDATE trace_edges') ? 'source_path' : 'path';
+    db.prepare(`${sql} WHERE ${key}=?`).run(QUESTION);
+    db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, QUESTION), QUESTION);
+  });
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  await expectPublished(root);
+});
+
+test('cache deletion and physical damage recover the same results in parallel', async () => {
+  const root = await workspaceWith(sources);
+  const reader = await openArtifactReader(root);
+  const expected = await checkWorkspaceWithIndex(root, { reader, now });
+  const status = await queryWorkspaceStatus(root, { reader, now });
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
+  const path = join(root, INDEX);
+  const broken = await readFile(path);
+  broken.fill(0xff, 100, 110);
+  await rm(join(root, '.veridia'), { recursive: true });
+  const header = Buffer.alloc(99);
+  header.write('SQLite format 3\0');
+  for (const bytes of [undefined, Buffer.alloc(0), header, Buffer.alloc(100, 0xff), broken]) {
+    if (bytes) await writeFile(path, bytes);
+    const faultHooks = { busyTimeoutMs: 25 };
+    await expect(Promise.all([
+      checkWorkspaceWithIndex(root, { now, faultHooks }),
+      queryWorkspaceStatus(root, { now, faultHooks }),
+      syncWorkspaceIndex(root, { faultHooks }),
+    ])).resolves.toEqual([expected, status, hashes]);
+    await expectPublished(root);
+  }
+});
+
+test('a pre-commit failure never publishes partial rows and a later run reads the replacement', async () => {
+  const root = await workspaceWith(sources);
+  const failure = new Error('before commit');
+  const faultHooks = { onBeforeCommit() { throw failure; } };
+  await expect(syncWorkspaceIndex(root, { faultHooks })).rejects.toMatchObject({
+    code: 'WRITE_FAILED', cause: failure,
+  });
+  expect(await readdir(join(root, '.veridia'))).toEqual(['index.lock']);
+  await expectOriginalFiles(root);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  const path = join(root, INDEX);
+  const old = await readFile(path);
+  await put(root, { 'qa/questions/.new': question.replace('open', 'closed') });
+  await rename(join(root, 'qa/questions/.new'), join(root, QUESTION));
+  await expect(queryWorkspaceStatus(root, { now, faultHooks })).rejects.toMatchObject({
+    code: 'WRITE_FAILED', cause: failure,
+  });
+  expect(await readFile(path)).toEqual(old);
+  database(root, (db) => {
+    expect(db.prepare('SELECT sha256 FROM files WHERE path=?').get(QUESTION))
+      .toEqual({ sha256: hash(question) });
+  });
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({ openQuestions: 0 });
+  expect(await readFile(join(root, QUESTION), 'utf8')).toBe(question.replace('open', 'closed'));
+  expect(await readFile(join(root, PROOF))).toEqual(proof);
+  await rename(path, join(root, 'old'));
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toMatchObject({ checked: { questions: 1 } });
+  await rm(path);
+  await rename(join(root, '.veridia'), join(root, 'retired'));
+  await rm(root, { recursive: true });
+});
+
+test.each([LOCK, INDEX])('a writer on %s blocks check and status until it releases the lock', async (path) => {
+  const root = await workspaceWith(sources);
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  const holder = new DatabaseSync(join(root, path));
+  try {
+    if (path === LOCK) holder.exec('PRAGMA journal_mode = MEMORY');
+    holder.exec('BEGIN EXCLUSIVE');
+    const faultHooks = { busyTimeoutMs: 15 };
+    for (const run of [checkWorkspaceWithIndex, queryWorkspaceStatus]) {
+      await expect(run(root, { now, faultHooks })).rejects.toMatchObject({
+        name: 'OperationError', code: 'SQLITE_LOCK_CONFLICT', cause: expect.any(Error),
+        message: 'インデックスのロックを取得できませんでした。ほかの処理の終了後に再実行してください。',
+      });
+    }
+    holder.exec('ROLLBACK');
+  } finally {
+    holder.close();
+  }
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
+  await expectPublished(root);
+  await rm(root, { recursive: true });
+});
+
+test('a newly initialized empty qa directory publishes an empty index', async () => {
+  const root = await emptyWorkspace();
+  await mkdir(join(root, 'qa'));
+  await expect(syncWorkspaceIndex(root)).resolves.toEqual([]);
+  expect(database(root, (db) => db.prepare('SELECT * FROM files').all())).toEqual([]);
+});
+
+test.each([-1, 0.5, 2147483648])('invalid busy timeout %s is rejected before opening a lock', async (busyTimeoutMs) => {
+  const root = await workspaceWith(sources);
+  await expect(syncWorkspaceIndex(root, { faultHooks: { busyTimeoutMs } }))
+    .rejects.toMatchObject({ code: 'USAGE', message: 'ロック待機時間が範囲外です。' });
+  expect(await readdir(join(root, '.veridia'))).toEqual([]);
+});
