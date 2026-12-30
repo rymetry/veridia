@@ -1,0 +1,633 @@
+import { describe, expect, test } from 'vitest';
+import { parseFrontmatterBytes, parseYamlBytes, type YamlDocument } from '../src/yaml-parser.ts';
+
+function toBytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function linesRecord(doc: YamlDocument): Record<string, number> {
+  return Object.fromEntries(doc.lines);
+}
+
+describe('parseYamlBytes: valid documents', () => {
+  test('parses nested maps, sequences, flow collections, and core schema scalars with exact 1-based line numbers', () => {
+    const yaml = [
+      'schemaVersion: 1',
+      'featureId: FEAT-billing-coupon',
+      'active: true',
+      'disabled: false',
+      'ratio: 3.5',
+      'emptyValue:',
+      'explicitNull: null',
+      'tildeNull: ~',
+      'quotedDigits: "00123"',
+      'isoDate: 2027-03-31',
+      'isoDateTime: 2027-01-15T09:00:00+09:00',
+      'yaml12Literal: yes',
+      'emptyMap: {}',
+      'emptySeq: []',
+      'flowMap: { 1: first, 2: second }',
+      'requirements:',
+      '  - id: SPEC-bill-01',
+      '    tags: [alpha, beta]',
+      '  - id: SPEC-bill-02',
+      '    tags: []',
+      '',
+    ].join('\n');
+
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.document.value).toEqual({
+      schemaVersion: 1,
+      featureId: 'FEAT-billing-coupon',
+      active: true,
+      disabled: false,
+      ratio: 3.5,
+      emptyValue: null,
+      explicitNull: null,
+      tildeNull: null,
+      quotedDigits: '00123',
+      isoDate: '2027-03-31',
+      isoDateTime: '2027-01-15T09:00:00+09:00',
+      yaml12Literal: 'yes',
+      emptyMap: {},
+      emptySeq: [],
+      flowMap: { '1': 'first', '2': 'second' },
+      requirements: [
+        { id: 'SPEC-bill-01', tags: ['alpha', 'beta'] },
+        { id: 'SPEC-bill-02', tags: [] },
+      ],
+    });
+    expect(linesRecord(result.document)).toEqual({
+      '': 1,
+      '/schemaVersion': 1,
+      '/featureId': 2,
+      '/active': 3,
+      '/disabled': 4,
+      '/ratio': 5,
+      '/emptyValue': 6,
+      '/explicitNull': 7,
+      '/tildeNull': 8,
+      '/quotedDigits': 9,
+      '/isoDate': 10,
+      '/isoDateTime': 11,
+      '/yaml12Literal': 12,
+      '/emptyMap': 13,
+      '/emptySeq': 14,
+      '/flowMap': 15,
+      '/flowMap/1': 15,
+      '/flowMap/2': 15,
+      '/requirements': 16,
+      '/requirements/0': 17,
+      '/requirements/0/id': 17,
+      '/requirements/0/tags': 18,
+      '/requirements/0/tags/0': 18,
+      '/requirements/0/tags/1': 18,
+      '/requirements/1': 19,
+      '/requirements/1/id': 19,
+      '/requirements/1/tags': 20,
+    });
+  });
+
+  test('preserves block scalars, Unicode text, UTF-8 BOM, and CRLF line numbers', () => {
+    const yaml = [
+      'title: カート割引クーポン・送料計算',
+      'counterexample: |',
+      '  {"subtotal": 5000, "discountRate": 5}',
+      'note: |-',
+      '  末尾改行なし',
+      'summary: >',
+      '  first line',
+      '  second line',
+      '',
+    ].join('\r\n');
+    const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
+    const payload = toBytes(yaml);
+    const withBom = new Uint8Array(bom.length + payload.length);
+    withBom.set(bom, 0);
+    withBom.set(payload, bom.length);
+
+    const result = parseYamlBytes(withBom);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.document.value).toEqual({
+      title: 'カート割引クーポン・送料計算',
+      counterexample: '{"subtotal": 5000, "discountRate": 5}\n',
+      note: '末尾改行なし',
+      summary: 'first line second line\n',
+    });
+    expect(linesRecord(result.document)).toEqual({
+      '': 1,
+      '/title': 1,
+      '/counterexample': 2,
+      '/note': 4,
+      '/summary': 6,
+    });
+  });
+
+  test('escapes ~ as ~0 and / as ~1 in RFC 6901 JSON Pointer keys without double-escaping', () => {
+    const yaml = [
+      'inputHashes:',
+      '  qa/features/billing.yaml: hash-a',
+      '  tilde~key: hash-b',
+      '  a~1/b~0: hash-c',
+      '  "": empty-quoted',
+      '  "null": null-quoted',
+      '  "~": tilde-quoted',
+      '',
+    ].join('\n');
+
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.document.value).toEqual({
+      inputHashes: {
+        'qa/features/billing.yaml': 'hash-a',
+        'tilde~key': 'hash-b',
+        'a~1/b~0': 'hash-c',
+        '': 'empty-quoted',
+        null: 'null-quoted',
+        '~': 'tilde-quoted',
+      },
+    });
+    expect(linesRecord(result.document)).toEqual({
+      '': 1,
+      '/inputHashes': 1,
+      '/inputHashes/qa~1features~1billing.yaml': 2,
+      '/inputHashes/tilde~0key': 3,
+      '/inputHashes/a~01~1b~00': 4,
+      '/inputHashes/': 5,
+      '/inputHashes/null': 6,
+      '/inputHashes/~0': 7,
+    });
+  });
+
+  test('records root line accurately after leading comments or explicit single-document markers', () => {
+    const withComments = parseYamlBytes(toBytes('# comment 1\n\n# comment 2\nvalue: 42\n'));
+    expect(withComments.ok).toBe(true);
+    if (withComments.ok) {
+      expect(withComments.document.value).toEqual({ value: 42 });
+      expect(linesRecord(withComments.document)).toEqual({ '': 4, '/value': 4 });
+    }
+
+    const withMarkers = parseYamlBytes(toBytes('---\nkey: ok\n...\n'));
+    expect(withMarkers.ok).toBe(true);
+    if (withMarkers.ok) {
+      expect(withMarkers.document.value).toEqual({ key: 'ok' });
+      expect(linesRecord(withMarkers.document)).toEqual({ '': 2, '/key': 2 });
+    }
+
+    const flowImplicitNull = parseYamlBytes(toBytes('{ onlyKey }\n'));
+    expect(flowImplicitNull.ok).toBe(true);
+    if (flowImplicitNull.ok) {
+      expect(flowImplicitNull.document.value).toEqual({ onlyKey: null });
+      expect(linesRecord(flowImplicitNull.document)).toEqual({ '': 1, '/onlyKey': 1 });
+    }
+  });
+
+  test('preserves __proto__, constructor, and toString as own properties without polluting Object.prototype', () => {
+    const yaml = [
+      '__proto__:',
+      '  polluted: true',
+      'constructor: custom-ctor',
+      'toString: custom-str',
+      '',
+    ].join('\n');
+
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const record = result.document.value as Record<string, unknown>;
+    expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(Object.hasOwn(record, '__proto__')).toBe(true);
+    expect(Object.hasOwn(record, 'constructor')).toBe(true);
+    expect(Object.hasOwn(record, 'toString')).toBe(true);
+    expect(Object.keys(record)).toEqual(['__proto__', 'constructor', 'toString']);
+    expect(Object.getOwnPropertyDescriptor(record, '__proto__')?.value).toEqual({ polluted: true });
+    expect(record['constructor']).toBe('custom-ctor');
+    expect(record['toString']).toBe('custom-str');
+    expect(linesRecord(result.document)).toEqual({
+      '': 1,
+      '/__proto__': 1,
+      '/__proto__/polluted': 2,
+      '/constructor': 3,
+      '/toString': 4,
+    });
+  });
+
+  test('resolves aliases within expansion limit, supports diamond reuse and anchor redefinition', () => {
+    const yaml = [
+      'defaults: &def',
+      '  role: viewer',
+      'first: *def',
+      'second: *def',
+      'scalar1: &v one',
+      'copy1: *v',
+      'scalar2: &v two',
+      'copy2: *v',
+      '',
+    ].join('\n');
+
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const value = result.document.value as Record<string, unknown>;
+    expect(value).toEqual({
+      defaults: { role: 'viewer' },
+      first: { role: 'viewer' },
+      second: { role: 'viewer' },
+      scalar1: 'one',
+      copy1: 'one',
+      scalar2: 'two',
+      copy2: 'two',
+    });
+    expect(value['first']).not.toBe(value['defaults']);
+    expect(value['first']).not.toBe(value['second']);
+    expect(linesRecord(result.document)).toEqual({
+      '': 1,
+      '/defaults': 1,
+      '/defaults/role': 2,
+      '/first': 3,
+      '/first/role': 2,
+      '/second': 4,
+      '/second/role': 2,
+      '/scalar1': 5,
+      '/copy1': 6,
+      '/scalar2': 7,
+      '/copy2': 8,
+    });
+  });
+
+  test('accepts exactly 100 alias expansions (at boundary)', () => {
+    const refs = Array.from({ length: 100 }, () => '*a').join(', ');
+    const yaml = `seed: &a 7\nitems: [${refs}]\n`;
+
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const value = result.document.value as { seed: number; items: number[] };
+    expect(value.seed).toBe(7);
+    expect(value.items).toHaveLength(100);
+    expect(value.items.every((item) => item === 7)).toBe(true);
+  });
+
+  test('accepts directive-like strings inside document values and explicit root null or empty string scalars', () => {
+    const directiveStrings = parseYamlBytes(
+      toBytes('a: "%YAML 1.2"\nb: "%TAG !x! tag:example.com,2026:"\n'),
+    );
+    expect(directiveStrings.ok).toBe(true);
+    if (directiveStrings.ok) {
+      expect(directiveStrings.document.value).toEqual({
+        a: '%YAML 1.2',
+        b: '%TAG !x! tag:example.com,2026:',
+      });
+    }
+
+    const explicitNull = parseYamlBytes(toBytes('null\n'));
+    expect(explicitNull.ok).toBe(true);
+    if (explicitNull.ok) {
+      expect(explicitNull.document.value).toBeNull();
+      expect(linesRecord(explicitNull.document)).toEqual({ '': 1 });
+    }
+
+    const emptyQuotedString = parseYamlBytes(toBytes('""\n'));
+    expect(emptyQuotedString.ok).toBe(true);
+    if (emptyQuotedString.ok) {
+      expect(emptyQuotedString.document.value).toBe('');
+      expect(linesRecord(emptyQuotedString.document)).toEqual({ '': 1 });
+    }
+  });
+
+  test('produces deterministic results across repeated invocations', () => {
+    const bytes = toBytes('a: 1\nb:\n  - x\n  - y\n');
+    const first = parseYamlBytes(bytes);
+    const second = parseYamlBytes(bytes);
+    expect(second).toEqual(first);
+  });
+});
+
+describe('parseYamlBytes: rejections', () => {
+  test.each([
+    ['truncated UTF-8 multibyte sequence', new Uint8Array([0x61, 0x3a, 0x20, 0xe3, 0x81])],
+    ['invalid UTF-8 lead byte', new Uint8Array([0xff, 0xfe])],
+    ['stray continuation byte', new Uint8Array([0x80])],
+  ])('rejects invalid UTF-8 (%s) with line: null without throwing', (_, bytes) => {
+    const result = parseYamlBytes(bytes);
+    expect(result).toEqual({
+      ok: false,
+      line: null,
+      message: expect.stringContaining('UTF-8'),
+    });
+  });
+
+  test.each([
+    ['empty input', toBytes('')],
+    ['whitespace only', toBytes('   \n\t \n')],
+    ['comment only', toBytes('# first comment\n# second comment\n')],
+    ['UTF-8 BOM only', new Uint8Array([0xef, 0xbb, 0xbf])],
+    ['doc-start marker only', toBytes('---\n')],
+    ['doc-start marker with comment only', toBytes('---\n# only comment\n')],
+    ['doc-end marker only', toBytes('...\n')],
+  ])('rejects empty content (%s) with line: 1', (_, bytes) => {
+    const result = parseYamlBytes(bytes);
+    expect(result).toEqual({
+      ok: false,
+      line: 1,
+      message: expect.stringContaining('空'),
+    });
+  });
+
+  test.each([
+    ['explicit markers', '---\na: 1\n---\nb: 2\n', 3],
+    ['implicit first document', 'a: 1\n---\nb: 2\n', 2],
+    ['doc-end followed by second document', 'a: 1\n...\nb: 2\n', 3],
+    ['trailing empty second document', 'a: 1\n---\n', 2],
+  ])('rejects multiple YAML documents (%s) at the 2nd document line', (_, yaml, expectedLine) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringContaining('複数'),
+    });
+  });
+
+  test.each([
+    ['%YAML 1.1 with yes trap', '%YAML 1.1\n---\nflag: yes\n', 1, '%YAML'],
+    ['%YAML 1.2', '%YAML 1.2\n---\na: 1\n', 1, '%YAML'],
+    ['%YAML 1.2 after comment', '# comment\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
+    ['%YAML directive only', '%YAML 1.2\n', 1, '%YAML'],
+    ['%TAG custom handle', '%TAG !x! tag:example.com,2026:\n---\na: 1\n', 1, '%TAG'],
+    ['%TAG primary handle', '%TAG ! tag:example.com,2026:\n---\na: 1\n', 1, '%TAG'],
+    ['%TAG default handle redefined to default URI', '%TAG !! tag:yaml.org,2002:\n---\na: 1\n', 1, '%TAG'],
+    ['%TAG after comment', '# comment\n%TAG !x! tag:example.com,2026:\n---\na: 1\n', 2, '%TAG'],
+    ['%TAG directive only', '%TAG !x! tag:example.com,2026:\n', 1, '%TAG'],
+  ])('rejects explicit directive (%s)', (_, yaml, expectedLine, expectedToken) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringContaining(expectedToken),
+    });
+  });
+
+  test.each([
+    ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n'],
+    ['unknown directive in empty stream', '%CUSTOM arg\n'],
+  ])('rejects unknown directives reported as parser warnings (%s)', (_, yaml) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: 1,
+      message: expect.stringContaining('%CUSTOM'),
+    });
+  });
+
+  test.each([
+    ['bad indentation', 'parent:\n  child: 1\n misaligned: 2\n', 3],
+    ['unclosed flow bracket', 'a: 1\nb: [1, 2', 2],
+    ['unclosed double quote', 'a: "unterminated', 1],
+    ['tab indentation', 'a:\n\tb: 1\n', 2],
+  ])('rejects YAML syntax error (%s)', (_, yaml, expectedLine) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.line).toBe(expectedLine);
+      expect(result.message.length).toBeGreaterThan(0);
+    }
+  });
+
+  test.each([
+    ['block map same key', 'a: 1\na: 2\n', 2],
+    ['block map numeric vs string key', '1: a\n"1": b\n', 2],
+    ['flow map numeric vs string key', '{ 1: a, "1": b }\n', 1],
+    ['nested map duplicate key', 'outer:\n  inner:\n    k: 1\n    k: 2\n', 4],
+    ['duplicate __proto__ key', '__proto__: 1\n__proto__: 2\n', 2],
+  ])('rejects duplicate mapping keys (%s)', (_, yaml, expectedLine) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringMatching(/unique|重複/i),
+    });
+  });
+
+  test.each([
+    ['local custom tag', 'a: 1\nb: !custom foo\n', 2],
+    ['!!binary tag', 'a: !!binary R0lGODlh\n', 1],
+    ['verbatim tag', 'a: !<tag:example.com,2026:x> 1\n', 1],
+    ['explicit standard !!str tag on value', 'a: 1\nb: !!str 123\n', 2],
+    ['non-specific ! tag', 'a: ! 123\n', 1],
+    ['explicit !!str tag on key', '!!str a: 1\n', 1],
+    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 2],
+    ['explicit !!seq tag on sequence', 'items: !!seq [1, 2]\n', 1],
+  ])('rejects explicit or custom tag (%s)', (_, yaml, expectedLine) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringMatching(/tag|タグ/i),
+    });
+  });
+
+  test.each([
+    ['sequence key', '[a, b]: 1\n', 1],
+    ['mapping key', '{ a: 1 }: 2\n', 1],
+    ['alias-to-collection key', 'a: &k [1, 2]\n? *k\n: 3\n', 2],
+    ['empty block key', ': value\n', 1],
+    ['explicit empty key', '?\n: value\n', 1],
+    ['empty flow key', '{ : value }\n', 1],
+    ['plain null key', 'null: value\n', 1],
+    ['plain Null key', 'Null: value\n', 1],
+    ['plain NULL key', 'NULL: value\n', 1],
+    ['plain tilde key', '~: value\n', 1],
+  ])('rejects non-scalar or empty/null mapping key (%s)', (_, yaml, expectedLine) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.line).toBe(expectedLine);
+      expect(result.message.length).toBeGreaterThan(0);
+    }
+  });
+
+  test.each([
+    ['unresolved alias', 'a: 1\nb: *missing\n', 2, '未定義'],
+    ['forward alias', 'a: *later\nb: &later 1\n', 1, '未定義'],
+    ['direct circular sequence alias', '&a [*a]\n', 1, '循環'],
+    ['direct circular map alias', '&a { self: *a }\n', 1, '循環'],
+    ['indirect circular alias', 'root: &a\n  nested:\n    back: *a\n', 3, '循環'],
+  ])('rejects invalid alias (%s)', (_, yaml, expectedLine, expectedSubstring) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringContaining(expectedSubstring),
+    });
+  });
+
+  test('rejects 101 alias expansions (1 over limit) cleanly', () => {
+    const refs = Array.from({ length: 101 }, () => '*a').join(', ');
+    const yaml = `seed: &a 7\nitems: [${refs}]\n`;
+
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: 2,
+      message: expect.stringContaining('上限'),
+    });
+  });
+
+  test('rejects billion-laughs exponential alias expansion without hanging', () => {
+    const yaml = [
+      'a: &a [lol, lol, lol, lol, lol, lol, lol, lol, lol]',
+      'b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]',
+      'c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]',
+      'd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]',
+      'e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d]',
+      '',
+    ].join('\n');
+
+    const result = parseYamlBytes(toBytes(yaml));
+    // b で 9 回、c で 9 * (1 + 9) = 90 回（累計 99 回）展開され、d の先頭展開で上限 100 を超える。
+    expect(result).toEqual({
+      ok: false,
+      line: 4,
+      message: expect.stringContaining('上限'),
+    });
+  });
+});
+
+describe('parseFrontmatterBytes', () => {
+  test('parses valid Markdown frontmatter and shifts every pointer line number by +1', () => {
+    const md = [
+      '---',
+      'schemaVersion: 1',
+      'id: SES-billing-01',
+      'feature: FEAT-billing-coupon',
+      'requirements:',
+      '  - SPEC-bill-01',
+      'risks: [RISK-SPEC-bill-01]',
+      'note: |',
+      '  indented',
+      '  ---',
+      '  still block scalar',
+      '---',
+      '# Exploratory Charter',
+      '',
+      'Body text',
+      '---',
+      'Horizontal rule in body is ignored',
+      '',
+    ].join('\n');
+
+    const result = parseFrontmatterBytes(toBytes(md));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.document.value).toEqual({
+      schemaVersion: 1,
+      id: 'SES-billing-01',
+      feature: 'FEAT-billing-coupon',
+      requirements: ['SPEC-bill-01'],
+      risks: ['RISK-SPEC-bill-01'],
+      note: 'indented\n---\nstill block scalar\n',
+    });
+    expect(linesRecord(result.document)).toEqual({
+      '': 2,
+      '/schemaVersion': 2,
+      '/id': 3,
+      '/feature': 4,
+      '/requirements': 5,
+      '/requirements/0': 6,
+      '/risks': 7,
+      '/risks/0': 7,
+      '/note': 8,
+    });
+  });
+
+  test('supports CRLF line endings, UTF-8 BOM, and closing --- at EOF without trailing newline', () => {
+    const md = ['---', 'schemaVersion: 1', 'id: SES-02', '---'].join('\r\n');
+    const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
+    const payload = toBytes(md);
+    const withBom = new Uint8Array(bom.length + payload.length);
+    withBom.set(bom, 0);
+    withBom.set(payload, bom.length);
+
+    const result = parseFrontmatterBytes(withBom);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.document.value).toEqual({
+      schemaVersion: 1,
+      id: 'SES-02',
+    });
+    expect(linesRecord(result.document)).toEqual({
+      '': 2,
+      '/schemaVersion': 2,
+      '/id': 3,
+    });
+  });
+
+  test('rejects invalid UTF-8 bytes with line: null', () => {
+    const result = parseFrontmatterBytes(new Uint8Array([0x2d, 0x2d, 0x2d, 0x0a, 0xff]));
+    expect(result).toEqual({
+      ok: false,
+      line: null,
+      message: expect.stringContaining('UTF-8'),
+    });
+  });
+
+  test.each([
+    ['no opening delimiter', '# Heading\n\nBody\n'],
+    ['leading blank line before ---', '\n---\na: 1\n---\n'],
+    ['trailing space after opening ---', '--- \na: 1\n---\n'],
+    ['opening --- without newline', '---'],
+    ['missing closing delimiter', '---\na: 1\nb: 2\n'],
+    ['closing --- with trailing text', '---\na: 1\n---extra\n'],
+    ['closing --- with trailing space', '---\na: 1\n--- \n'],
+  ])('rejects malformed frontmatter delimiters (%s) with line: 1', (_, md) => {
+    const result = parseFrontmatterBytes(toBytes(md));
+    expect(result).toEqual({
+      ok: false,
+      line: 1,
+      message: expect.stringContaining('frontmatter'),
+    });
+  });
+
+  test.each([
+    ['immediate closing LF', '---\n---\n'],
+    ['immediate closing CRLF at EOF', '---\r\n---'],
+    ['blank line only', '---\n\n---\n'],
+    ['comment only', '---\n# empty\n---\n'],
+  ])('rejects empty frontmatter (%s) with line: 2', (_, md) => {
+    const result = parseFrontmatterBytes(toBytes(md));
+    expect(result).toEqual({
+      ok: false,
+      line: 2,
+      message: expect.stringContaining('空'),
+    });
+  });
+
+  test.each([
+    ['syntax error', '---\na: 1\nb: [1, 2\n---\n', 3],
+    ['duplicate key', '---\nschemaVersion: 1\nid: SES-01\nid: SES-02\n---\n', 4],
+    ['custom tag', '---\na: 1\nb: !custom foo\n---\n', 3],
+    ['multiple documents via ...', '---\na: 1\n...\nb: 2\n---\n', 4],
+    ['%YAML directive', '---\n%YAML 1.1\n---\na: 1\n---\n', 2],
+    ['circular alias', '---\nroot: &a\n  self: *a\n---\n', 3],
+  ])('shifts YAML error line number by +1 inside frontmatter (%s)', (_, md, expectedLine) => {
+    const result = parseFrontmatterBytes(toBytes(md));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.line).toBe(expectedLine);
+      expect(result.message.length).toBeGreaterThan(0);
+    }
+  });
+});
