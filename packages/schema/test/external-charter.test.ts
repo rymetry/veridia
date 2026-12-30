@@ -21,7 +21,13 @@ describe('parseExternalCharter', () => {
     expect(parseExternalCharter(input)).toEqual({ ok: true, value: input });
   });
 
-  test.each([null, undefined, [], 'SES-01', 42])('rejects non-record input: %j', (raw) => {
+  test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['array', []],
+    ['string', 'SES-01'],
+    ['number', 42],
+  ])('rejects non-record input: %s', (_, raw) => {
     expect(parseExternalCharter(raw)).toEqual({
       ok: false,
       problems: [

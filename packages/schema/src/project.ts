@@ -85,8 +85,8 @@ function checkDuplicateEnvironmentKeys(
   }
   const seen = new Set<string>();
   const problems: SchemaProblem[] = [];
-  for (let index = 0; index < record.allowedEnvironments.length; index += 1) {
-    const entry: unknown = record.allowedEnvironments[index];
+  for (const [index, rawEntry] of record.allowedEnvironments.entries()) {
+    const entry: unknown = rawEntry;
     if (!isPlainRecord(entry) || typeof entry.key !== 'string' || !isNonBlankString(entry.key)) {
       continue;
     }

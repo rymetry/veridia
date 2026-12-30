@@ -2,12 +2,21 @@ import { describe, expect, test } from 'vitest';
 import * as z from 'zod/mini';
 import {
   addCustomProblem,
+  isPlainRecord,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
 } from '../src/zod-helpers.ts';
 import { SCHEMA_VERSION } from '../src/problems.ts';
 
 describe('zod-helpers nested unrecognized_keys and custom problem code handling', () => {
+  test('isPlainRecord accepts plain objects and rejects null, arrays, and primitives', () => {
+    expect(isPlainRecord({})).toBe(true);
+    expect(isPlainRecord(null)).toBe(false);
+    expect(isPlainRecord([])).toBe(false);
+    expect(isPlainRecord('text')).toBe(false);
+    expect(isPlainRecord(undefined)).toBe(false);
+  });
+
   const nestedSchema = z.strictObject({
     schemaVersion: z.literal(SCHEMA_VERSION),
     items: z.array(
@@ -77,6 +86,25 @@ describe('zod-helpers nested unrecognized_keys and custom problem code handling'
           code: 'invalid_value',
           pointer: '/note',
           message: 'fallback',
+        },
+      ],
+    });
+
+    const explicitInvalid = parseWithVersionedSchema(
+      {
+        schemaVersion: SCHEMA_VERSION,
+        feature: 'FEAT-1',
+        note: 'explicit-invalid',
+      },
+      schema,
+    );
+    expect(explicitInvalid).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/note',
+          message: 'explicit',
         },
       ],
     });

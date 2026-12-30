@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { parseFrontmatterBytes, parseYamlBytes, type YamlDocument } from '../src/yaml-parser.ts';
 
 function toBytes(text: string): Uint8Array {
@@ -24,6 +24,11 @@ describe('parseYamlBytes: valid documents', () => {
       'isoDate: 2027-03-31',
       'isoDateTime: 2027-01-15T09:00:00+09:00',
       'yaml12Literal: yes',
+      'yaml12No: no',
+      'yaml12On: on',
+      'yaml12Off: off',
+      'leadingZeroInt: 010',
+      'plainInt: 123',
       'emptyMap: {}',
       'emptySeq: []',
       'flowMap: { 1: first, 2: second }',
@@ -52,6 +57,11 @@ describe('parseYamlBytes: valid documents', () => {
       isoDate: '2027-03-31',
       isoDateTime: '2027-01-15T09:00:00+09:00',
       yaml12Literal: 'yes',
+      yaml12No: 'no',
+      yaml12On: 'on',
+      yaml12Off: 'off',
+      leadingZeroInt: 10,
+      plainInt: 123,
       emptyMap: {},
       emptySeq: [],
       flowMap: { '1': 'first', '2': 'second' },
@@ -74,20 +84,25 @@ describe('parseYamlBytes: valid documents', () => {
       '/isoDate': 10,
       '/isoDateTime': 11,
       '/yaml12Literal': 12,
-      '/emptyMap': 13,
-      '/emptySeq': 14,
-      '/flowMap': 15,
-      '/flowMap/1': 15,
-      '/flowMap/2': 15,
-      '/requirements': 16,
-      '/requirements/0': 17,
-      '/requirements/0/id': 17,
-      '/requirements/0/tags': 18,
-      '/requirements/0/tags/0': 18,
-      '/requirements/0/tags/1': 18,
-      '/requirements/1': 19,
-      '/requirements/1/id': 19,
-      '/requirements/1/tags': 20,
+      '/yaml12No': 13,
+      '/yaml12On': 14,
+      '/yaml12Off': 15,
+      '/leadingZeroInt': 16,
+      '/plainInt': 17,
+      '/emptyMap': 18,
+      '/emptySeq': 19,
+      '/flowMap': 20,
+      '/flowMap/1': 20,
+      '/flowMap/2': 20,
+      '/requirements': 21,
+      '/requirements/0': 22,
+      '/requirements/0/id': 22,
+      '/requirements/0/tags': 23,
+      '/requirements/0/tags/0': 23,
+      '/requirements/0/tags/1': 23,
+      '/requirements/1': 24,
+      '/requirements/1/id': 24,
+      '/requirements/1/tags': 25,
     });
   });
 
@@ -279,7 +294,21 @@ describe('parseYamlBytes: valid documents', () => {
     expect(value.items.every((item) => item === 7)).toBe(true);
   });
 
-  test('accepts directive-like strings inside document values and explicit root null or empty string scalars', () => {
+  test('accepts directive-like comments, strings at column 0 inside document body, and explicit root scalars', () => {
+    const commentWithYaml = parseYamlBytes(toBytes('# %YAML 1.1\na: 1\n'));
+    expect(commentWithYaml.ok).toBe(true);
+    if (commentWithYaml.ok) {
+      expect(commentWithYaml.document.value).toEqual({ a: 1 });
+      expect(linesRecord(commentWithYaml.document)).toEqual({ '': 2, '/a': 2 });
+    }
+
+    const commentWithTag = parseYamlBytes(toBytes('# %TAG !x! tag:example.com,2026:\na: 1\n'));
+    expect(commentWithTag.ok).toBe(true);
+    if (commentWithTag.ok) {
+      expect(commentWithTag.document.value).toEqual({ a: 1 });
+      expect(linesRecord(commentWithTag.document)).toEqual({ '': 2, '/a': 2 });
+    }
+
     const directiveStrings = parseYamlBytes(
       toBytes('a: "%YAML 1.2"\nb: "%TAG !x! tag:example.com,2026:"\n'),
     );
@@ -289,6 +318,24 @@ describe('parseYamlBytes: valid documents', () => {
         a: '%YAML 1.2',
         b: '%TAG !x! tag:example.com,2026:',
       });
+    }
+
+    const blockScalarTagAtCol0 = parseYamlBytes(toBytes('|\n%TAG !x! tag:example.com,2026:\n'));
+    expect(blockScalarTagAtCol0.ok).toBe(true);
+    if (blockScalarTagAtCol0.ok) {
+      expect(blockScalarTagAtCol0.document.value).toBe('%TAG !x! tag:example.com,2026:\n');
+      expect(linesRecord(blockScalarTagAtCol0.document)).toEqual({ '': 1 });
+    }
+
+    const quotedScalarTagAtCol0 = parseYamlBytes(
+      toBytes('"line1\n%TAG !x! tag:example.com,2026:\nline3"\n'),
+    );
+    expect(quotedScalarTagAtCol0.ok).toBe(true);
+    if (quotedScalarTagAtCol0.ok) {
+      expect(quotedScalarTagAtCol0.document.value).toBe(
+        'line1 %TAG !x! tag:example.com,2026: line3',
+      );
+      expect(linesRecord(quotedScalarTagAtCol0.document)).toEqual({ '': 1 });
     }
 
     const explicitNull = parseYamlBytes(toBytes('null\n'));
@@ -303,6 +350,13 @@ describe('parseYamlBytes: valid documents', () => {
     if (emptyQuotedString.ok) {
       expect(emptyQuotedString.document.value).toBe('');
       expect(linesRecord(emptyQuotedString.document)).toEqual({ '': 1 });
+    }
+
+    const rootPlainString = parseYamlBytes(toBytes('hello\n'));
+    expect(rootPlainString.ok).toBe(true);
+    if (rootPlainString.ok) {
+      expect(rootPlainString.document.value).toBe('hello');
+      expect(linesRecord(rootPlainString.document)).toEqual({ '': 1 });
     }
   });
 
@@ -363,11 +417,25 @@ describe('parseYamlBytes: rejections', () => {
     ['%YAML 1.1 with yes trap', '%YAML 1.1\n---\nflag: yes\n', 1, '%YAML'],
     ['%YAML 1.2', '%YAML 1.2\n---\na: 1\n', 1, '%YAML'],
     ['%YAML 1.2 after comment', '# comment\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
+    ['%YAML 1.2 after comment mentioning %YAML', '# %YAML 1.1\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
+    ['%YAML 1.2 after %YAMLfoo line', '%YAMLfoo\n%YAML 1.2\n---\na: 1\n', 2, '%YAML'],
     ['%YAML directive only', '%YAML 1.2\n', 1, '%YAML'],
     ['%TAG custom handle', '%TAG !x! tag:example.com,2026:\n---\na: 1\n', 1, '%TAG'],
     ['%TAG primary handle', '%TAG ! tag:example.com,2026:\n---\na: 1\n', 1, '%TAG'],
     ['%TAG default handle redefined to default URI', '%TAG !! tag:yaml.org,2002:\n---\na: 1\n', 1, '%TAG'],
     ['%TAG after comment', '# comment\n%TAG !x! tag:example.com,2026:\n---\na: 1\n', 2, '%TAG'],
+    [
+      '%TAG after comment mentioning %TAG',
+      '# %TAG !x! tag:example.com,2026:\n%TAG !x! tag:example.com,2026:\n---\na: 1\n',
+      2,
+      '%TAG',
+    ],
+    [
+      '%TAG after %TAGfoo line',
+      '%TAGfoo\n%TAG !x! tag:example.com,2026:\n---\na: 1\n',
+      2,
+      '%TAG',
+    ],
     ['%TAG directive only', '%TAG !x! tag:example.com,2026:\n', 1, '%TAG'],
   ])('rejects explicit directive (%s)', (_, yaml, expectedLine, expectedToken) => {
     const result = parseYamlBytes(toBytes(yaml));
@@ -379,28 +447,41 @@ describe('parseYamlBytes: rejections', () => {
   });
 
   test.each([
-    ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n'],
-    ['unknown directive in empty stream', '%CUSTOM arg\n'],
-  ])('rejects unknown directives reported as parser warnings (%s)', (_, yaml) => {
-    const result = parseYamlBytes(toBytes(yaml));
-    expect(result).toEqual({
-      ok: false,
-      line: 1,
-      message: expect.stringContaining('%CUSTOM'),
-    });
-  });
+    ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n', '%CUSTOM'],
+    ['unknown directive in empty stream', '%CUSTOM arg\n', '%CUSTOM'],
+    ['unknown %TAGfoo directive', '%TAGfoo\n---\na: 1\n', '%TAGfoo'],
+  ])(
+    'rejects unknown directives reported as parser warnings without console output (%s)',
+    (_, yaml, expectedToken) => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = parseYamlBytes(toBytes(yaml));
+        expect(result).toEqual({
+          ok: false,
+          line: 1,
+          message: expect.stringContaining(expectedToken),
+        });
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    },
+  );
 
   test.each([
     ['bad indentation', 'parent:\n  child: 1\n misaligned: 2\n', 3],
     ['unclosed flow bracket', 'a: 1\nb: [1, 2', 2],
     ['unclosed double quote', 'a: "unterminated', 1],
     ['tab indentation', 'a:\n\tb: 1\n', 2],
-  ])('rejects YAML syntax error (%s)', (_, yaml, expectedLine) => {
+    ['strict mode multiline flow sequence implicit key', '[ a\n  b: 1 ]\n', 1],
+    ['strict mode implicit key over 1024 chars', `${'a'.repeat(1025)}: 1\n`, 1],
+  ])('rejects YAML syntax error as single-line message (%s)', (_, yaml, expectedLine) => {
     const result = parseYamlBytes(toBytes(yaml));
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.line).toBe(expectedLine);
       expect(result.message.length).toBeGreaterThan(0);
+      expect(result.message).not.toContain('\n');
     }
   });
 
@@ -420,20 +501,25 @@ describe('parseYamlBytes: rejections', () => {
   });
 
   test.each([
-    ['local custom tag', 'a: 1\nb: !custom foo\n', 2],
-    ['!!binary tag', 'a: !!binary R0lGODlh\n', 1],
-    ['verbatim tag', 'a: !<tag:example.com,2026:x> 1\n', 1],
-    ['explicit standard !!str tag on value', 'a: 1\nb: !!str 123\n', 2],
-    ['non-specific ! tag', 'a: ! 123\n', 1],
-    ['explicit !!str tag on key', '!!str a: 1\n', 1],
-    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 2],
-    ['explicit !!seq tag on sequence', 'items: !!seq [1, 2]\n', 1],
-  ])('rejects explicit or custom tag (%s)', (_, yaml, expectedLine) => {
+    ['local custom tag', 'a: 1\nb: !custom foo\n', 2, 'Unresolved tag:'],
+    ['!!binary tag', 'a: !!binary R0lGODlh\n', 1, 'Unresolved tag:'],
+    ['!!timestamp tag', 'a: !!timestamp 2027-01-01\n', 1, 'Unresolved tag:'],
+    ['!!omap tag', 'a: !!omap [ a: 1 ]\n', 1, 'Unresolved tag:'],
+    ['!!set tag', 'a: !!set { a: null }\n', 1, 'Unresolved tag:'],
+    ['verbatim tag', 'a: !<tag:example.com,2026:x> 1\n', 1, 'Unresolved tag:'],
+    ['explicit standard !!str tag on value', 'a: 1\nb: !!str 123\n', 2, '明示的なタグ'],
+    ['non-specific ! tag', 'a: ! 123\n', 1, '明示的なタグ'],
+    ['explicit !!str tag on key', '!!str a: 1\n', 1, '明示的なタグ'],
+    ['explicit !!map tag on root mapping', '!!map\na: 1\n', 2, '明示的なタグ'],
+    ['explicit !!seq tag on sequence', 'items: !!seq [1, 2]\n', 1, '明示的なタグ'],
+    ['explicit !!str tag on empty plain root scalar', '---\n!!str\n', 2, '明示的なタグ'],
+    ['explicit !!null tag on empty quoted root scalar', '!!null ""\n', 1, '明示的なタグ'],
+  ])('rejects explicit or custom tag (%s)', (_, yaml, expectedLine, expectedMessage) => {
     const result = parseYamlBytes(toBytes(yaml));
     expect(result).toEqual({
       ok: false,
       line: expectedLine,
-      message: expect.stringMatching(/tag|タグ/i),
+      message: expect.stringContaining(expectedMessage),
     });
   });
 
@@ -496,6 +582,25 @@ describe('parseYamlBytes: rejections', () => {
 
     const result = parseYamlBytes(toBytes(yaml));
     // b で 9 回、c で 9 * (1 + 9) = 90 回（累計 99 回）展開され、d の先頭展開で上限 100 を超える。
+    expect(result).toEqual({
+      ok: false,
+      line: 4,
+      message: expect.stringContaining('上限'),
+    });
+  });
+
+  test('reports outermost alias line when nested alias chain exceeds expansion limit', () => {
+    const yaml = [
+      'a: &a 1',
+      'b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]',
+      'c: &c [*b, *b, *b, *b, *b, *b, *b, *b]',
+      'd: *c',
+      '',
+    ].join('\n');
+
+    const result = parseYamlBytes(toBytes(yaml));
+    // b で 10 回、c で 8 * (1 + 10) = 88 回（累計 98 回）。
+    // d（4 行目）の *c が 99 回目、内部の *b（3 行目）が 100 回目、*a（2 行目）が 101 回目で上限超過。
     expect(result).toEqual({
       ok: false,
       line: 4,
@@ -575,6 +680,24 @@ describe('parseFrontmatterBytes', () => {
     });
   });
 
+  test('does not treat a line starting with --- followed by text as immediate frontmatter close', () => {
+    const md = ['---', '---not-close: 1', 'a: 2', '---', 'Body', ''].join('\n');
+
+    const result = parseFrontmatterBytes(toBytes(md));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.document.value).toEqual({
+      '---not-close': 1,
+      a: 2,
+    });
+    expect(linesRecord(result.document)).toEqual({
+      '': 2,
+      '/---not-close': 2,
+      '/a': 3,
+    });
+  });
+
   test('rejects invalid UTF-8 bytes with line: null', () => {
     const result = parseFrontmatterBytes(new Uint8Array([0x2d, 0x2d, 0x2d, 0x0a, 0xff]));
     expect(result).toEqual({
@@ -590,6 +713,7 @@ describe('parseFrontmatterBytes', () => {
     ['trailing space after opening ---', '--- \na: 1\n---\n'],
     ['opening --- without newline', '---'],
     ['missing closing delimiter', '---\na: 1\nb: 2\n'],
+    ['second line starts with --- followed by text without closing delimiter', '---\n---not-close\na: 1\n'],
     ['closing --- with trailing text', '---\na: 1\n---extra\n'],
     ['closing --- with trailing space', '---\na: 1\n--- \n'],
   ])('rejects malformed frontmatter delimiters (%s) with line: 1', (_, md) => {

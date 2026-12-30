@@ -84,9 +84,14 @@ describe('parseProject', () => {
     }
   });
 
-  test.each([null, undefined, [], 'project', 123, true])(
-    'rejects non-record top-level input: %j',
-    (raw) => {
+  test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['array', []],
+    ['string', 'project'],
+    ['number', 123],
+    ['boolean', true],
+  ])('rejects non-record top-level input: %s', (_, raw) => {
       expect(parseProject(raw)).toEqual({
         ok: false,
         problems: [
@@ -213,12 +218,41 @@ describe('parseProject', () => {
         { key: 'staging', urls: ['https://staging-3.example.com'] },
       ],
     });
+    expect(parsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/0/urls',
+          message: '1 件以上の URL が必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/1/key',
+          message: '環境キーが重複しています: staging',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/allowedEnvironments/2/key',
+          message: '環境キーが重複しています: staging',
+        },
+      ],
+    });
+  });
+
+  test('does not report duplicate key errors for repeated blank or malformed environment entries', () => {
+    const parsed = parseProject({
+      ...validProject(),
+      allowedEnvironments: [
+        { key: '', urls: ['https://a.example'] },
+        { key: '', urls: ['https://b.example'] },
+      ],
+    });
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) {
       expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/allowedEnvironments/0/urls' },
+        { code: 'invalid_value', pointer: '/allowedEnvironments/0/key' },
         { code: 'invalid_value', pointer: '/allowedEnvironments/1/key' },
-        { code: 'invalid_value', pointer: '/allowedEnvironments/2/key' },
       ]);
     }
   });
@@ -237,15 +271,18 @@ describe('parseProject', () => {
     ['Infinity EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: Number.POSITIVE_INFINITY }] }, '/exitCriteria/0/target'],
     ['-Infinity EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: Number.NEGATIVE_INFINITY }] }, '/exitCriteria/0/target'],
     ['string EXIT target', { exitCriteria: [{ ...validProject().exitCriteria[0]!, target: '0' }] }, '/exitCriteria/0/target'],
-    ['timestamp rejected for EXIT due', { exitCriteria: [{ ...validProject().exitCriteria[0]!, due: '2027-03-31T00:00:00Z' }] }, '/exitCriteria/0/due'],
-    ['nonexistent calendar date for EXIT due', { exitCriteria: [{ ...validProject().exitCriteria[0]!, due: '2027-02-29' }] }, '/exitCriteria/0/due'],
-  ])('rejects invalid field: %s', (_, override, expectedPointer) => {
+    ['timestamp rejected for EXIT due', { exitCriteria: [{ ...validProject().exitCriteria[0]!, due: '2027-03-31T00:00:00Z' }] }, '/exitCriteria/0/due', 'YYYY-MM-DD 形式の有効な日付が必要です'],
+    ['nonexistent calendar date for EXIT due', { exitCriteria: [{ ...validProject().exitCriteria[0]!, due: '2027-02-29' }] }, '/exitCriteria/0/due', 'YYYY-MM-DD 形式の有効な日付が必要です'],
+  ] as const)('rejects invalid field: %s', (_, override, expectedPointer, expectedMessage?: string) => {
     const parsed = parseProject({ ...validProject(), ...override });
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) {
       expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
         { code: 'invalid_value', pointer: expectedPointer },
       ]);
+      if (expectedMessage !== undefined) {
+        expect(parsed.problems[0]?.message).toBe(expectedMessage);
+      }
     }
   });
 

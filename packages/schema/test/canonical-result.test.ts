@@ -133,9 +133,14 @@ describe('CanonicalResult schema', () => {
     }
   });
 
-  test.each([null, undefined, [], 'RES-0001', 123, true])(
-    'rejects non-record top-level input: %j',
-    (raw) => {
+  test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['array', []],
+    ['string', 'RES-0001'],
+    ['number', 123],
+    ['boolean', true],
+  ])('rejects non-record top-level input: %s', (_, raw) => {
       expect(parseCanonicalResult(raw)).toEqual({
         ok: false,
         problems: [

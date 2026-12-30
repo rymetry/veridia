@@ -46,6 +46,14 @@ describe('parseQuestion', () => {
     expect(QUESTION_STATUSES).toEqual(['open', 'answered']);
   });
 
+  test('accepts full open and answered question records preserving requirements, options, and counterexample', () => {
+    const open = validOpenQuestion();
+    expect(parseQuestion(open)).toEqual({ ok: true, value: open });
+
+    const answered = validAnsweredQuestion();
+    expect(parseQuestion(answered)).toEqual({ ok: true, value: answered });
+  });
+
   test('verifies all 8 combinations of scope x status x answer presence (4 accepted, 4 rejected)', () => {
     const answerBlock = {
       answer: '割引前',
@@ -112,12 +120,16 @@ describe('parseQuestion', () => {
         ...validOpenQuestion(),
         [field]: answerValues[field],
       });
-      expect(parsed.ok).toBe(false);
-      if (!parsed.ok) {
-        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-          { code: 'invalid_value', pointer: `/${field}` },
-        ]);
-      }
+      expect(parsed).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: `/${field}`,
+            message: `status が open の場合、${field} は指定できません`,
+          },
+        ],
+      });
     },
   );
 
@@ -127,12 +139,19 @@ describe('parseQuestion', () => {
       const input: Record<string, unknown> = { ...validAnsweredQuestion() };
       delete input[field];
       const parsed = parseQuestion(input);
-      expect(parsed.ok).toBe(false);
-      if (!parsed.ok) {
-        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-          { code: 'invalid_value', pointer: `/${field}` },
-        ]);
-      }
+      expect(parsed).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: `/${field}`,
+            message:
+              field === 'answeredAt'
+                ? 'status が answered の場合、answeredAt はタイムゾーン付き ISO 8601 日時が必要です'
+                : `status が answered の場合、${field} は空白以外の文字列が必要です`,
+          },
+        ],
+      });
     },
   );
 
@@ -240,19 +259,43 @@ describe('parseQuestion', () => {
     }
   });
 
-  test('validates present answer fields even when status is unknown', () => {
-    const parsed = parseQuestion({
+  test('validates present answer fields and ignores omitted or valid ones when status is unknown', () => {
+    const invalidPresent = parseQuestion({
       ...validOpenQuestion(),
       status: 'closed',
       answer: '   ',
       answeredAt: '2027-01-15',
     });
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) {
-      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+    expect(invalidPresent.ok).toBe(false);
+    if (!invalidPresent.ok) {
+      expect(invalidPresent.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
         { code: 'invalid_value', pointer: '/status' },
         { code: 'invalid_value', pointer: '/answer' },
         { code: 'invalid_value', pointer: '/answeredAt' },
+      ]);
+      expect(invalidPresent.problems[1]?.message).toBe('空白以外の文字列が必要です');
+      expect(invalidPresent.problems[2]?.message).toBe('タイムゾーン付き ISO 8601 日時が必要です');
+    }
+
+    const validPresent = parseQuestion({
+      ...validAnsweredQuestion(),
+      status: 'closed',
+    });
+    expect(validPresent.ok).toBe(false);
+    if (!validPresent.ok) {
+      expect(validPresent.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/status' },
+      ]);
+    }
+
+    const allOmitted = parseQuestion({
+      ...validOpenQuestion(),
+      status: 'closed',
+    });
+    expect(allOmitted.ok).toBe(false);
+    if (!allOmitted.ok) {
+      expect(allOmitted.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/status' },
       ]);
     }
   });

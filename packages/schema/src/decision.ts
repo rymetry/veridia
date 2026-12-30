@@ -87,8 +87,8 @@ const decisionBaseSchema = z.strictObject({
       iterationCount: z
         .int()
         .check(
-          z.gte(1, { abort: true, error: '1 以上 3 以下の整数である必要があります' }),
-          z.lte(3, { abort: true, error: '1 以上 3 以下の整数である必要があります' }),
+          z.gte(1, '1 以上 3 以下の整数である必要があります'),
+          z.lte(3, '1 以上 3 以下の整数である必要があります'),
         ),
       inputHashes: inputHashesSchema(),
       unresolvedFindings: z.strictObject({

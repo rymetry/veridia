@@ -75,7 +75,7 @@ export function addCustomProblem(
     code: 'custom',
     message,
     ...(path === undefined ? {} : { path: [...path] }),
-    ...(code === 'invalid_value' ? {} : { params: { problemCode: code } }),
+    params: { problemCode: code },
   });
 }
 
@@ -150,35 +150,60 @@ export function parseWithVersionedSchema<T>(
   return { ok: true, value: parsed.data };
 }
 
-export function nonBlankStringSchema() {
+export function nonBlankStringSchema(): z.ZodMiniType<string> {
   return z.string().check(z.refine(isNonBlankString, '空白以外の文字列が必要です'));
 }
 
-export function idSchema(kind: IdKind) {
+export function idSchema(kind: IdKind): z.ZodMiniType<string> {
   const expected = expectedPrefixLabel(kind);
   return z
     .string()
     .check(z.refine((value) => isValidId(value, kind), `${expected} で始まる識別子が必要です`));
 }
 
-export function isoDateSchema() {
+export function isoDateSchema(): z.ZodMiniType<string> {
   return z.string().check(z.refine(isIsoDate, 'YYYY-MM-DD 形式の有効な日付が必要です'));
 }
 
-export function isoTimestampSchema() {
+export function isoTimestampSchema(): z.ZodMiniType<string> {
   return z
     .string()
     .check(z.refine(isIsoTimestampWithTimezone, 'タイムゾーン付き ISO 8601 日時が必要です'));
 }
 
-export function revisitAtSchema() {
+export function revisitAtSchema(): z.ZodMiniType<string> {
   return z
     .string()
     .check(z.refine(isRevisitAt, 'YYYY-MM-DD またはタイムゾーン付き ISO 8601 日時が必要です'));
 }
 
-export function nonNegativeIntSchema() {
-  return z.int().check(z.gte(0, { abort: true, error: '0 以上の整数である必要があります' }));
+export function nonNegativeIntSchema(): z.ZodMiniType<number> {
+  return z.int().check(z.gte(0, '0 以上の整数である必要があります'));
+}
+
+function checkRequiredScalarRef(
+  value: unknown,
+  kind: IdKind,
+): { readonly code: SchemaProblemCode; readonly message: string } | undefined {
+  if (value === undefined || value === '') {
+    return {
+      code: 'traceability_bypass',
+      message: `必須の参照（${expectedPrefixLabel(kind)}）が未指定または空です`,
+    };
+  }
+  if (typeof value !== 'string') {
+    return {
+      code: 'invalid_value',
+      message: '文字列である必要があります',
+    };
+  }
+  if (!isValidId(value, kind)) {
+    return {
+      code: 'traceability_bypass',
+      message: `${expectedPrefixLabel(kind)} で始まる識別子が必要です`,
+    };
+  }
+  return undefined;
 }
 
 export function validateRequiredScalarRef(
@@ -186,18 +211,27 @@ export function validateRequiredScalarRef(
   kind: IdKind,
   pointer: string,
 ): SchemaProblem | undefined {
-  if (value === undefined || value === '') {
-    return {
-      code: 'traceability_bypass',
-      pointer,
-      message: `必須の参照（${expectedPrefixLabel(kind)}）が未指定または空です`,
-    };
+  const problem = checkRequiredScalarRef(value, kind);
+  if (problem === undefined) {
+    return undefined;
   }
-  if (typeof value !== 'string') {
+  return {
+    code: problem.code,
+    pointer,
+    message: problem.message,
+  };
+}
+
+export function validatePresentScalarRef(
+  value: unknown,
+  kind: IdKind,
+  pointer: string,
+): SchemaProblem | undefined {
+  if (typeof value !== 'string' || value === '') {
     return {
       code: 'invalid_value',
       pointer,
-      message: '文字列である必要があります',
+      message: '空でない文字列である必要があります',
     };
   }
   if (!isValidId(value, kind)) {
@@ -218,21 +252,7 @@ export function validateOptionalScalarRef(
   if (value === undefined) {
     return undefined;
   }
-  if (typeof value !== 'string' || value === '') {
-    return {
-      code: 'invalid_value',
-      pointer,
-      message: '空でない文字列である必要があります',
-    };
-  }
-  if (!isValidId(value, kind)) {
-    return {
-      code: 'traceability_bypass',
-      pointer,
-      message: `${expectedPrefixLabel(kind)} で始まる識別子が必要です`,
-    };
-  }
-  return undefined;
+  return validatePresentScalarRef(value, kind, pointer);
 }
 
 function checkArrayRef(
@@ -240,7 +260,7 @@ function checkArrayRef(
   kind: IdKind,
   required: boolean,
 ): readonly RelativeProblem[] {
-  if (value === undefined) {
+  if (value === undefined || (Array.isArray(value) && value.length === 0)) {
     return required
       ? [
           {
@@ -254,21 +274,10 @@ function checkArrayRef(
   if (!Array.isArray(value)) {
     return [{ code: 'invalid_value', path: [], message: '配列である必要があります' }];
   }
-  if (value.length === 0) {
-    return required
-      ? [
-          {
-            code: 'traceability_bypass',
-            path: [],
-            message: `必須の参照一覧（${expectedPrefixLabel(kind)}）は 1 件以上必要です`,
-          },
-        ]
-      : [];
-  }
   const expected = expectedPrefixLabel(kind);
   const problems: RelativeProblem[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const element: unknown = value[index];
+  for (const [index, rawElement] of value.entries()) {
+    const element: unknown = rawElement;
     if (typeof element !== 'string' || element === '') {
       problems.push({
         code: 'invalid_value',
@@ -286,16 +295,23 @@ function checkArrayRef(
   return problems;
 }
 
-export function validateRequiredArrayRef(
+export function parseRequiredArrayRef(
   value: unknown,
   kind: IdKind,
   pointerSegments: readonly (string | number)[],
-): readonly SchemaProblem[] {
-  return checkArrayRef(value, kind, true).map((problem) => ({
-    code: problem.code,
-    pointer: joinPointer([...pointerSegments, ...problem.path]),
-    message: problem.message,
-  }));
+): Parsed<readonly string[]> {
+  const problems = checkArrayRef(value, kind, true);
+  if (problems.length > 0) {
+    return {
+      ok: false,
+      problems: problems.map((problem) => ({
+        code: problem.code,
+        pointer: joinPointer([...pointerSegments, ...problem.path]),
+        message: problem.message,
+      })),
+    };
+  }
+  return { ok: true, value: [...(value as readonly string[])] };
 }
 
 export function validateOptionalArrayRef(
@@ -314,7 +330,7 @@ export function requiredScalarRefSchema(kind: IdKind): z.ZodMiniType<string> {
   return z.pipe(
     z.unknown().check(
       z.superRefine((value, ctx) => {
-        const problem = validateRequiredScalarRef(value, kind, '');
+        const problem = checkRequiredScalarRef(value, kind);
         if (problem !== undefined) {
           addCustomProblem(ctx, problem.code, problem.message);
         }

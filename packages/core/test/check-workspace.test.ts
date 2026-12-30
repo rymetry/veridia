@@ -45,6 +45,12 @@ function memoryReader(
 }
 
 function summarize(result: CheckResult): readonly DiagnosticSummary[] {
+  for (const diagnostic of result.diagnostics) {
+    expect(
+      diagnostic.message.trim().length,
+      `${diagnostic.code} at ${diagnostic.path}${diagnostic.pointer}`,
+    ).toBeGreaterThan(0);
+  }
   return result.diagnostics.map(({ code, path, line, pointer }) => ({
     code,
     path,
@@ -1062,6 +1068,24 @@ describe('checkWorkspace: design modes, undeclared models, and tailoring', () =>
       },
     ]);
 
+    const invalidTailoring = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/bad-tailoring.yaml': lightFeature('FEAT-bt', ['SPEC-bt-1']).replace(
+          'tailoring: light-brief',
+          'tailoring: invalid',
+        ),
+      }),
+    );
+    expect(summarize(invalidTailoring)).toEqual([
+      {
+        code: 'invalid_value',
+        path: 'qa/features/bad-tailoring.yaml',
+        line: 6,
+        pointer: '/tailoring',
+      },
+    ]);
+
     const sharedVersionError = await checkWorkspace(
       memoryReader({
         'qa/project.yaml': VALID_PROJECT,
@@ -1177,6 +1201,388 @@ describe('checkWorkspace: envelope risks', () => {
       expect(summarize(result)).toEqual(expected);
     },
   );
+
+  test('skips risk set-mismatch when requirements or risks contain invalid, undefined, or empty entries', async () => {
+    const cases: readonly {
+      readonly name: string;
+      readonly reqLine: string;
+      readonly riskLine: string;
+      readonly expected: readonly DiagnosticSummary[];
+    }[] = [
+      {
+        name: 'undefined requirement does not also emit risk set mismatch',
+        reqLine: '    requirements: [SPEC-missing]',
+        riskLine: '    risks: [RISK-SPEC-1]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'undefined_reference',
+            path: 'qa/features/env.yaml',
+            line: 21,
+            pointer: '/designModes/0/requirements/0',
+          },
+        ],
+      },
+      {
+        name: 'non-string requirement does not emit risk set mismatch',
+        reqLine: '    requirements: [123]',
+        riskLine: '    risks: [RISK-SPEC-1]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'invalid_value',
+            path: 'qa/features/env.yaml',
+            line: 21,
+            pointer: '/designModes/0/requirements/0',
+          },
+        ],
+      },
+      {
+        name: 'wrong-prefix requirement does not call checkRef or emit risk set mismatch',
+        reqLine: '    requirements: [BAD-1]',
+        riskLine: '    risks: [RISK-SPEC-1]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'traceability_bypass',
+            path: 'qa/features/env.yaml',
+            line: 21,
+            pointer: '/designModes/0/requirements/0',
+          },
+        ],
+      },
+      {
+        name: 'empty requirements array emits schema traceability_bypass only',
+        reqLine: '    requirements: []',
+        riskLine: '    risks: [RISK-SPEC-1]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'traceability_bypass',
+            path: 'qa/features/env.yaml',
+            line: 21,
+            pointer: '/designModes/0/requirements',
+          },
+        ],
+      },
+      {
+        name: 'non-array requirements emits schema invalid_value only',
+        reqLine: '    requirements: "not-an-array"',
+        riskLine: '    risks: [RISK-SPEC-1]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'invalid_value',
+            path: 'qa/features/env.yaml',
+            line: 21,
+            pointer: '/designModes/0/requirements',
+          },
+        ],
+      },
+      {
+        name: 'non-string risk does not emit risk set mismatch',
+        reqLine: '    requirements: [SPEC-1]',
+        riskLine: '    risks: [123]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'invalid_value',
+            path: 'qa/features/env.yaml',
+            line: 22,
+            pointer: '/designModes/0/risks/0',
+          },
+        ],
+      },
+      {
+        name: 'wrong-prefix risk does not call checkRef or emit risk set mismatch',
+        reqLine: '    requirements: [SPEC-1]',
+        riskLine: '    risks: [BAD-RISK]',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'traceability_bypass',
+            path: 'qa/features/env.yaml',
+            line: 22,
+            pointer: '/designModes/0/risks/0',
+          },
+        ],
+      },
+      {
+        name: 'empty risks array emits schema traceability_bypass only (once)',
+        reqLine: '    requirements: [SPEC-1]',
+        riskLine: '    risks: []',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'traceability_bypass',
+            path: 'qa/features/env.yaml',
+            line: 22,
+            pointer: '/designModes/0/risks',
+          },
+        ],
+      },
+      {
+        name: 'non-array risks emits schema invalid_value only',
+        reqLine: '    requirements: [SPEC-1]',
+        riskLine: '    risks: "not-an-array"',
+        expected: [
+          {
+            code: 'design_mode_unimplemented',
+            path: 'qa/features/env.yaml',
+            line: 19,
+            pointer: '/designModes/0/mode',
+          },
+          {
+            code: 'invalid_value',
+            path: 'qa/features/env.yaml',
+            line: 22,
+            pointer: '/designModes/0/risks',
+          },
+        ],
+      },
+    ];
+
+    expect(cases.length).toBeGreaterThan(0);
+    for (const testCase of cases) {
+      const result = await checkWorkspace(
+        memoryReader({
+          'qa/project.yaml': VALID_PROJECT,
+          'qa/features/env.yaml': lightFeature(
+            'FEAT-env',
+            ['SPEC-1', 'SPEC-2'],
+            [
+              'designModes:',
+              '  - mode: formal-z3-mr',
+              '    id: MODEL-env',
+              testCase.reqLine,
+              testCase.riskLine,
+              'formalModel:',
+              '  rules: []',
+            ],
+          ),
+        }),
+      );
+      expect(summarize(result), testCase.name).toEqual(testCase.expected);
+    }
+  });
+
+  test('validates structured-model and inline exploratory-sbtm envelopes, bodies, and invalid combinations', async () => {
+    const structuredAndInline = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/other.yaml': lightFeature('FEAT-other', ['SPEC-other']),
+        'qa/features/sm.yaml': lightFeature(
+          'FEAT-sm',
+          ['SPEC-1', 'SPEC-2'],
+          [
+            'designModes:',
+            '  - mode: structured-model',
+            '    id: MODEL-sm',
+            '    requirements: [SPEC-missing, SPEC-other]',
+            '    risks: [RISK-SPEC-missing]',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-inline-bad-ref',
+            '    requirements: [SPEC-missing]',
+            '    risks: [RISK-SPEC-missing]',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-inline-mismatch',
+            '    requirements: [SPEC-1, SPEC-2]',
+            '    risks: [RISK-SPEC-1]',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-inline-null',
+            '    requirements: [SPEC-1]',
+            '    risks: [RISK-SPEC-1]',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-inline-scalar',
+            '    requirements: [SPEC-1]',
+            '    risks: [RISK-SPEC-1]',
+            '  - mode: exploratory-sbtm',
+            '    requirements: [SPEC-missing]',
+            '    risks: [RISK-SPEC-1]',
+            'structuredModel: {}',
+            'exploratoryCharters:',
+            '  SES-inline-bad-ref: {}',
+            '  SES-inline-mismatch: {}',
+            '  SES-inline-null:',
+            '  SES-inline-scalar: 123',
+          ],
+        ),
+      }),
+    );
+
+    expect(summarize(structuredAndInline)).toEqual([
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/sm.yaml',
+        line: 19,
+        pointer: '/designModes/0/mode',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/sm.yaml',
+        line: 21,
+        pointer: '/designModes/0/requirements/0',
+      },
+      {
+        code: 'foreign_reference',
+        path: 'qa/features/sm.yaml',
+        line: 21,
+        pointer: '/designModes/0/requirements/1',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/sm.yaml',
+        line: 22,
+        pointer: '/designModes/0/risks/0',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/sm.yaml',
+        line: 23,
+        pointer: '/designModes/1/mode',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/sm.yaml',
+        line: 25,
+        pointer: '/designModes/1/requirements/0',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/sm.yaml',
+        line: 26,
+        pointer: '/designModes/1/risks/0',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/sm.yaml',
+        line: 27,
+        pointer: '/designModes/2/mode',
+      },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/features/sm.yaml',
+        line: 30,
+        pointer: '/designModes/2/risks',
+      },
+      {
+        code: 'design_model_missing',
+        path: 'qa/features/sm.yaml',
+        line: 31,
+        pointer: '/designModes/3/mode',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/sm.yaml',
+        line: 39,
+        pointer: '/designModes/5',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/sm.yaml',
+        line: 46,
+        pointer: '/exploratoryCharters/SES-inline-null',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/sm.yaml',
+        line: 47,
+        pointer: '/exploratoryCharters/SES-inline-scalar',
+      },
+    ]);
+
+    const singletonWithExternalAndRefs = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/ext-singleton.yaml': lightFeature(
+          'FEAT-es',
+          ['SPEC-es-1'],
+          [
+            'designModes:',
+            '  - mode: formal-z3-mr',
+            '    id: MODEL-es-1',
+            '    externalCharter: SES-es-ext',
+            '    requirements: [SPEC-missing]',
+            '    risks: [RISK-SPEC-missing]',
+            '  - mode: structured-model',
+            '    id: MODEL-es-2',
+            '    externalCharter: SES-es-ext',
+            '    requirements: [SPEC-missing]',
+            '    risks: [RISK-SPEC-missing]',
+            'formalModel: {}',
+            'structuredModel: {}',
+          ],
+        ),
+      }),
+    );
+
+    expect(summarize(singletonWithExternalAndRefs)).toEqual([
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 14,
+        pointer: '/designModes/0/mode',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 16,
+        pointer: '/designModes/0/externalCharter',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 19,
+        pointer: '/designModes/1/mode',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/ext-singleton.yaml',
+        line: 21,
+        pointer: '/designModes/1/externalCharter',
+      },
+    ]);
+  });
 
   test('validates external charter envelope risks for exact, missing, extra, and nonexistent', async () => {
     const featureYaml = lightFeature(
@@ -1656,6 +2062,145 @@ describe('checkWorkspace: reference table relationships', () => {
     ]);
   });
 
+  test('checks undefined feature references on incompleteness, decisions, and defects, and foreign_reference edge cases', async () => {
+    const missingFeatureRefs = await checkWorkspace(
+      memoryReader({
+        ...baseWorkspace,
+        'qa/incompleteness/INC-bad-feat.yaml': [
+          'schemaVersion: 1',
+          'id: INC-bad-feat',
+          'feature: FEAT-missing',
+          'scope: plan',
+          'description: missing feature',
+          'safetyNet: fallback',
+          'revisitAt: "2027-03-31"',
+          'status: proposed',
+        ].join('\n'),
+        'qa/decisions/GATE1-bad-feat.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-bad-feat',
+          'gate: gate1',
+          'feature: FEAT-missing',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+        ].join('\n'),
+        'qa/defects/BUG-bad-feat.yaml': [
+          'schemaVersion: 1',
+          'id: BUG-bad-feat',
+          'feature: FEAT-missing',
+          'status: new',
+          'severity: major',
+          'priority: P1',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(missingFeatureRefs)).toEqual([
+      {
+        code: 'undefined_reference',
+        path: 'qa/decisions/GATE1-bad-feat.yaml',
+        line: 4,
+        pointer: '/feature',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/defects/BUG-bad-feat.yaml',
+        line: 3,
+        pointer: '/feature',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/incompleteness/INC-bad-feat.yaml',
+        line: 3,
+        pointer: '/feature',
+      },
+    ]);
+
+    const foreignEdgeCases = await checkWorkspace(
+      memoryReader({
+        ...baseWorkspace,
+        'qa/features/orphan.yaml': [
+          'schemaVersion: 1',
+          'title: missing featureId',
+          'watchPaths: [src/orphan/**]',
+          'tailoring: light-brief',
+          'requirements:',
+          '  - id: SPEC-orphan',
+          '    summary: orphan requirement',
+          '    risk: { impact: 1, probability: 1 }',
+        ].join('\n'),
+        'qa/questions/Q-no-owner.yaml': [
+          'schemaVersion: 1',
+          'id: Q-no-owner',
+          'requirements: [SPEC-a1]',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: missing feature should not report foreign_reference',
+          'status: open',
+        ].join('\n'),
+        'qa/questions/Q-foreign-known.yaml': [
+          'schemaVersion: 1',
+          'id: Q-foreign-known',
+          'feature: FEAT-a',
+          'requirements: [SPEC-b1]',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: references another named feature',
+          'status: open',
+        ].join('\n'),
+        'qa/questions/Q-foreign-orphan.yaml': [
+          'schemaVersion: 1',
+          'id: Q-foreign-orphan',
+          'feature: FEAT-a',
+          'requirements: [SPEC-orphan]',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: references requirement from feature without featureId',
+          'status: open',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(foreignEdgeCases)).toEqual([
+      {
+        code: 'invalid_value',
+        path: 'qa/features/orphan.yaml',
+        line: 1,
+        pointer: '/featureId',
+      },
+      {
+        code: 'foreign_reference',
+        path: 'qa/questions/Q-foreign-known.yaml',
+        line: 4,
+        pointer: '/requirements/0',
+      },
+      {
+        code: 'foreign_reference',
+        path: 'qa/questions/Q-foreign-orphan.yaml',
+        line: 4,
+        pointer: '/requirements/0',
+      },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/questions/Q-no-owner.yaml',
+        line: 1,
+        pointer: '/feature',
+      },
+    ]);
+
+    const knownMsg = foreignEdgeCases.diagnostics.find(
+      (d) => d.path === 'qa/questions/Q-foreign-known.yaml',
+    )?.message;
+    const orphanMsg = foreignEdgeCases.diagnostics.find(
+      (d) => d.path === 'qa/questions/Q-foreign-orphan.yaml',
+    )?.message;
+    expect(knownMsg).toContain('FEAT-b');
+    expect(knownMsg).not.toContain('不明');
+    expect(orphanMsg).toContain('不明');
+  });
+
   test('checks rejected gate2 optional prerequisiteDecisionId across all cases', async () => {
     const rejectedGate2 = (id: string, prereqLine?: string) =>
       [
@@ -1979,6 +2524,114 @@ describe('checkWorkspace: duplicate IDs and case sensitivity', () => {
       { code: 'duplicate_id', path: 'qa/questions/Q-2.yaml', line: 2, pointer: '/id' },
     ]);
   });
+
+  test('detects duplicate featureId, inline session id, GATE2, and GATE12 IDs with exact pointers', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': lightFeature(
+          'FEAT-dup',
+          ['SPEC-a1'],
+          [
+            'designModes:',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-inline-dup',
+            '    requirements: [SPEC-a1]',
+            '    risks: [RISK-SPEC-a1]',
+            '  - mode: exploratory-sbtm',
+            '    id: SES-INLINE-DUP',
+            '    requirements: [SPEC-a1]',
+            '    risks: [RISK-SPEC-a1]',
+            'exploratoryCharters:',
+            '  SES-inline-dup: {}',
+            '  SES-INLINE-DUP: {}',
+          ],
+        ),
+        'qa/features/b.yaml': lightFeature('FEAT-DUP', ['SPEC-b1']),
+        'qa/decisions/GATE1-a.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-a',
+          'gate: gate1',
+          'feature: FEAT-dup',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-10T09:00:00+09:00"',
+          'inputHashes: {}',
+        ].join('\n'),
+        'qa/decisions/GATE2-1.yaml': [
+          'schemaVersion: 1',
+          'id: GATE2-dup',
+          'gate: gate2',
+          'feature: FEAT-dup',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-11T09:00:00+09:00"',
+          'inputHashes: {}',
+          'prerequisiteDecisionId: GATE1-a',
+        ].join('\n'),
+        'qa/decisions/GATE2-2.yaml': [
+          'schemaVersion: 1',
+          'id: GATE2-DUP',
+          'gate: gate2',
+          'feature: FEAT-dup',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-12T09:00:00+09:00"',
+          'inputHashes: {}',
+          'prerequisiteDecisionId: GATE1-a',
+        ].join('\n'),
+        'qa/decisions/GATE12-1.yaml': [
+          'schemaVersion: 1',
+          'id: GATE12-dup',
+          'gate: "gate1+2"',
+          'feature: FEAT-dup',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-13T09:00:00+09:00"',
+          'inputHashes: {}',
+        ].join('\n'),
+        'qa/decisions/GATE12-2.yaml': [
+          'schemaVersion: 1',
+          'id: GATE12-DUP',
+          'gate: "gate1+2"',
+          'feature: FEAT-dup',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-14T09:00:00+09:00"',
+          'inputHashes: {}',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      { code: 'duplicate_id', path: 'qa/decisions/GATE12-2.yaml', line: 2, pointer: '/id' },
+      { code: 'duplicate_id', path: 'qa/decisions/GATE2-2.yaml', line: 2, pointer: '/id' },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/a.yaml',
+        line: 14,
+        pointer: '/designModes/0/mode',
+      },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/a.yaml',
+        line: 18,
+        pointer: '/designModes/1/mode',
+      },
+      {
+        code: 'duplicate_id',
+        path: 'qa/features/a.yaml',
+        line: 19,
+        pointer: '/designModes/1/id',
+      },
+      {
+        code: 'duplicate_id',
+        path: 'qa/features/b.yaml',
+        line: 2,
+        pointer: '/featureId',
+      },
+    ]);
+  });
 });
 
 describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting', () => {
@@ -2209,6 +2862,271 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       { code: 'invalid_value', path: 'qa/features/same.yaml', line: 3, pointer: '/title' },
       { code: 'unknown_key', path: 'qa/features/same.yaml', line: 10, pointer: '/extraAtLine10' },
     ]);
+  });
+
+  test('rejects filenames with extra prefixes or suffixes across all Tier 1 directories', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml.bak': 'ignored',
+        'qa/exploratory/a.md.bak': 'ignored',
+        'qa/questions/xQ-1.yaml': 'ignored',
+        'qa/questions/Q-1.yaml.bak': 'ignored',
+        'qa/defects/xBUG-1.yaml': 'ignored',
+        'qa/defects/BUG-1.yaml.bak': 'ignored',
+        'qa/incompleteness/xINC-1.yaml': 'ignored',
+        'qa/incompleteness/INC-1.yaml.bak': 'ignored',
+        'qa/decisions/xGATE1-1.yaml': 'ignored',
+        'qa/decisions/GATE1-1.yaml.bak': 'ignored',
+      }),
+    );
+
+    expect(result.checked).toEqual({
+      project: 1,
+      features: 0,
+      exploratory: 0,
+      questions: 0,
+      defects: 0,
+      incompleteness: 0,
+      decisions: 0,
+    });
+    expect(summarize(result)).toEqual([
+      { code: 'unexpected_file', path: 'qa/decisions/GATE1-1.yaml.bak', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/decisions/xGATE1-1.yaml', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/defects/BUG-1.yaml.bak', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/defects/xBUG-1.yaml', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/exploratory/a.md.bak', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/features/a.yaml.bak', line: null, pointer: '' },
+      {
+        code: 'unexpected_file',
+        path: 'qa/incompleteness/INC-1.yaml.bak',
+        line: null,
+        pointer: '',
+      },
+      {
+        code: 'unexpected_file',
+        path: 'qa/incompleteness/xINC-1.yaml',
+        line: null,
+        pointer: '',
+      },
+      { code: 'unexpected_file', path: 'qa/questions/Q-1.yaml.bak', line: null, pointer: '' },
+      { code: 'unexpected_file', path: 'qa/questions/xQ-1.yaml', line: null, pointer: '' },
+    ]);
+  });
+
+  test('sorts listed files by code unit regardless of reader order and sorts line: null before line: 1 in both directions', async () => {
+    const unsortedCases = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': 'not: valid: [',
+        'qa/features/A.yaml': lightFeature('FEAT-A', ['SPEC-dup']),
+        'qa/features/c.yaml': lightFeature('FEAT-C', ['SPEC-dup']),
+        'qa/features/b.yaml': lightFeature('FEAT-B', ['SPEC-dup']),
+      }),
+    );
+
+    expect(unsortedCases.checked.features).toBe(3);
+    expect(summarize(unsortedCases)).toEqual([
+      { code: 'unexpected_file', path: 'qa/features/a.yaml', line: null, pointer: '' },
+      { code: 'duplicate_id', path: 'qa/features/b.yaml', line: 8, pointer: '/requirements/0/id' },
+      { code: 'duplicate_id', path: 'qa/features/c.yaml', line: 8, pointer: '/requirements/0/id' },
+    ]);
+
+    // Direction 1: unexpected (line: null) emitted before invalid_value (line: 1, pointer: '')
+    const nullBeforeLine1 = await checkWorkspace(
+      memoryReader(
+        {
+          'qa/project.yaml': VALID_PROJECT,
+          'qa/features/scalar.yaml': '"just-a-string"\n',
+        },
+        {
+          'qa/features': ['qa/features/scalar.yaml'],
+        },
+      ),
+    );
+    expect(summarize(nullBeforeLine1)).toEqual([
+      { code: 'unexpected_file', path: 'qa/features/scalar.yaml', line: null, pointer: '' },
+      { code: 'invalid_value', path: 'qa/features/scalar.yaml', line: 1, pointer: '' },
+    ]);
+
+    // Direction 2: invalid_value (line: 1, pointer: '') emitted before unexpected_file (line: null)
+    const duplicateListedReader: ArtifactReader = {
+      async read(path) {
+        if (path === 'qa/project.yaml') return { path, bytes: Buffer.from(VALID_PROJECT, 'utf8') };
+        if (path === 'qa/features/scalar.yaml') {
+          return { path, bytes: Buffer.from('"just-a-string"\n', 'utf8') };
+        }
+        return { path, bytes: undefined };
+      },
+      async list(directory) {
+        if (directory === 'qa/features') {
+          return {
+            path: directory,
+            files: ['qa/features/scalar.yaml', 'qa/features/scalar.yaml'] as ManagedPath[],
+            unexpected: [],
+          };
+        }
+        return { path: directory, files: [], unexpected: [] };
+      },
+    };
+    const line1BeforeNull = await checkWorkspace(duplicateListedReader);
+    expect(summarize(line1BeforeNull)).toEqual([
+      { code: 'unexpected_file', path: 'qa/features/scalar.yaml', line: null, pointer: '' },
+      { code: 'invalid_value', path: 'qa/features/scalar.yaml', line: 1, pointer: '' },
+    ]);
+  });
+
+  test('resolves missing nested keys to the nearest ancestor line and missing top-level keys to the root line', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': [
+          '# header comment on line 1',
+          'schemaVersion: 1',
+          'valueProfile:',
+          '  impact:',
+          '    1: 表示の乱れ',
+          '    2: 操作のやり直し',
+          '    3: 一部の機能が使えない',
+          '    4: 多くの利用者が使えない',
+        ].join('\n'),
+        'qa/features/nested.yaml': [
+          '# comment on line 1',
+          'schemaVersion: 1',
+          'featureId: FEAT-nested',
+          'title: nested parent line',
+          'watchPaths: [src/nested/**]',
+          'tailoring: light-brief',
+          'requirements:',
+          '  - id: SPEC-n1',
+          '    summary: missing risk object',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      {
+        code: 'invalid_value',
+        path: 'qa/features/nested.yaml',
+        line: 8,
+        pointer: '/requirements/0/risk',
+      },
+      { code: 'invalid_value', path: 'qa/project.yaml', line: 2, pointer: '/allowedEnvironments' },
+      { code: 'invalid_value', path: 'qa/project.yaml', line: 2, pointer: '/commonAssumptions' },
+      { code: 'invalid_value', path: 'qa/project.yaml', line: 2, pointer: '/exitCriteria' },
+      {
+        code: 'invalid_value',
+        path: 'qa/project.yaml',
+        line: 4,
+        pointer: '/valueProfile/impact/5',
+      },
+    ]);
+  });
+
+  test('ignores malformed schemaVersion 1 entries without crashing or registering bogus IDs', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': [
+          'schemaVersion: 1',
+          'valueProfile:',
+          '  impact:',
+          '    1: a',
+          '    2: b',
+          '    3: c',
+          '    4: d',
+          '    5: e',
+          'allowedEnvironments: []',
+          'commonAssumptions: []',
+          'exitCriteria:',
+          '  - null',
+          '  - "bad"',
+          '  - id: 123',
+          '    statement: s1',
+          '    metric: m1',
+          '    operator: "<="',
+          '    target: 0',
+          '    due: "2027-03-31"',
+          '  - id: SPEC-real',
+          '    statement: s2',
+          '    metric: m2',
+          '    operator: "<="',
+          '    target: 0',
+          '    due: "2027-03-31"',
+        ].join('\n'),
+        'qa/features/malformed.yaml': [
+          'schemaVersion: 1',
+          'featureId: FEAT-mal',
+          'title: malformed records',
+          'watchPaths: [src/mal/**]',
+          'tailoring: light-brief',
+          'requirements:',
+          '  - null',
+          '  - "bad"',
+          '  - id: 123',
+          '    summary: numeric id',
+          '    risk: { impact: 1, probability: 1 }',
+          '  - id: FEAT-mal',
+          '    summary: wrong prefix id',
+          '    risk: { impact: 1, probability: 1 }',
+          '  - id: SPEC-real',
+          '    summary: valid req',
+          '    risk: { impact: 1, probability: 1 }',
+          'designModes:',
+          '  - null',
+          '  - "bad"',
+          '  - mode: unknown-mode',
+          '    id: MODEL-real',
+          '  - mode: unknown-mode',
+          '    id: SES-real',
+          '  - mode: exploratory-sbtm',
+          '    externalCharter: SES-ext-real',
+          '    id: SES-real',
+          '  - mode: formal-z3-mr',
+          '    id: MODEL-real',
+          '    requirements: [SPEC-real]',
+          '    risks: [RISK-SPEC-real]',
+          '  - mode: exploratory-sbtm',
+          '    id: SES-real',
+          '    requirements: [SPEC-real]',
+          '    risks: [RISK-SPEC-real]',
+          'formalModel: {}',
+          'exploratoryCharters:',
+          '  SES-real: {}',
+          'defeaters:',
+          '  - null',
+          '  - "bad"',
+          '  - id: 123',
+          '    doubt: numeric id',
+          '    requirements: [SPEC-real]',
+          '  - id: SPEC-real',
+          '    doubt: wrong prefix id',
+          '    requirements: [SPEC-real]',
+        ].join('\n'),
+        'qa/exploratory/ext.md': [
+          '---',
+          'schemaVersion: 1',
+          'id: SES-ext-real',
+          'feature: FEAT-mal',
+          'requirements: [SPEC-real]',
+          'risks: [RISK-SPEC-real]',
+          '---',
+        ].join('\n'),
+      }),
+    );
+
+    const duplicateCodes = result.diagnostics.filter((d) => d.code === 'duplicate_id');
+    expect(duplicateCodes).toEqual([]);
+    expect(summarize(result)).toContainEqual({
+      code: 'design_mode_unimplemented',
+      path: 'qa/features/malformed.yaml',
+      line: 28,
+      pointer: '/designModes/5/mode',
+    });
+    expect(summarize(result)).toContainEqual({
+      code: 'design_mode_unimplemented',
+      path: 'qa/features/malformed.yaml',
+      line: 32,
+      pointer: '/designModes/6/mode',
+    });
   });
 });
 

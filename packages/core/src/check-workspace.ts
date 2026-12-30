@@ -21,7 +21,6 @@ import {
   type IdKind,
   type Parsed,
   type SchemaProblem,
-  type TailoringProfile,
 } from '@veridia/schema';
 import type { ArtifactReader } from './artifact-store.ts';
 import { PROJECT_FILE, type ArtifactDirectory } from './layout.ts';
@@ -107,11 +106,11 @@ type DefinitionIndex = {
 };
 
 const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
-  { category: 'features', directory: 'qa/features', pattern: /^.*\.yaml$/, format: 'yaml' },
+  { category: 'features', directory: 'qa/features', pattern: /\.yaml$/, format: 'yaml' },
   {
     category: 'exploratory',
     directory: 'qa/exploratory',
-    pattern: /^.*\.md$/,
+    pattern: /\.md$/,
     format: 'frontmatter',
   },
   { category: 'questions', directory: 'qa/questions', pattern: /^Q-.*\.yaml$/, format: 'yaml' },
@@ -136,7 +135,6 @@ const SINGLE_PARSERS: Readonly<
 };
 
 const DESIGN_MODE_SET: ReadonlySet<unknown> = new Set<string>(DESIGN_MODES);
-const TAILORING_PROFILE_SET: ReadonlySet<unknown> = new Set<string>(TAILORING_PROFILES);
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -144,10 +142,6 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 
 function isDesignMode(value: unknown): value is DesignMode {
   return DESIGN_MODE_SET.has(value);
-}
-
-function isTailoringProfile(value: unknown): value is TailoringProfile {
-  return TAILORING_PROFILE_SET.has(value);
 }
 
 function compareCodeUnit(a: string, b: string): number {
@@ -164,14 +158,12 @@ function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
 }
 
 function resolveLine(lines: ReadonlyMap<string, number>, pointer: string): number {
-  let current = pointer;
-  while (true) {
-    const line = lines.get(current);
+  const segments = pointer.split('/');
+  for (const offset of segments.keys()) {
+    const line = lines.get(segments.slice(0, segments.length - offset).join('/'));
     if (line !== undefined) return line;
-    if (current === '') return 1;
-    const slash = current.lastIndexOf('/');
-    current = slash <= 0 ? '' : current.slice(0, slash);
   }
+  return 1;
 }
 
 function pushSchemaProblem(
@@ -303,6 +295,7 @@ async function readAndValidateFiles(
         continue;
       }
 
+      // mutator-disable-next-line MethodExpression: 大文字にそろえても、重複の判定は同じになる。
       const lower = file.toLowerCase();
       if (seenLower.has(lower)) {
         diagnostics.push({
@@ -410,7 +403,8 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
   }
 
   if (loaded.project !== undefined && Array.isArray(loaded.project.raw.exitCriteria)) {
-    for (const [index, entry] of loaded.project.raw.exitCriteria.entries()) {
+    const entries: readonly unknown[] = loaded.project.raw.exitCriteria;
+    for (const [index, entry] of entries.entries()) {
       if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'exitCriterion')) {
         register(
           entry.id,
@@ -433,7 +427,8 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
     }
 
     if (Array.isArray(doc.raw.requirements)) {
-      for (const [index, entry] of doc.raw.requirements.entries()) {
+      const entries: readonly unknown[] = doc.raw.requirements;
+      for (const [index, entry] of entries.entries()) {
         if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'requirement')) {
           const pointer = joinPointer(['requirements', index, 'id']);
           if (register(entry.id, 'requirement', ownerFeatureId, doc, pointer)) {
@@ -445,7 +440,8 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
     }
 
     if (Array.isArray(doc.raw.designModes)) {
-      for (const [index, entry] of doc.raw.designModes.entries()) {
+      const entries: readonly unknown[] = doc.raw.designModes;
+      for (const [index, entry] of entries.entries()) {
         if (!isPlainRecord(entry)) continue;
         if (
           (entry.mode === 'formal-z3-mr' || entry.mode === 'structured-model') &&
@@ -471,7 +467,8 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
     }
 
     if (Array.isArray(doc.raw.defeaters)) {
-      for (const [index, entry] of doc.raw.defeaters.entries()) {
+      const entries: readonly unknown[] = doc.raw.defeaters;
+      for (const [index, entry] of entries.entries()) {
         if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'defeater')) {
           register(entry.id, 'defeater', ownerFeatureId, doc, joinPointer(['defeaters', index, 'id']));
         }
@@ -548,11 +545,7 @@ function judgeCrossReferences(
       );
       return false;
     }
-    if (
-      expectedKind !== 'feature' &&
-      ownerFeatureId !== undefined &&
-      target.featureId !== ownerFeatureId
-    ) {
+    if (ownerFeatureId !== undefined && target.featureId !== ownerFeatureId) {
       pushDiagnostic(
         diagnostics,
         'foreign_reference',
@@ -586,7 +579,8 @@ function judgeCrossReferences(
     basePath: readonly (string | number)[],
   ): void {
     if (!Array.isArray(value)) return;
-    for (const [index, entry] of value.entries()) {
+    const entries: readonly unknown[] = value;
+    for (const [index, entry] of entries.entries()) {
       if (typeof entry === 'string' && isValidId(entry, baseKind)) {
         checkRef(entry, expectedKind, ownerFeatureId, doc, joinPointer([...basePath, index]));
       }
@@ -604,7 +598,8 @@ function judgeCrossReferences(
     let allRequirementsValid = Array.isArray(rawRequirements) && rawRequirements.length > 0;
     const validRequirements: string[] = [];
     if (Array.isArray(rawRequirements)) {
-      for (const [index, entry] of rawRequirements.entries()) {
+      const entries: readonly unknown[] = rawRequirements;
+      for (const [index, entry] of entries.entries()) {
         if (typeof entry !== 'string' || !isValidId(entry, 'requirement')) {
           allRequirementsValid = false;
           continue;
@@ -628,7 +623,8 @@ function judgeCrossReferences(
     let allRisksValid = Array.isArray(rawRisks) && rawRisks.length > 0;
     const validRisks: string[] = [];
     if (Array.isArray(rawRisks)) {
-      for (const [index, entry] of rawRisks.entries()) {
+      const entries: readonly unknown[] = rawRisks;
+      for (const [index, entry] of entries.entries()) {
         if (typeof entry !== 'string' || !isValidId(entry, 'risk')) {
           allRisksValid = false;
           continue;
@@ -665,21 +661,21 @@ function judgeCrossReferences(
     doc: ParsedDocument,
     modePointer: string,
   ): void {
-    if (body === undefined || body === null) {
-      pushDiagnostic(
-        diagnostics,
-        'design_model_missing',
-        doc,
-        modePointer,
-        `${mode} に対応するモデル本体がありません`,
-      );
-    } else if (isPlainRecord(body)) {
+    if (isPlainRecord(body)) {
       pushDiagnostic(
         diagnostics,
         'design_mode_unimplemented',
         doc,
         modePointer,
         `設計モード ${mode} はまだ実装されていません`,
+      );
+    } else if (body === undefined || body === null) {
+      pushDiagnostic(
+        diagnostics,
+        'design_model_missing',
+        doc,
+        modePointer,
+        `${mode} に対応するモデル本体がありません`,
       );
     }
   }
@@ -703,16 +699,18 @@ function judgeCrossReferences(
 
     const validModes: DesignMode[] = [];
     if (Array.isArray(doc.raw.designModes)) {
-      for (const entry of doc.raw.designModes) {
+      const entries: readonly unknown[] = doc.raw.designModes;
+      for (const entry of entries) {
         if (isPlainRecord(entry) && isDesignMode(entry.mode)) {
           validModes.push(entry.mode);
         }
       }
     }
 
-    if (isTailoringProfile(doc.raw.tailoring)) {
+    const tailoring = TAILORING_PROFILES.find((profile) => profile === doc.raw.tailoring);
+    if (tailoring !== undefined) {
       const violations = checkTailoringConstraints({
-        tailoring: doc.raw.tailoring,
+        tailoring,
         designModes: validModes,
         requirements: [],
       });
@@ -722,7 +720,7 @@ function judgeCrossReferences(
           'required_design_mode_missing',
           doc,
           '/tailoring',
-          `tailoring（${doc.raw.tailoring}）に必須の設計モードが宣言されていません`,
+          `tailoring（${tailoring}）に必須の設計モードが宣言されていません`,
         );
       }
     }
@@ -731,12 +729,13 @@ function judgeCrossReferences(
     const declaredInlineCharters = new Set<string>();
 
     if (Array.isArray(doc.raw.designModes)) {
-      for (const [index, entry] of doc.raw.designModes.entries()) {
+      const entries: readonly unknown[] = doc.raw.designModes;
+      for (const [index, entry] of entries.entries()) {
         if (!isPlainRecord(entry) || !isDesignMode(entry.mode)) continue;
         const modePointer = joinPointer(['designModes', index, 'mode']);
 
-        if (entry.mode === 'formal-z3-mr') {
-          declaredSingletonModes.add('formal-z3-mr');
+        if (entry.mode === 'formal-z3-mr' || entry.mode === 'structured-model') {
+          declaredSingletonModes.add(entry.mode);
           if (entry.externalCharter === undefined) {
             checkEnvelope(
               entry.requirements,
@@ -747,23 +746,9 @@ function judgeCrossReferences(
               doc,
             );
           }
-          checkSingletonModelBody(doc.raw.formalModel, 'formal-z3-mr', doc, modePointer);
-          continue;
-        }
-
-        if (entry.mode === 'structured-model') {
-          declaredSingletonModes.add('structured-model');
-          if (entry.externalCharter === undefined) {
-            checkEnvelope(
-              entry.requirements,
-              entry.risks,
-              ['designModes', index, 'requirements'],
-              ['designModes', index, 'risks'],
-              ownerFeatureId,
-              doc,
-            );
-          }
-          checkSingletonModelBody(doc.raw.structuredModel, 'structured-model', doc, modePointer);
+          const body =
+            entry.mode === 'formal-z3-mr' ? doc.raw.formalModel : doc.raw.structuredModel;
+          checkSingletonModelBody(body, entry.mode, doc, modePointer);
           continue;
         }
 
@@ -802,27 +787,24 @@ function judgeCrossReferences(
           );
           if (typeof entry.id === 'string' && isValidId(entry.id, 'session')) {
             declaredInlineCharters.add(entry.id);
-            const hasEntry =
-              isPlainRecord(doc.raw.exploratoryCharters) &&
-              Object.hasOwn(doc.raw.exploratoryCharters, entry.id);
-            const body = hasEntry
-              ? (doc.raw.exploratoryCharters as Readonly<Record<string, unknown>>)[entry.id]
+            const body = isPlainRecord(doc.raw.exploratoryCharters)
+              ? doc.raw.exploratoryCharters[entry.id]
               : undefined;
-            if (!hasEntry || body === undefined || body === null) {
-              pushDiagnostic(
-                diagnostics,
-                'design_model_missing',
-                doc,
-                modePointer,
-                `exploratory-sbtm（${entry.id}）に対応するチャーター本体がありません`,
-              );
-            } else if (isPlainRecord(body)) {
+            if (isPlainRecord(body)) {
               pushDiagnostic(
                 diagnostics,
                 'design_mode_unimplemented',
                 doc,
                 modePointer,
                 '設計モード exploratory-sbtm はまだ実装されていません',
+              );
+            } else if (body === undefined || body === null) {
+              pushDiagnostic(
+                diagnostics,
+                'design_model_missing',
+                doc,
+                modePointer,
+                `exploratory-sbtm（${entry.id}）に対応するチャーター本体がありません`,
               );
             }
           }
@@ -873,7 +855,8 @@ function judgeCrossReferences(
     }
 
     if (Array.isArray(doc.raw.defeaters)) {
-      for (const [index, entry] of doc.raw.defeaters.entries()) {
+      const entries: readonly unknown[] = doc.raw.defeaters;
+      for (const [index, entry] of entries.entries()) {
         if (!isPlainRecord(entry)) continue;
         checkArrayRef(entry.requirements, 'requirement', 'requirement', ownerFeatureId, doc, [
           'defeaters',

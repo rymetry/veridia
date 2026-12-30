@@ -25,9 +25,9 @@ import {
   issuesToProblems,
   nonBlankStringSchema,
   omitUndefinedProperties,
+  parseRequiredArrayRef,
   requiredArrayRefSchema,
-  validateOptionalScalarRef,
-  validateRequiredArrayRef,
+  validatePresentScalarRef,
 } from './zod-helpers.ts';
 
 export const FEATURE_PLAN_KEYS = [
@@ -198,9 +198,7 @@ function pickKnownKeys(
 ): Record<string, unknown> {
   const picked: Record<string, unknown> = {};
   for (const key of keys) {
-    if (Object.hasOwn(record, key)) {
-      picked[key] = record[key];
-    }
+    picked[key] = record[key];
   }
   return picked;
 }
@@ -212,8 +210,8 @@ function checkPlanRiskAndTailoring(
   let hasHighRisk = false;
 
   if (Array.isArray(record.requirements)) {
-    for (let index = 0; index < record.requirements.length; index += 1) {
-      const requirement: unknown = record.requirements[index];
+    for (const [index, rawRequirement] of record.requirements.entries()) {
+      const requirement: unknown = rawRequirement;
       if (!isPlainRecord(requirement) || !isPlainRecord(requirement.risk)) {
         continue;
       }
@@ -221,7 +219,7 @@ function checkPlanRiskAndTailoring(
       if (!isRiskScore(impact) || !isRiskScore(probability)) {
         continue;
       }
-      if (level === undefined || isRiskLevel(level)) {
+      if (isRiskLevel(level)) {
         const evaluated = evaluateRisk(impact, probability, level);
         if (!evaluated.ok) {
           problems.push({
@@ -346,8 +344,8 @@ function parseDesignModes(
   const seenSingletonModes = new Set<'formal-z3-mr' | 'structured-model'>();
   const seenExternalCharters = new Set<string>();
 
-  for (let index = 0; index < rawDesignModes.length; index += 1) {
-    const entry: unknown = rawDesignModes[index];
+  for (const [index, rawEntry] of rawDesignModes.entries()) {
+    const entry: unknown = rawEntry;
     const basePath: readonly (string | number)[] = ['designModes', index];
     if (!isPlainRecord(entry)) {
       problems.push({
@@ -377,7 +375,6 @@ function parseDesignModes(
       continue;
     }
 
-    const entryProblemStart = problems.length;
     problems.push(...findUnknownKeyProblems(entry, DESIGN_MODE_ENTRY_KEY_SET, basePath));
 
     if (mode === 'formal-z3-mr' || mode === 'structured-model') {
@@ -409,22 +406,25 @@ function parseDesignModes(
             message: `${expectedPrefixLabel('model')} で始まる識別子が必要です`,
           });
         }
-        problems.push(
-          ...validateRequiredArrayRef(entry.requirements, 'requirement', [
-            ...basePath,
-            'requirements',
-          ]),
-        );
-        problems.push(...validateRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']));
-      }
-
-      if (problems.length === entryProblemStart) {
-        declarations.push({
-          mode,
-          id: entry.id as string,
-          requirements: [...(entry.requirements as readonly string[])],
-          risks: [...(entry.risks as readonly string[])],
-        });
+        const requirements = parseRequiredArrayRef(entry.requirements, 'requirement', [
+          ...basePath,
+          'requirements',
+        ]);
+        if (!requirements.ok) {
+          problems.push(...requirements.problems);
+        }
+        const risks = parseRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']);
+        if (!risks.ok) {
+          problems.push(...risks.problems);
+        }
+        if (requirements.ok && risks.ok) {
+          declarations.push({
+            mode,
+            id: entry.id as string,
+            requirements: requirements.value,
+            risks: risks.value,
+          });
+        }
       }
       continue;
     }
@@ -454,7 +454,7 @@ function parseDesignModes(
           message: 'externalCharter を指定した場合、risks は指定できません',
         });
       }
-      const charterProblem = validateOptionalScalarRef(
+      const charterProblem = validatePresentScalarRef(
         entry.externalCharter,
         'session',
         joinPointer([...basePath, 'externalCharter']),
@@ -474,12 +474,10 @@ function parseDesignModes(
         }
       }
 
-      if (problems.length === entryProblemStart) {
-        declarations.push({
-          mode: 'exploratory-sbtm',
-          externalCharter: entry.externalCharter as string,
-        });
-      }
+      declarations.push({
+        mode: 'exploratory-sbtm',
+        externalCharter: entry.externalCharter as string,
+      });
       continue;
     }
 
@@ -491,20 +489,24 @@ function parseDesignModes(
           message: `${expectedPrefixLabel('session')} で始まる識別子が必要です`,
         });
       }
-      problems.push(
-        ...validateRequiredArrayRef(entry.requirements, 'requirement', [
-          ...basePath,
-          'requirements',
-        ]),
-      );
-      problems.push(...validateRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']));
+      const requirements = parseRequiredArrayRef(entry.requirements, 'requirement', [
+        ...basePath,
+        'requirements',
+      ]);
+      if (!requirements.ok) {
+        problems.push(...requirements.problems);
+      }
+      const risks = parseRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']);
+      if (!risks.ok) {
+        problems.push(...risks.problems);
+      }
 
-      if (problems.length === entryProblemStart) {
+      if (requirements.ok && risks.ok) {
         declarations.push({
           mode: 'exploratory-sbtm',
           id: entry.id as string,
-          requirements: [...(entry.requirements as readonly string[])],
-          risks: [...(entry.risks as readonly string[])],
+          requirements: requirements.value,
+          risks: risks.value,
         });
       }
       continue;
@@ -587,8 +589,8 @@ function parseDefeaters(
   }
 
   const defeaters: Defeater[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const entry: unknown = value[index];
+  for (const [index, rawEntry] of value.entries()) {
+    const entry: unknown = rawEntry;
     const basePointer = joinPointer(['defeaters', index]);
     if (!isPlainRecord(entry)) {
       problems.push({
@@ -599,7 +601,6 @@ function parseDefeaters(
       continue;
     }
 
-    const entryProblemStart = problems.length;
     const parsed = defeaterSchema.safeParse(entry);
     if (!parsed.success) {
       for (const problem of issuesToProblems(parsed.error.issues)) {
@@ -637,7 +638,7 @@ function parseDefeaters(
       });
     }
 
-    if (parsed.success && problems.length === entryProblemStart) {
+    if (parsed.success) {
       defeaters.push(
         omitUndefinedProperties({
           id: parsed.data.id,

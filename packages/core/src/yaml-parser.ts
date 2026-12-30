@@ -1,15 +1,12 @@
 import { TextDecoder } from 'node:util';
 import {
   isAlias,
-  isMap,
-  isNode,
   isScalar,
   isSeq,
   LineCounter,
   parseAllDocuments,
   Scalar,
   type Document,
-  type Node,
   type ParsedNode,
   type YAMLError,
   type YAMLWarning,
@@ -41,13 +38,14 @@ type WalkContext = {
   readonly doc: Document.Parsed;
   readonly lineCounter: LineCounter;
   readonly lines: Map<string, number>;
-  readonly activeAnchors: Set<Node>;
+  readonly activeAnchors: Set<ParsedNode>;
   aliasExpansions: number;
   rootAliasLine: number | null;
 };
 
 /** 指数展開によるリソース枯渇（Billion Laughs）を防ぐためのエイリアス展開上限。 */
 const MAX_ALIAS_EXPANSIONS = 100;
+const EMPTY_YAML_MESSAGE = 'YAML ファイルが空です';
 
 /**
  * stringKeys: true ではプレーンな空キーや null / ~ キーも文字列として解釈されるため、
@@ -68,14 +66,12 @@ function decodeUtf8(bytes: Uint8Array): DecodeResult {
   }
 }
 
-function offsetToLine(lineCounter: LineCounter, offset: number | undefined): number {
-  if (offset === undefined || offset < 0) return 1;
-  const { line } = lineCounter.linePos(offset);
-  return line >= 1 ? line : 1;
+function offsetToLine(lineCounter: LineCounter, offset: number): number {
+  return lineCounter.linePos(offset).line;
 }
 
-function nodeLine(node: Node, lineCounter: LineCounter): number {
-  return offsetToLine(lineCounter, node.range?.[0]);
+function nodeLine(node: ParsedNode, lineCounter: LineCounter): number {
+  return offsetToLine(lineCounter, node.range[0]);
 }
 
 function escapePointerSegment(segment: string): string {
@@ -139,11 +135,11 @@ function isEmptyScalar(contents: ParsedNode): boolean {
   );
 }
 
-function walkNode(node: unknown, pointer: string, ctx: WalkContext): WalkResult {
+function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): WalkResult {
   if (node === null) {
     return { ok: true, value: null };
   }
-  if (isNode(node) && node.tag !== undefined) {
+  if (node.tag !== undefined) {
     return {
       ok: false,
       line: nodeLine(node, ctx.lineCounter),
@@ -152,7 +148,8 @@ function walkNode(node: unknown, pointer: string, ctx: WalkContext): WalkResult 
   }
   if (isAlias(node)) {
     const aliasLine = nodeLine(node, ctx.lineCounter);
-    const target = node.resolve(ctx.doc);
+    // parseAllDocuments が構築した Document.Parsed 内のアンカー参照先は常に ParsedNode である。
+    const target = node.resolve(ctx.doc) as ParsedNode | undefined;
     if (target === undefined) {
       return {
         ok: false,
@@ -187,15 +184,13 @@ function walkNode(node: unknown, pointer: string, ctx: WalkContext): WalkResult 
   if (isScalar(node)) {
     return { ok: true, value: node.value };
   }
-  if (isSeq(node)) {
+  if (isSeq<ParsedNode>(node)) {
     ctx.activeAnchors.add(node);
     try {
       const items: unknown[] = [];
       for (const [index, item] of node.items.entries()) {
         const itemPointer = `${pointer}/${index}`;
-        if (isNode(item)) {
-          ctx.lines.set(itemPointer, nodeLine(item, ctx.lineCounter));
-        }
+        ctx.lines.set(itemPointer, nodeLine(item, ctx.lineCounter));
         const itemResult = walkNode(item, itemPointer, ctx);
         if (!itemResult.ok) return itemResult;
         items.push(itemResult.value);
@@ -205,86 +200,53 @@ function walkNode(node: unknown, pointer: string, ctx: WalkContext): WalkResult 
       ctx.activeAnchors.delete(node);
     }
   }
-  if (isMap(node)) {
-    ctx.activeAnchors.add(node);
-    try {
-      const obj: Record<string, unknown> = {};
-      const seenKeys = new Set<string>();
-      for (const pair of node.items) {
-        const keyNode = pair.key;
-        const entryLine =
-          isNode(keyNode) && keyNode.range != null
-            ? offsetToLine(ctx.lineCounter, keyNode.range[0])
-            : isNode(pair.value) && pair.value.range != null
-              ? offsetToLine(ctx.lineCounter, pair.value.range[0])
-              : nodeLine(node, ctx.lineCounter);
+  ctx.activeAnchors.add(node);
+  try {
+    const obj: Record<string, unknown> = {};
+    for (const pair of node.items) {
+      // stringKeys: true のパースで doc.errors が空なら、すべてのマップキーは文字列スカラーになる。
+      const keyNode = pair.key as Scalar.Parsed;
+      const entryLine = nodeLine(keyNode, ctx.lineCounter);
 
-        if (!isScalar(keyNode) || typeof keyNode.value !== 'string') {
-          return {
-            ok: false,
-            line: entryLine,
-            message: 'マッピングのキーはスカラー文字列である必要があります',
-          };
-        }
-        if (keyNode.tag !== undefined) {
-          return {
-            ok: false,
-            line: entryLine,
-            message: `明示的なタグ ${keyNode.tag} は許可されていません`,
-          };
-        }
-        if (keyNode.type === Scalar.PLAIN && PLAIN_NULL_KEY.test(keyNode.source ?? '')) {
-          return {
-            ok: false,
-            line: entryLine,
-            message: '空または null のマッピングキーは許可されていません',
-          };
-        }
-        const key = keyNode.value;
-        if (seenKeys.has(key)) {
-          return {
-            ok: false,
-            line: entryLine,
-            message: `マッピングのキー "${key}" が重複しています`,
-          };
-        }
-        seenKeys.add(key);
-
-        const entryPointer = `${pointer}/${escapePointerSegment(key)}`;
-        ctx.lines.set(entryPointer, entryLine);
-        const valueResult = walkNode(pair.value, entryPointer, ctx);
-        if (!valueResult.ok) return valueResult;
-
-        // __proto__ 等の特殊キーがプロトタイプ汚染や欠落を起こさないよう自前プロパティとして定義する。
-        Object.defineProperty(obj, key, {
-          value: valueResult.value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+      if (keyNode.tag !== undefined) {
+        return {
+          ok: false,
+          line: entryLine,
+          message: `明示的なタグ ${keyNode.tag} は許可されていません`,
+        };
       }
-      return { ok: true, value: obj };
-    } finally {
-      ctx.activeAnchors.delete(node);
+      if (keyNode.type === Scalar.PLAIN && PLAIN_NULL_KEY.test(keyNode.source)) {
+        return {
+          ok: false,
+          line: entryLine,
+          message: '空または null のマッピングキーは許可されていません',
+        };
+      }
+      const key = String(keyNode.value);
+      const entryPointer = `${pointer}/${escapePointerSegment(key)}`;
+      ctx.lines.set(entryPointer, entryLine);
+      const valueResult = walkNode(pair.value, entryPointer, ctx);
+      if (!valueResult.ok) return valueResult;
+
+      // __proto__ 等の特殊キーがプロトタイプ汚染や欠落を起こさないよう自前プロパティとして定義する。
+      Object.defineProperty(obj, key, {
+        value: valueResult.value,
+        enumerable: true,
+      });
     }
+    return { ok: true, value: obj };
+  } finally {
+    ctx.activeAnchors.delete(node);
   }
-  return {
-    ok: false,
-    line: 1,
-    message: 'サポートされていない YAML ノードが含まれています',
-  };
 }
 
 function parseYamlText(text: string): TextYamlParseResult {
   const lineCounter = new LineCounter();
+  // strict: true / uniqueKeys: true / schema: 'core' は yaml の既定値に従う。
   const docs = parseAllDocuments(text, {
     lineCounter,
     prettyErrors: false,
-    strict: true,
     stringKeys: true,
-    uniqueKeys: true,
-    logLevel: 'silent',
-    schema: 'core',
     resolveKnownTags: false,
   });
 
@@ -293,12 +255,12 @@ function parseYamlText(text: string): TextYamlParseResult {
     if (directiveFailure !== null) return directiveFailure;
     const issue = firstYamlIssue(docs.errors, docs.warnings, lineCounter);
     if (issue !== null) return issue;
-    return { ok: false, line: 1, message: 'YAML ファイルが空です' };
+    return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
   const [doc, secondDoc] = docs;
   if (doc === undefined) {
-    return { ok: false, line: 1, message: 'YAML ファイルが空です' };
+    return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
   if (secondDoc !== undefined) {
     return {
@@ -315,7 +277,7 @@ function parseYamlText(text: string): TextYamlParseResult {
   if (issue !== null) return issue;
 
   if (doc.contents === null || isEmptyScalar(doc.contents)) {
-    return { ok: false, line: 1, message: 'YAML ファイルが空です' };
+    return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
   const lines = new Map<string, number>();
@@ -325,7 +287,7 @@ function parseYamlText(text: string): TextYamlParseResult {
     doc,
     lineCounter,
     lines,
-    activeAnchors: new Set<Node>(),
+    activeAnchors: new Set<ParsedNode>(),
     aliasExpansions: 0,
     rootAliasLine: null,
   });

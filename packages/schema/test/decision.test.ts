@@ -85,12 +85,16 @@ describe('parseDecision', () => {
               expect(parsed).toEqual({ ok: true, value: input });
             } else {
               rejected += 1;
-              expect(parsed.ok).toBe(false);
-              if (!parsed.ok) {
-                expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-                  { code: 'traceability_bypass', pointer: '/prerequisiteDecisionId' },
-                ]);
-              }
+              expect(parsed).toEqual({
+                ok: false,
+                problems: [
+                  {
+                    code: 'traceability_bypass',
+                    pointer: '/prerequisiteDecisionId',
+                    message: '必須の参照（GATE1-）が未指定または空です',
+                  },
+                ],
+              });
             }
           } else if (gate === 'gate2' && outcome === 'rejected') {
             accepted += 1;
@@ -100,12 +104,16 @@ describe('parseDecision', () => {
             expect(parsed).toEqual({ ok: true, value: input });
           } else {
             rejected += 1;
-            expect(parsed.ok).toBe(false);
-            if (!parsed.ok) {
-              expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-                { code: 'invalid_value', pointer: '/prerequisiteDecisionId' },
-              ]);
-            }
+            expect(parsed).toEqual({
+              ok: false,
+              problems: [
+                {
+                  code: 'invalid_value',
+                  pointer: '/prerequisiteDecisionId',
+                  message: `${gate} では prerequisiteDecisionId を指定できません`,
+                },
+              ],
+            });
           }
         }
       }
@@ -122,25 +130,29 @@ describe('parseDecision', () => {
   });
 
   test('enforces prerequisiteDecisionId reference priority on approved gate2', () => {
-    const cases: readonly [string, unknown, 'traceability_bypass' | 'invalid_value'][] = [
-      ['empty string', '', 'traceability_bypass'],
-      ['number', 123, 'invalid_value'],
-      ['null', null, 'invalid_value'],
-      ['wrong prefix GATE2-*', 'GATE2-billing-coupon', 'traceability_bypass'],
-      ['wrong prefix GATE12-*', 'GATE12-billing-coupon', 'traceability_bypass'],
-      ['empty body GATE1-', 'GATE1-', 'traceability_bypass'],
+    const cases: readonly [string, unknown, 'traceability_bypass' | 'invalid_value', string][] = [
+      ['empty string', '', 'traceability_bypass', '必須の参照（GATE1-）が未指定または空です'],
+      ['number', 123, 'invalid_value', '文字列である必要があります'],
+      ['null', null, 'invalid_value', '文字列である必要があります'],
+      ['wrong prefix GATE2-*', 'GATE2-billing-coupon', 'traceability_bypass', 'GATE1- で始まる識別子が必要です'],
+      ['wrong prefix GATE12-*', 'GATE12-billing-coupon', 'traceability_bypass', 'GATE1- で始まる識別子が必要です'],
+      ['empty body GATE1-', 'GATE1-', 'traceability_bypass', 'GATE1- で始まる識別子が必要です'],
     ];
-    for (const [, value, expectedCode] of cases) {
+    for (const [, value, expectedCode, expectedMessage] of cases) {
       const parsed = parseDecision({
         ...validGate2Approved(),
         prerequisiteDecisionId: value,
       });
-      expect(parsed.ok).toBe(false);
-      if (!parsed.ok) {
-        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-          { code: expectedCode, pointer: '/prerequisiteDecisionId' },
-        ]);
-      }
+      expect(parsed).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: expectedCode,
+            pointer: '/prerequisiteDecisionId',
+            message: expectedMessage,
+          },
+        ],
+      });
     }
   });
 
@@ -150,24 +162,28 @@ describe('parseDecision', () => {
       outcome: 'rejected' as const,
     };
 
-    const cases: readonly [string, unknown, 'traceability_bypass' | 'invalid_value'][] = [
-      ['empty string', '', 'invalid_value'],
-      ['number', 123, 'invalid_value'],
-      ['null', null, 'invalid_value'],
-      ['wrong prefix GATE2-*', 'GATE2-billing-coupon', 'traceability_bypass'],
-      ['wrong prefix FEAT-*', 'FEAT-billing-coupon', 'traceability_bypass'],
+    const cases: readonly [string, unknown, 'traceability_bypass' | 'invalid_value', string][] = [
+      ['empty string', '', 'invalid_value', '空でない文字列である必要があります'],
+      ['number', 123, 'invalid_value', '空でない文字列である必要があります'],
+      ['null', null, 'invalid_value', '空でない文字列である必要があります'],
+      ['wrong prefix GATE2-*', 'GATE2-billing-coupon', 'traceability_bypass', 'GATE1- で始まる識別子が必要です'],
+      ['wrong prefix FEAT-*', 'FEAT-billing-coupon', 'traceability_bypass', 'GATE1- で始まる識別子が必要です'],
     ];
-    for (const [, value, expectedCode] of cases) {
+    for (const [, value, expectedCode, expectedMessage] of cases) {
       const parsed = parseDecision({
         ...baseRejected,
         prerequisiteDecisionId: value,
       });
-      expect(parsed.ok).toBe(false);
-      if (!parsed.ok) {
-        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-          { code: expectedCode, pointer: '/prerequisiteDecisionId' },
-        ]);
-      }
+      expect(parsed).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: expectedCode,
+            pointer: '/prerequisiteDecisionId',
+            message: expectedMessage,
+          },
+        ],
+      });
     }
 
     expect(
@@ -176,13 +192,13 @@ describe('parseDecision', () => {
   });
 
   test.each([
-    ['gate1 with GATE2-* id', 'gate1', 'GATE2-x'],
-    ['gate1 with GATE12-* id', 'gate1', 'GATE12-x'],
-    ['gate2 with GATE1-* id', 'gate2', 'GATE1-x'],
-    ['gate1+2 with GATE1-* id', 'gate1+2', 'GATE1-x'],
-    ['gate1+2 with GATE2-* id', 'gate1+2', 'GATE2-x'],
-    ['gate2 with empty body GATE2-', 'gate2', 'GATE2-'],
-  ] as const)('rejects id prefix mismatch with gate: %s', (_, gate, id) => {
+    ['gate1 with GATE2-* id', 'gate1', 'GATE2-x', 'GATE1-'],
+    ['gate1 with GATE12-* id', 'gate1', 'GATE12-x', 'GATE1-'],
+    ['gate2 with GATE1-* id', 'gate2', 'GATE1-x', 'GATE2-'],
+    ['gate1+2 with GATE1-* id', 'gate1+2', 'GATE1-x', 'GATE12-'],
+    ['gate1+2 with GATE2-* id', 'gate1+2', 'GATE2-x', 'GATE12-'],
+    ['gate2 with empty body GATE2-', 'gate2', 'GATE2-', 'GATE2-'],
+  ] as const)('rejects id prefix mismatch with gate: %s', (_, gate, id, expectedPrefix) => {
     const input: Record<string, unknown> = {
       ...validGate2Approved(),
       gate,
@@ -190,25 +206,31 @@ describe('parseDecision', () => {
     };
     if (gate !== 'gate2') delete input.prerequisiteDecisionId;
     const parsed = parseDecision(input);
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) {
-      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/id' },
-      ]);
-    }
+    expect(parsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/id',
+          message: `${expectedPrefix} で始まる識別子が必要です`,
+        },
+      ],
+    });
   });
 
-  test('validates id against any gate prefix when gate itself is invalid', () => {
-    const validIdBadGate = parseDecision({
+  test('validates id against any gate prefix and treats prerequisiteDecisionId as optional when gate itself is invalid', () => {
+    const validIdBadGateNoPrereq: Record<string, unknown> = {
       ...validGate2Approved(),
       gate: 'gate3',
       id: 'GATE1-billing-coupon',
-    });
-    expect(validIdBadGate.ok).toBe(false);
-    if (!validIdBadGate.ok) {
-      expect(validIdBadGate.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/gate' },
-      ]);
+    };
+    delete validIdBadGateNoPrereq.prerequisiteDecisionId;
+    const parsedValidIdNoPrereq = parseDecision(validIdBadGateNoPrereq);
+    expect(parsedValidIdNoPrereq.ok).toBe(false);
+    if (!parsedValidIdNoPrereq.ok) {
+      expect(
+        parsedValidIdNoPrereq.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([{ code: 'invalid_value', pointer: '/gate' }]);
     }
 
     const badIdBadGate = parseDecision({
@@ -222,18 +244,25 @@ describe('parseDecision', () => {
         { code: 'invalid_value', pointer: '/gate' },
         { code: 'invalid_value', pointer: '/id' },
       ]);
+      expect(badIdBadGate.problems[1]?.message).toBe(
+        'GATE1-、GATE2- または GATE12- で始まる識別子が必要です',
+      );
     }
   });
 
   test('rejects date-only and timezone-less decidedAt', () => {
     for (const decidedAt of ['2027-01-16', '2027-01-16T10:00:00', '2027-02-29T10:00:00Z']) {
       const parsed = parseDecision({ ...validGate2Approved(), decidedAt });
-      expect(parsed.ok).toBe(false);
-      if (!parsed.ok) {
-        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-          { code: 'invalid_value', pointer: '/decidedAt' },
-        ]);
-      }
+      expect(parsed).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: '/decidedAt',
+            message: 'タイムゾーン付き ISO 8601 日時が必要です',
+          },
+        ],
+      });
     }
   });
 
@@ -250,47 +279,71 @@ describe('parseDecision', () => {
       ...validGate2Approved(),
       inputHashes: { 'qa/features/billing-coupon.yaml': VALID_SHA256.toUpperCase() },
     });
-    expect(uppercaseHex.ok).toBe(false);
-    if (!uppercaseHex.ok) {
-      expect(uppercaseHex.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/inputHashes/qa~1features~1billing-coupon.yaml' },
-      ]);
-    }
+    expect(uppercaseHex).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/qa~1features~1billing-coupon.yaml',
+          message: 'SHA-256（小文字16進64桁）が必要です',
+        },
+      ],
+    });
 
     const shortHex = parseDecision({
       ...validGate2Approved(),
       inputHashes: { 'qa/features/billing-coupon.yaml': VALID_SHA256.slice(0, 63) },
     });
-    expect(shortHex.ok).toBe(false);
-    if (!shortHex.ok) {
-      expect(shortHex.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/inputHashes/qa~1features~1billing-coupon.yaml' },
-      ]);
-    }
+    expect(shortHex).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/qa~1features~1billing-coupon.yaml',
+          message: 'SHA-256（小文字16進64桁）が必要です',
+        },
+      ],
+    });
 
     const blankKey = parseDecision({
       ...validGate2Approved(),
       inputHashes: { '   ': VALID_SHA256, '': VALID_SHA256, 'qa/a.yaml': 123 },
     });
-    expect(blankKey.ok).toBe(false);
-    if (!blankKey.ok) {
-      expect(blankKey.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/inputHashes/   ' },
-        { code: 'invalid_value', pointer: '/inputHashes/' },
-        { code: 'invalid_value', pointer: '/inputHashes/qa~1a.yaml' },
-      ]);
-    }
+    expect(blankKey).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/   ',
+          message: '空白以外のキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/',
+          message: '空白以外のキーが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes/qa~1a.yaml',
+          message: 'SHA-256（小文字16進64桁）が必要です',
+        },
+      ],
+    });
 
     const nonObject = parseDecision({
       ...validGate2Approved(),
       inputHashes: ['not-a-record'],
     });
-    expect(nonObject.ok).toBe(false);
-    if (!nonObject.ok) {
-      expect(nonObject.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/inputHashes' },
-      ]);
-    }
+    expect(nonObject).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/inputHashes',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
   });
 
   test('validates baseline XOR (commit only, digest only, both, neither, unknown key)', () => {
@@ -316,23 +369,31 @@ describe('parseDecision', () => {
       ...validGate2Approved(),
       baseline: { commit: 'abc1234', digest: 'sha256:deadbeef' },
     });
-    expect(both.ok).toBe(false);
-    if (!both.ok) {
-      expect(both.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/baseline' },
-      ]);
-    }
+    expect(both).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/baseline',
+          message: 'baseline には commit と digest のどちらか一方だけを指定してください',
+        },
+      ],
+    });
 
     const neither = parseDecision({
       ...validGate2Approved(),
       baseline: {},
     });
-    expect(neither.ok).toBe(false);
-    if (!neither.ok) {
-      expect(neither.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/baseline' },
-      ]);
-    }
+    expect(neither).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/baseline',
+          message: 'baseline には commit と digest のどちらか一方だけを指定してください',
+        },
+      ],
+    });
 
     const unknownKey = parseDecision({
       ...validGate2Approved(),
@@ -368,7 +429,25 @@ describe('parseDecision', () => {
       ).toBe(true);
     }
 
-    for (const iterationCount of [0, 4, -1, 1.5, Number.NaN]) {
+    for (const iterationCount of [0, 4, -1]) {
+      expect(
+        parseDecision({
+          ...validGate2Approved(),
+          audit: { ...validAuditBase, iterationCount },
+        }),
+      ).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: '/audit/iterationCount',
+            message: '1 以上 3 以下の整数である必要があります',
+          },
+        ],
+      });
+    }
+
+    for (const iterationCount of [1.5, Number.NaN]) {
       const parsed = parseDecision({
         ...validGate2Approved(),
         audit: { ...validAuditBase, iterationCount },
@@ -405,6 +484,7 @@ describe('parseDecision', () => {
         { code: 'invalid_value', pointer: '/audit/unresolvedFindings/P0' },
         { code: 'invalid_value', pointer: '/audit/unresolvedFindings/P1' },
       ]);
+      expect(badFindings.problems[0]?.message).toBe('0 以上の整数である必要があります');
     }
 
     const badAuditHash = parseDecision({
@@ -414,12 +494,16 @@ describe('parseDecision', () => {
         inputHashes: { 'qa/features/a.yaml': 'not-a-hash' },
       },
     });
-    expect(badAuditHash.ok).toBe(false);
-    if (!badAuditHash.ok) {
-      expect(badAuditHash.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/audit/inputHashes/qa~1features~1a.yaml' },
-      ]);
-    }
+    expect(badAuditHash).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/audit/inputHashes/qa~1features~1a.yaml',
+          message: 'SHA-256（小文字16進64桁）が必要です',
+        },
+      ],
+    });
   });
 
   test('normalizes empty questions, defeaters, and incompleteness arrays to omitted and validates ref kinds', () => {
@@ -442,14 +526,26 @@ describe('parseDecision', () => {
       defeaters: ['INC-1'],
       incompleteness: ['Q-1'],
     });
-    expect(wrongKinds.ok).toBe(false);
-    if (!wrongKinds.ok) {
-      expect(wrongKinds.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'traceability_bypass', pointer: '/questions/0' },
-        { code: 'traceability_bypass', pointer: '/defeaters/0' },
-        { code: 'traceability_bypass', pointer: '/incompleteness/0' },
-      ]);
-    }
+    expect(wrongKinds).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'traceability_bypass',
+          pointer: '/questions/0',
+          message: 'Q- で始まる識別子が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/defeaters/0',
+          message: 'DEF- で始まる識別子が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/incompleteness/0',
+          message: 'INC- で始まる識別子が必要です',
+        },
+      ],
+    });
 
     const badElements = parseDecision({
       ...validGate2Approved(),
@@ -457,14 +553,26 @@ describe('parseDecision', () => {
       defeaters: [42],
       incompleteness: 'INC-1',
     });
-    expect(badElements.ok).toBe(false);
-    if (!badElements.ok) {
-      expect(badElements.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/questions/0' },
-        { code: 'invalid_value', pointer: '/defeaters/0' },
-        { code: 'invalid_value', pointer: '/incompleteness' },
-      ]);
-    }
+    expect(badElements).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/questions/0',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/defeaters/0',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/incompleteness',
+          message: '配列である必要があります',
+        },
+      ],
+    });
   });
 
   test('enforces required scalar reference priority on feature and rejects unknown keys', () => {

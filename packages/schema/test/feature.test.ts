@@ -140,13 +140,21 @@ describe('feature schemas: parsePlan and parseDesign', () => {
     });
 
     const parsedPlan52Design = parseDesign(plan52);
-    expect(parsedPlan52Design.ok).toBe(false);
-    if (!parsedPlan52Design.ok) {
-      expect(parsedPlan52Design.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'traceability_bypass', pointer: '/defeaters/0/requirements' },
-        { code: 'invalid_value', pointer: '/defeaters/0/rationale' },
-      ]);
-    }
+    expect(parsedPlan52Design).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'traceability_bypass',
+          pointer: '/defeaters/0/requirements',
+          message: '必須の参照一覧（REQ- または SPEC-）は 1 件以上必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/defeaters/0/rationale',
+          message: 'resolution を指定した場合、rationale は空白以外の文字列が必要です',
+        },
+      ],
+    });
 
     const fullFeature = validFullFeature();
     expect(parsePlan(fullFeature).ok).toBe(true);
@@ -203,13 +211,21 @@ describe('feature schemas: parsePlan and parseDesign', () => {
     };
 
     const planResult = parsePlan(brokenDesignAndViolatedPlan);
-    expect(planResult.ok).toBe(false);
-    if (!planResult.ok) {
-      expect(planResult.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level' },
-        { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
-      ]);
-    }
+    expect(planResult).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'risk_level_below_computed',
+          pointer: '/requirements/0/risk/level',
+          message: 'risk.level（Medium）は算出値（High）より低くできません',
+        },
+        {
+          code: 'light_brief_with_high_risk',
+          pointer: '/tailoring',
+          message: 'High リスクの要求を含む機能では light-brief を選択できません',
+        },
+      ],
+    });
 
     const brokenPlanAndViolatedDesign = {
       schemaVersion: SCHEMA_VERSION,
@@ -302,7 +318,78 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ]);
     }
 
-    // level が不正値でも算出値が High なら light_brief_with_high_risk を併せて検出する
+    // 算出値が Medium のときに Low へ格下げしても High 扱いにはしない
+    const mediumDowngradeInLightBrief = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-light-medium',
+      title: 'Medium 格下げは light_brief_with_high_risk を出さない',
+      watchPaths: ['src/ui/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        {
+          id: 'REQ-1',
+          summary: 'impact 3 x probability 2 は算出値 Medium',
+          risk: { impact: 3, probability: 2, level: 'Low' },
+        },
+      ],
+    });
+    expect(mediumDowngradeInLightBrief).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'risk_level_below_computed',
+          pointer: '/requirements/0/risk/level',
+          message: 'risk.level（Low）は算出値（Medium）より低くできません',
+        },
+      ],
+    });
+
+    // 明示的に Low を指定した light-brief は受理される
+    expect(
+      parsePlan({
+        schemaVersion: SCHEMA_VERSION,
+        featureId: 'FEAT-light-explicit-low',
+        title: '明示 Low',
+        watchPaths: ['src/ui/**'],
+        tailoring: 'light-brief',
+        requirements: [
+          {
+            id: 'REQ-1',
+            summary: '明示 Low',
+            risk: { impact: 1, probability: 1, level: 'Low' },
+          },
+        ],
+      }).ok,
+    ).toBe(true);
+
+    // level 省略でも算出値が High なら light-brief を拒否する
+    expect(
+      parsePlan({
+        schemaVersion: SCHEMA_VERSION,
+        featureId: 'FEAT-light-high-omitted',
+        title: '省略 level で算出 High',
+        watchPaths: ['src/pay/**'],
+        tailoring: 'light-brief',
+        requirements: [
+          {
+            id: 'REQ-1',
+            summary: '算出値 High',
+            risk: { impact: 4, probability: 3 },
+          },
+        ],
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'light_brief_with_high_risk',
+          pointer: '/tailoring',
+          message: 'High リスクの要求を含む機能では light-brief を選択できません',
+        },
+      ],
+    });
+
+    // level が不正値でも算出値が High なら light_brief_with_high_risk を併せて検出し、Low なら出さない
     const invalidLevelStillCatchesLightBrief = parsePlan({
       schemaVersion: SCHEMA_VERSION,
       featureId: 'FEAT-light-invalid-level',
@@ -326,6 +413,46 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { code: 'light_brief_with_high_risk', pointer: '/tailoring' },
       ]);
     }
+
+    const invalidLevelLowNotHighInLightBrief = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-light-invalid-level-low',
+      title: '不正な level で算出 Low',
+      watchPaths: ['src/ui/**'],
+      tailoring: 'light-brief',
+      requirements: [
+        {
+          id: 'REQ-1',
+          summary: '低リスク',
+          risk: { impact: 1, probability: 1, level: 'Critical' },
+        },
+      ],
+    });
+    expect(invalidLevelLowNotHighInLightBrief.ok).toBe(false);
+    if (!invalidLevelLowNotHighInLightBrief.ok) {
+      expect(
+        invalidLevelLowNotHighInLightBrief.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([{ code: 'invalid_value', pointer: '/requirements/0/risk/level' }]);
+    }
+
+    // requirement や risk がオブジェクトでない場合もクラッシュせずスキーマ検証エラーだけを返す
+    const malformedRequirements = parsePlan({
+      schemaVersion: SCHEMA_VERSION,
+      featureId: 'FEAT-malformed-reqs',
+      title: '不正な requirement 要素',
+      watchPaths: ['src/ui/**'],
+      tailoring: 'light-brief',
+      requirements: [null, { id: 'REQ-1', summary: 'risk が非オブジェクト', risk: null }],
+    });
+    expect(malformedRequirements.ok).toBe(false);
+    if (!malformedRequirements.ok) {
+      expect(
+        malformedRequirements.problems.map(({ code, pointer }) => ({ code, pointer })),
+      ).toEqual([
+        { code: 'invalid_value', pointer: '/requirements/0' },
+        { code: 'invalid_value', pointer: '/requirements/1/risk' },
+      ]);
+    }
   });
 
   test('rejects empty requirements, empty watchPaths, invalid risk scores, and unknown keys in parsePlan', () => {
@@ -337,13 +464,21 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       tailoring: 'light-brief',
       requirements: [],
     });
-    expect(emptyLists.ok).toBe(false);
-    if (!emptyLists.ok) {
-      expect(emptyLists.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/watchPaths' },
-        { code: 'invalid_value', pointer: '/requirements' },
-      ]);
-    }
+    expect(emptyLists).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/watchPaths',
+          message: '1 件以上のパスが必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/requirements',
+          message: '1 件以上の要求が必要です',
+        },
+      ],
+    });
 
     const badRiskScores = parsePlan({
       schemaVersion: SCHEMA_VERSION,
@@ -364,15 +499,31 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         },
       ],
     });
-    expect(badRiskScores.ok).toBe(false);
-    if (!badRiskScores.ok) {
-      expect(badRiskScores.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/requirements/0/risk/impact' },
-        { code: 'invalid_value', pointer: '/requirements/0/risk/probability' },
-        { code: 'invalid_value', pointer: '/requirements/1/risk/impact' },
-        { code: 'invalid_value', pointer: '/requirements/1/risk/probability' },
-      ]);
-    }
+    expect(badRiskScores).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/0/risk/impact',
+          message: '1 以上 5 以下の整数である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/0/risk/probability',
+          message: '1 以上 5 以下の整数である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/1/risk/impact',
+          message: '1 以上 5 以下の整数である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/requirements/1/risk/probability',
+          message: '1 以上 5 以下の整数である必要があります',
+        },
+      ],
+    });
 
     const unknownKeys = parsePlan({
       ...validFullFeature(),
@@ -450,6 +601,30 @@ describe('feature schemas: parsePlan and parseDesign', () => {
     expect(parseDesign(allModes)).toEqual({ ok: true, value: allModes });
   });
 
+  test('rejects non-array designModes and defeaters in parseDesign', () => {
+    expect(
+      parseDesign({
+        schemaVersion: SCHEMA_VERSION,
+        designModes: 'not-an-array',
+        defeaters: 'not-an-array',
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/defeaters',
+          message: '配列である必要があります',
+        },
+      ],
+    });
+  });
+
   test('emits ONLY unknown_design_mode for an unknown mode string regardless of other fields on that entry', () => {
     const parsed = parseDesign({
       schemaVersion: SCHEMA_VERSION,
@@ -462,12 +637,16 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         },
       ],
     });
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) {
-      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'unknown_design_mode', pointer: '/designModes/0/mode' },
-      ]);
-    }
+    expect(parsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'unknown_design_mode',
+          pointer: '/designModes/0/mode',
+          message: '未定義の設計モードです: mutation-testing',
+        },
+      ],
+    });
   });
 
   test('rejects duplicate formal-z3-mr, duplicate structured-model, and case-insensitive duplicate externalCharter', () => {
@@ -508,14 +687,26 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         },
       ],
     });
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) {
-      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/designModes/1/mode' },
-        { code: 'invalid_value', pointer: '/designModes/3/mode' },
-        { code: 'invalid_value', pointer: '/designModes/5/externalCharter' },
-      ]);
-    }
+    expect(parsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/1/mode',
+          message: 'formal-z3-mr は 1 機能につき 1 件までです',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/3/mode',
+          message: 'structured-model は 1 機能につき 1 件までです',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/5/externalCharter',
+          message: 'externalCharter が重複しています: SES-billing-01',
+        },
+      ],
+    });
   });
 
   test('validates designModes externalCharter misuse, inline/external conflicts, and reference priority rules', () => {
@@ -527,13 +718,104 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { mode: 'structured-model', externalCharter: 'SES-2' },
       ],
     });
-    expect(onNonExploratory.ok).toBe(false);
-    if (!onNonExploratory.ok) {
-      expect(onNonExploratory.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/designModes/0/externalCharter' },
-        { code: 'invalid_value', pointer: '/designModes/1/externalCharter' },
-      ]);
-    }
+    expect(onNonExploratory).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/externalCharter',
+          message: 'externalCharter は exploratory-sbtm のみ指定できます',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/1/externalCharter',
+          message: 'externalCharter は exploratory-sbtm のみ指定できます',
+        },
+      ],
+    });
+
+    // formal-z3-mr with externalCharter paired with each inline field individually also validates inline fields
+    expect(
+      parseDesign({
+        schemaVersion: SCHEMA_VERSION,
+        designModes: [{ mode: 'formal-z3-mr', externalCharter: 'SES-1', id: 'MODEL-1' }],
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/externalCharter',
+          message: 'externalCharter は exploratory-sbtm のみ指定できます',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/0/requirements',
+          message: '必須の参照一覧（REQ- または SPEC-）は 1 件以上必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/0/risks',
+          message: '必須の参照一覧（RISK-）は 1 件以上必要です',
+        },
+      ],
+    });
+
+    expect(
+      parseDesign({
+        schemaVersion: SCHEMA_VERSION,
+        designModes: [
+          { mode: 'formal-z3-mr', externalCharter: 'SES-1', requirements: ['SPEC-1'] },
+        ],
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/externalCharter',
+          message: 'externalCharter は exploratory-sbtm のみ指定できます',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/id',
+          message: 'MODEL- で始まる識別子が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/0/risks',
+          message: '必須の参照一覧（RISK-）は 1 件以上必要です',
+        },
+      ],
+    });
+
+    expect(
+      parseDesign({
+        schemaVersion: SCHEMA_VERSION,
+        designModes: [
+          { mode: 'formal-z3-mr', externalCharter: 'SES-1', risks: ['RISK-SPEC-1'] },
+        ],
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/externalCharter',
+          message: 'externalCharter は exploratory-sbtm のみ指定できます',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/id',
+          message: 'MODEL- で始まる識別子が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/0/requirements',
+          message: '必須の参照一覧（REQ- または SPEC-）は 1 件以上必要です',
+        },
+      ],
+    });
 
     // externalCharter combined with id/requirements/risks on exploratory-sbtm
     const combinedExternalInline = parseDesign({
@@ -548,16 +830,26 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         },
       ],
     });
-    expect(combinedExternalInline.ok).toBe(false);
-    if (!combinedExternalInline.ok) {
-      expect(
-        combinedExternalInline.problems.map(({ code, pointer }) => ({ code, pointer })),
-      ).toEqual([
-        { code: 'invalid_value', pointer: '/designModes/0/id' },
-        { code: 'invalid_value', pointer: '/designModes/0/requirements' },
-        { code: 'invalid_value', pointer: '/designModes/0/risks' },
-      ]);
-    }
+    expect(combinedExternalInline).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/id',
+          message: 'externalCharter を指定した場合、id は指定できません',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/requirements',
+          message: 'externalCharter を指定した場合、requirements は指定できません',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/risks',
+          message: 'externalCharter を指定した場合、risks は指定できません',
+        },
+      ],
+    });
 
     // exploratory-sbtm with neither id nor externalCharter, and externalCharter ref priority
     const charterPriority = parseDesign({
@@ -569,17 +861,34 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { mode: 'exploratory-sbtm', externalCharter: 'MODEL-1' },
       ],
     });
-    expect(charterPriority.ok).toBe(false);
-    if (!charterPriority.ok) {
-      expect(charterPriority.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/designModes/0' },
-        { code: 'invalid_value', pointer: '/designModes/1/externalCharter' },
-        { code: 'invalid_value', pointer: '/designModes/2/externalCharter' },
-        { code: 'traceability_bypass', pointer: '/designModes/3/externalCharter' },
-      ]);
-    }
+    expect(charterPriority).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0',
+          message: 'exploratory-sbtm には id または externalCharter が必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/1/externalCharter',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/2/externalCharter',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/3/externalCharter',
+          message: 'SES- で始まる識別子が必要です',
+        },
+      ],
+    });
+  });
 
-    // inline required array ref priority + wrong id prefixes + malformed entries
+  test('validates inline designModes required array ref priority, id prefixes, and malformed entries', () => {
     const inlinePriority = parseDesign({
       schemaVersion: SCHEMA_VERSION,
       designModes: [
@@ -600,22 +909,66 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { mode: 42 },
       ],
     });
-    expect(inlinePriority.ok).toBe(false);
-    if (!inlinePriority.ok) {
-      expect(inlinePriority.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/designModes/0/id' },
-        { code: 'traceability_bypass', pointer: '/designModes/0/requirements' },
-        { code: 'invalid_value', pointer: '/designModes/0/risks' },
-        { code: 'unknown_key', pointer: '/designModes/1/extraModeKey' },
-        { code: 'invalid_value', pointer: '/designModes/1/id' },
-        { code: 'invalid_value', pointer: '/designModes/1/requirements/0' },
-        { code: 'invalid_value', pointer: '/designModes/1/requirements/1' },
-        { code: 'traceability_bypass', pointer: '/designModes/1/requirements/2' },
-        { code: 'traceability_bypass', pointer: '/designModes/1/risks/0' },
-        { code: 'invalid_value', pointer: '/designModes/2' },
-        { code: 'invalid_value', pointer: '/designModes/3/mode' },
-      ]);
-    }
+    expect(inlinePriority).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/id',
+          message: 'MODEL- で始まる識別子が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/0/requirements',
+          message: '必須の参照一覧（REQ- または SPEC-）は 1 件以上必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/0/risks',
+          message: '配列である必要があります',
+        },
+        {
+          code: 'unknown_key',
+          pointer: '/designModes/1/extraModeKey',
+          message: '未定義のキーです: extraModeKey',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/1/id',
+          message: 'SES- で始まる識別子が必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/1/requirements/0',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/1/requirements/1',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/1/requirements/2',
+          message: 'REQ- または SPEC- で始まる識別子が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/1/risks/0',
+          message: 'RISK- で始まる識別子が必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/2',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/3/mode',
+          message: '文字列である必要があります',
+        },
+      ],
+    });
   });
 
   test('validates formalModel, structuredModel, and exploratoryCharters plain object constraints', () => {
@@ -628,25 +981,41 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         'SES/bad': 'not-an-object',
       },
     });
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) {
-      expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/formalModel' },
-        { code: 'invalid_value', pointer: '/structuredModel' },
-        { code: 'invalid_value', pointer: '/exploratoryCharters/SES~1bad' },
-      ]);
-    }
+    expect(parsed).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/formalModel',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/structuredModel',
+          message: 'オブジェクトである必要があります',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/exploratoryCharters/SES~1bad',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
 
     const badChartersRoot = parseDesign({
       schemaVersion: SCHEMA_VERSION,
       exploratoryCharters: ['SES-1'],
     });
-    expect(badChartersRoot.ok).toBe(false);
-    if (!badChartersRoot.ok) {
-      expect(badChartersRoot.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-        { code: 'invalid_value', pointer: '/exploratoryCharters' },
-      ]);
-    }
+    expect(badChartersRoot).toEqual({
+      ok: false,
+      problems: [
+        {
+          code: 'invalid_value',
+          pointer: '/exploratoryCharters',
+          message: 'オブジェクトである必要があります',
+        },
+      ],
+    });
   });
 
   test('validates defeaters requirements, resolution/rationale pairing, and unknown keys', () => {
@@ -683,6 +1052,26 @@ describe('feature schemas: parsePlan and parseDesign', () => {
           resolution: 'accepted',
           rationale: '   ',
         },
+        {
+          id: 'DEF-6',
+          doubt: '不正な resolution と妥当な rationale',
+          requirements: ['SPEC-1'],
+          resolution: 'accepted',
+          rationale: '妥当な理由',
+        },
+        {
+          id: 'DEF-7',
+          doubt: '不正な resolution と省略 rationale',
+          requirements: ['SPEC-1'],
+          resolution: 'accepted',
+        },
+        {
+          id: 'DEF-8',
+          doubt: '不正な resolution と非文字列 rationale',
+          requirements: ['SPEC-1'],
+          resolution: 'accepted',
+          rationale: 123,
+        },
         null,
       ],
     });
@@ -696,8 +1085,22 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { code: 'unknown_key', pointer: '/defeaters/3/extraDef' },
         { code: 'invalid_value', pointer: '/defeaters/4/resolution' },
         { code: 'invalid_value', pointer: '/defeaters/4/rationale' },
-        { code: 'invalid_value', pointer: '/defeaters/5' },
+        { code: 'invalid_value', pointer: '/defeaters/5/resolution' },
+        { code: 'invalid_value', pointer: '/defeaters/6/resolution' },
+        { code: 'invalid_value', pointer: '/defeaters/7/resolution' },
+        { code: 'invalid_value', pointer: '/defeaters/7/rationale' },
+        { code: 'invalid_value', pointer: '/defeaters/8' },
       ]);
+      expect(parsed.problems[0]?.message).toBe(
+        '必須の参照一覧（REQ- または SPEC-）は 1 件以上必要です',
+      );
+      expect(parsed.problems[1]?.message).toBe(
+        'resolution を指定した場合、rationale は空白以外の文字列が必要です',
+      );
+      expect(parsed.problems[2]?.message).toBe('resolution がない場合、rationale は指定できません');
+      expect(parsed.problems[6]?.message).toBe('空白以外の文字列が必要です');
+      expect(parsed.problems[10]?.message).toBe('空白以外の文字列が必要です');
+      expect(parsed.problems[11]?.message).toBe('オブジェクトである必要があります');
     }
   });
 

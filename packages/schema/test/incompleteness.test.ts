@@ -59,12 +59,19 @@ describe('parseIncompleteness', () => {
           expect(parsed).toEqual({ ok: true, value: input });
         } else {
           rejected += 1;
-          expect(parsed.ok).toBe(false);
-          if (!parsed.ok) {
-            expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-              { code: 'invalid_value', pointer: '/defeaters' },
-            ]);
-          }
+          expect(parsed).toEqual({
+            ok: false,
+            problems: [
+              {
+                code: 'invalid_value',
+                pointer: '/defeaters',
+                message:
+                  scope === 'plan'
+                    ? 'scope が plan の場合、defeaters は指定できません'
+                    : 'requirements と defeaters はどちらか一方だけ指定できます',
+              },
+            ],
+          });
         }
       }
     }
@@ -176,22 +183,26 @@ describe('parseIncompleteness', () => {
       true,
     );
 
-    const invalidCases: readonly (string | undefined)[] = [
-      '2027-03-31T09:00:00',
-      '2027-02-29',
-      '',
-      undefined,
-    ];
-    for (const revisitAt of invalidCases) {
-      const input: Record<string, unknown> = { ...validBase(), revisitAt };
-      if (revisitAt === undefined) delete input.revisitAt;
-      const parsed = parseIncompleteness(input);
-      expect(parsed.ok).toBe(false);
-      if (!parsed.ok) {
-        expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
-          { code: 'invalid_value', pointer: '/revisitAt' },
-        ]);
-      }
+    for (const revisitAt of ['2027-03-31T09:00:00', '2027-02-29', '']) {
+      expect(parseIncompleteness({ ...validBase(), revisitAt })).toEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value',
+            pointer: '/revisitAt',
+            message: 'YYYY-MM-DD またはタイムゾーン付き ISO 8601 日時が必要です',
+          },
+        ],
+      });
+    }
+    const omittedRevisitAt: Record<string, unknown> = { ...validBase() };
+    delete omittedRevisitAt.revisitAt;
+    const parsedOmitted = parseIncompleteness(omittedRevisitAt);
+    expect(parsedOmitted.ok).toBe(false);
+    if (!parsedOmitted.ok) {
+      expect(parsedOmitted.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/revisitAt' },
+      ]);
     }
   });
 
@@ -240,7 +251,7 @@ describe('parseIncompleteness', () => {
     }
   });
 
-  test('still checks defeater refs when scope is invalid', () => {
+  test('still checks defeater refs without triggering design mutual-exclusion when scope is invalid', () => {
     const parsed = parseIncompleteness({
       ...validBase(),
       scope: 'release',
@@ -251,6 +262,19 @@ describe('parseIncompleteness', () => {
       expect(parsed.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
         { code: 'invalid_value', pointer: '/scope' },
         { code: 'traceability_bypass', pointer: '/defeaters/0' },
+      ]);
+    }
+
+    const bothWithBadScope = parseIncompleteness({
+      ...validBase(),
+      scope: 'release',
+      requirements: ['SPEC-bill-01'],
+      defeaters: ['DEF-bill-02'],
+    });
+    expect(bothWithBadScope.ok).toBe(false);
+    if (!bothWithBadScope.ok) {
+      expect(bothWithBadScope.problems.map(({ code, pointer }) => ({ code, pointer }))).toEqual([
+        { code: 'invalid_value', pointer: '/scope' },
       ]);
     }
   });
