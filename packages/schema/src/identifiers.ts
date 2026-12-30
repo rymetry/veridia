@@ -121,16 +121,16 @@ export function isRevisitAtDue(revisitAt: string, nowMs: number): boolean {
 
   const parts = ISO_TIMESTAMP.exec(revisitAt) ?? ISO_DATE.exec(revisitAt)!;
   const [
-    , year, month, day, hour = '0', minute = '0', second = '0', fraction = '',
-    sign, offsetHour = '0', offsetMinute = '0',
+    , year, month, day, hour = 0, minute = 0, second = 0, fraction = '',
+    sign, offsetHour = 0, offsetMinute = 0,
   ] = parts;
   // Date.UTC は 0〜99 年に 1900 を加える。
   const date = new Date(0);
   date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
   const milliseconds = Number(fraction.slice(0, 3).padEnd(3, '0'));
   date.setUTCHours(Number(hour), Number(minute), Number(second), milliseconds);
-  const offset = (Number(offsetHour) * 60 + Number(offsetMinute)) * (sign === '-' ? -1 : 1);
-  const epochMs = date.getTime() - offset * 60_000;
+  const offsetMs = (Number(offsetHour) * 60 + Number(offsetMinute)) * 60_000;
+  const epochMs = date.getTime() - (sign === '-' ? -offsetMs : offsetMs);
   return /[1-9]/.test(fraction.slice(3)) ? nowMs > epochMs : nowMs >= epochMs;
 }
 

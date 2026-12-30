@@ -24,7 +24,7 @@ test.each([
 test.each(['2027-02-29', '2027-01-01T00:00', '2027-01-01T00:00-00', '2027-01-14T21:30:03.4-0230'])(
   'rejects an invalid deadline %j',
   (value) => {
-    expect(() => isRevisitAtDue(value, 0)).toThrow(RangeError);
+    expect(() => isRevisitAtDue(value, 0)).toThrow(new RangeError('再評価期限が正しくありません。'));
   },
 );
 
@@ -32,8 +32,8 @@ test('rejects a non-string deadline even when coercible to a valid date', () => 
   expect(() => isRevisitAtDue(['2027-01-01'] as unknown as string, 0)).toThrow(RangeError);
 });
 
-test.each([NaN, Infinity, 0.1, Number.MAX_SAFE_INTEGER + 1, '0'])('rejects invalid clock %j', (now) => {
-  expect(() => isRevisitAtDue('2027-01-01', now as number)).toThrow(RangeError);
+test.each([NaN, Infinity, 0.1, Number.MAX_SAFE_INTEGER + 1, '0'])('rejects invalid clock %s', (now) => {
+  expect(() => isRevisitAtDue('2027-01-01', now as number)).toThrow(new RangeError('基準時刻が正しくありません。'));
 });
 
 test('accepts only the ID prefix for each gate and known risk levels', () => {
