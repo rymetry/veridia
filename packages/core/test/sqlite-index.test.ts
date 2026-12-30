@@ -221,6 +221,10 @@ test('same-size edits, additions, deletions and removal of qa are synchronized i
 test.each([
   'PRAGMA user_version = 0',
   "UPDATE meta SET value='0'",
+  "UPDATE meta SET value=value||char(0)||'suffix'",
+  "UPDATE files SET path=path||char(0)||'suffix' WHERE tier=2",
+  "UPDATE definitions SET normalized_id=normalized_id||char(0)||'suffix'",
+  "UPDATE trace_edges SET target_id_json=target_id_json||char(0)||'suffix'",
   'DELETE FROM meta',
   "INSERT INTO meta VALUES ('unexpected','1')",
   'DROP INDEX idx_definitions_normalized',

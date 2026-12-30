@@ -13,7 +13,6 @@ const files = { 'qa/project.yaml': 'schemaVersion: 1\n' };
 const failure = { name: 'OperationError', code: 'WRITE_FAILED' };
 const os = vi.hoisted(() => ({ platform: 'linux', dd: true, header: undefined as Buffer | undefined, ioError: false }));
 
-// 同じ実ファイルで、POSIX の dd 不在や Windows の一時的な共有違反を再現する。
 vi.mock('node:process', async (original) => ({
   ...await original<typeof import('node:process')>(),
   get platform() { return os.platform; },
