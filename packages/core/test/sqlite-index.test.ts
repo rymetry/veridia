@@ -298,11 +298,13 @@ test('cache deletion and physical damage recover the same results in parallel', 
   await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(expected);
   const path = join(root, INDEX);
   const broken = await readFile(path);
+  const unsupported = Buffer.from(broken);
+  unsupported.writeUInt32BE(5, 44);
   broken.fill(0xff, 100, 110);
   await rm(join(root, '.veridia'), { recursive: true });
   const header = Buffer.alloc(99);
   header.write('SQLite format 3\0');
-  for (const bytes of [undefined, Buffer.alloc(0), header, Buffer.alloc(100, 0xff), broken]) {
+  for (const bytes of [undefined, Buffer.alloc(0), header, Buffer.alloc(100, 0xff), broken, unsupported]) {
     if (bytes) await writeFile(path, bytes);
     const faultHooks = { busyTimeoutMs: 25 };
     await expect(Promise.all([

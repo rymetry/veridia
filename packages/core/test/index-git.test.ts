@@ -1,4 +1,4 @@
-import { readFile, readdir, unlink } from 'node:fs/promises';
+import { readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import {
@@ -60,6 +60,24 @@ test.each([true, false])('protects tracked entries before testing ignore rules, 
   });
   expect(await everything(root)).toEqual(before);
 });
+
+test.each(['index.sqlite', 'index.sqlite-journal'])(
+  'protects unstaged changes to %s after a case-only rename even with core.ignorecase=false',
+  async (name) => {
+    const tracked = `.Veridia/${name}`;
+    const root = await repositoryWith({ ...project, '.gitignore': ignore, [tracked]: 'staged' });
+    git(root, 'config', 'core.ignorecase', 'false');
+    git(root, 'add', '-f', tracked);
+    await rename(join(root, '.Veridia'), join(root, '.veridia'));
+    await put(root, { '.veridia/index.sqlite': 'broken', [`.veridia/${name}`]: 'unsaved' });
+    const before = await everything(root);
+    await expect(syncWorkspaceIndex(root, { env: gitEnvironment() })).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT',
+      details: { path: tracked },
+    });
+    expect(await everything(root)).toEqual(before);
+  },
+);
 
 test('uses memory when Git cannot be queried and respects the reader boundary', async () => {
   const root = await repositoryWith({ ...project, '.gitignore': ignore });
