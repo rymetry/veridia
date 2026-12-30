@@ -105,7 +105,19 @@ bash .github/scripts/install-pre-push.sh --check
 | `bash .github/scripts/test-setup-repo.sh` | 一時リポジトリで初期セットアップスクリプトの挙動を検査する |
 | `bash .github/scripts/install-pre-push.sh --check` | 現在の clone で `pre-push` hook が有効になっているか確認する（未導入時は `--check` なしで実行） |
 
-変異テストは CI では実行しません。必要なときに、実装中に Node.js 24 で `pnpm build` を実行してから、`pnpm exec mutator --since origin/main` で変更した部分を調べます。検出できなかった変異があっても終了コードは 0 なので、報告の `Survived` と `NoCoverage` を確認してください。全体を調べるときは `pnpm mutation` を使います。
+### 変異テスト
+
+判定条件や例外処理を変更したとき、テストを削除したときは、差分の変異テストを推奨します。Node.js 24 で `pnpm build` を実行してから、次のコマンドを使います。PR 作成前の必須検証には含めず、CI でも実行しません。
+
+| コマンド | 調べる範囲 |
+|---|---|
+| `pnpm mutation:diff` | `origin/main` と現在のブランチの共通祖先からの変更。未コミットの変更も含む |
+| `pnpm mutation:diff HEAD` | 未コミットの変更のみ。`HEAD` の代わりに別のブランチ名やコミットも指定できる |
+| `pnpm mutation` | 全体 |
+
+差分実行でも、事前に `packages/` 配下の全テストのカバレッジを収集します。手元の前回の結果から、ある変異を検出していたテストがすべて削除・改名されたと分かる場合は、差分外でもその変異を調べ直し、合否に含めます。差分と再検査がともに 0 件なら成功します。全体実行では 0 件は失敗です。
+
+どちらの実行でも、時間切れや例外だけで止まった変異は、ほかのテストで検出できるかを確かめ直します。その後も検出漏れ（`Survived`・`NoCoverage`）、時間切れ、組み込みの例外だけによる検出、検出理由の記録漏れ、理由のない除外が 1 件でもあれば、終了コードは非 0 になります。
 
 ### `veridia init` を試す
 
