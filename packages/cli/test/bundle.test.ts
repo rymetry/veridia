@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
@@ -14,15 +15,27 @@ const start = (cwd: string, ...argv: string[]) =>
 
 test('the bundle is below the size limit, and does not refer to development assets', async () => {
   const code = await readFile(bundle);
+  const text = code.toString();
   expect(code.length).toBeGreaterThan(0);
   expect(code.length).toBeLessThan(600_000);
-  expect(code.toString()).not.toMatch(/\.(agents|claude|codex)\b/);
-  // 単独で動くこと。標準モジュール以外を読み込まない。
-  const imports = [...code.toString().matchAll(/^import .*from "([^"]+)";$/gm)].map(
-    ([, name]) => name,
+  expect(text).not.toMatch(/\.(agents|claude|codex)\b/);
+  // 単独で動くこと。標準モジュール以外の import / require を含まず、yaml のデバッグ環境変数も参照しない。
+  const staticImports = [...text.matchAll(/^import\b[^;\n]*from\s*"([^"]+)";$/gm)].map(
+    ([, name]) => name!,
   );
-  expect(imports.length).toBeGreaterThan(0);
-  expect(imports.filter((name) => !name!.startsWith('node:'))).toEqual([]);
+  const dynamicImports = [...text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map(
+    ([, name]) => name!,
+  );
+  const requires = [...text.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map(
+    ([, name]) => name!,
+  );
+  expect(staticImports.length).toBeGreaterThan(0);
+  expect(staticImports.filter((name) => !isBuiltin(name))).toEqual([]);
+  expect(dynamicImports.filter((name) => !isBuiltin(name))).toEqual([]);
+  expect(requires.filter((name) => !isBuiltin(name))).toEqual([]);
+  expect(text).not.toContain('createRequire');
+  expect(text).not.toContain('LOG_STREAM');
+  expect(text).not.toContain('LOG_TOKENS');
 });
 
 test('the bundle initializes the directory it is started in', async () => {
@@ -99,7 +112,7 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
 
   const passed = start(validCwd, 'check', '--json');
   expect({ status: passed.status, stderr: passed.stderr }).toEqual({ status: 0, stderr: '' });
-  expect(parseLine(passed.stdout)).toEqual({
+  const expectedValidOutput = {
     ok: true,
     command: 'check',
     data: {
@@ -114,7 +127,20 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
       },
       diagnostics: [],
     },
+  };
+  expect(parseLine(passed.stdout)).toEqual(expectedValidOutput);
+
+  // 親ディレクトリに node_modules がない独立配置でも動き、LOG_STREAM / LOG_TOKENS 設定下でも JSON を汚さない。
+  const standaloneDir = await emptyWorkspace();
+  const standaloneBundle = join(standaloneDir, 'veridia.mjs');
+  await copyFile(bundle, standaloneBundle);
+  const isolated = spawnSync(process.execPath, [standaloneBundle, 'check', '--json'], {
+    cwd: validCwd,
+    env: { ...env, LOG_STREAM: '1', LOG_TOKENS: '1' },
+    encoding: 'utf8',
   });
+  expect({ status: isolated.status, stderr: isolated.stderr }).toEqual({ status: 0, stderr: '' });
+  expect(parseLine(isolated.stdout)).toEqual(expectedValidOutput);
 
   await mkdir(join(validCwd, 'qa/questions'), { recursive: true });
   await writeFile(

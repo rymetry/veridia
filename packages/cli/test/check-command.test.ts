@@ -468,3 +468,83 @@ test('workspace I/O conflict exits with code 3 just like init', async () => {
     },
   });
 });
+
+test('escapes newlines, tabs, and control characters in text output while preserving raw values in --json', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, {
+    ...PASSING_FILES,
+    'qa/features/escape.yaml': [
+      'schemaVersion: 1',
+      'featureId: FEAT-escape',
+      'title: 制御文字テスト',
+      'watchPaths: [src/escape/**]',
+      'tailoring: light-brief',
+      'requirements:',
+      '  - id: REQ-esc-1',
+      '    summary: 正常な要件',
+      '    risk: { impact: 1, probability: 1 }',
+      '"a\\nb\\tc\\rd\\x1b[31m\\x7f\\u009b\\u2028\\u2029": invalid',
+      '',
+    ].join('\n'),
+  });
+
+  const rawKey = 'a\nb\tc\rd\u001b[31m\u007f\u009b\u2028\u2029';
+  const jsonRaw = await run(cwd, 'check', '--json');
+  expect(jsonRaw.code).toBe(1);
+  expect(jsonRaw.stderr).toBe('');
+  expect(jsonRaw.stdout.endsWith('\n')).toBe(true);
+  expect(jsonRaw.stdout.slice(0, -1)).not.toContain('\n');
+  const jsonOutput = JSON.parse(jsonRaw.stdout) as { data: { diagnostics: unknown[] } };
+  expect(jsonOutput.data.diagnostics).toEqual([
+    {
+      code: 'unknown_key',
+      path: 'qa/features/escape.yaml',
+      line: 10,
+      pointer: `/${rawKey}`,
+      message: `未定義のキーです: ${rawKey}`,
+    },
+  ]);
+
+  const text = await run(cwd, 'check');
+  expect(text.code).toBe(1);
+  expect(text.stderr).toBe('');
+  const lines = text.stdout.split('\n');
+  expect(lines).toHaveLength(3);
+  expect(lines[2]).toBe('');
+  const escapedKey = 'a\\nb\\tc\\rd\\u001b[31m\\u007f\\u009b\\u2028\\u2029';
+  expect(lines[1]).toBe(
+    `qa/features/escape.yaml:10\tunknown_key\t/${escapedKey}\t未定義のキーです: ${escapedKey}`,
+  );
+  expect(lines[1]!.split('\t')).toHaveLength(4);
+});
+
+test.skipIf(process.platform === 'win32')(
+  'escapes control characters in unexpected file paths in text output while keeping raw path in --json',
+  async () => {
+    const cwd = await emptyWorkspace();
+    const rawFilePath = 'qa/features/bad\tline\nname.yaml';
+    await writeFiles(cwd, {
+      ...PASSING_FILES,
+      [rawFilePath]: 'ignored\n',
+    });
+
+    const json = await runJson(cwd, 'check', '--json');
+    expect(json.code).toBe(1);
+    expect(json.output['data'].diagnostics).toEqual([
+      {
+        code: 'unexpected_file',
+        path: rawFilePath,
+        line: null,
+        pointer: '',
+        message: expect.any(String),
+      },
+    ]);
+
+    const text = await run(cwd, 'check');
+    expect(text.code).toBe(1);
+    const lines = text.stdout.split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toMatch(/^qa\/features\/bad\\tline\\nname\.yaml\tunexpected_file\t\t.+$/);
+    expect(lines[1]!.split('\t')).toHaveLength(4);
+  },
+);

@@ -848,6 +848,8 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { mode: 'exploratory-sbtm', externalCharter: '' },
         { mode: 'exploratory-sbtm', externalCharter: 123 },
         { mode: 'exploratory-sbtm', externalCharter: 'MODEL-1' },
+        { mode: 'exploratory-sbtm', requirements: [123] },
+        { mode: 'exploratory-sbtm', risks: ['BAD-RISK'] },
       ],
     });
     expect(charterPriority).toEqual({
@@ -872,6 +874,36 @@ describe('feature schemas: parsePlan and parseDesign', () => {
           code: 'traceability_bypass',
           pointer: '/designModes/3/externalCharter',
           message: 'SES- で始まる識別子が必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/4',
+          message: 'exploratory-sbtm には id または externalCharter が必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/4/requirements/0',
+          message: '空でない文字列である必要があります',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/4/risks',
+          message: '必須の参照一覧（RISK-）は 1 件以上必要です',
+        },
+        {
+          code: 'invalid_value',
+          pointer: '/designModes/5',
+          message: 'exploratory-sbtm には id または externalCharter が必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/5/requirements',
+          message: '必須の参照一覧（REQ- または SPEC-）は 1 件以上必要です',
+        },
+        {
+          code: 'traceability_bypass',
+          pointer: '/designModes/5/risks/0',
+          message: 'RISK- で始まる識別子が必要です',
         },
       ],
     });

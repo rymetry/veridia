@@ -22,9 +22,10 @@ import {
   type Parsed,
   type SchemaProblem,
 } from '@veridia/schema';
-import type { ArtifactReader } from './artifact-store.ts';
+import type { ArtifactReader, FileSnapshot } from './artifact-store.ts';
 import { PROJECT_FILE, type ArtifactDirectory } from './layout.ts';
 import { managedPath } from './managed-path.ts';
+import { OperationError } from './operation-error.ts';
 import { parseFrontmatterBytes, parseYamlBytes } from './yaml-parser.ts';
 
 export type FileCounts = {
@@ -136,6 +137,19 @@ const SINGLE_PARSERS: Readonly<
 
 const DESIGN_MODE_SET: ReadonlySet<unknown> = new Set<string>(DESIGN_MODES);
 
+const NON_GATE1_DEFINITION_KIND = new Map<string, DefinitionKind>([
+  ['gate2', 'decisionGate2'],
+  ['gate1+2', 'decisionGate12'],
+]);
+
+const PROJECT_YAML_OPTIONS = {
+  strictInteger: (pointer: string) => pointer === '/schemaVersion',
+} as const;
+
+const STRICT_INTEGER_YAML_OPTIONS = {
+  strictInteger: () => true,
+} as const;
+
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -230,39 +244,61 @@ async function readAndValidateFiles(
     defects: [],
   };
 
-  const projectSnapshot = await reader.read(managedPath(PROJECT_FILE));
-  if (projectSnapshot.bytes === undefined) {
-    diagnostics.push({
-      code: 'project_missing',
-      path: PROJECT_FILE,
-      line: null,
-      pointer: '',
-      message: `${PROJECT_FILE} が見つかりません`,
-    });
-  } else {
-    counts.project = 1;
-    const yaml = parseYamlBytes(projectSnapshot.bytes);
-    if (!yaml.ok) {
+  let projectSnapshot: FileSnapshot | undefined;
+  try {
+    projectSnapshot = await reader.read(managedPath(PROJECT_FILE));
+  } catch (error) {
+    if (
+      error instanceof OperationError &&
+      error.code === 'WORKSPACE_CONFLICT' &&
+      error.details.path === PROJECT_FILE
+    ) {
       diagnostics.push({
-        code: 'yaml_syntax',
+        code: 'unexpected_file',
         path: PROJECT_FILE,
-        line: yaml.line,
+        line: null,
         pointer: '',
-        message: yaml.message,
+        message: '管理対象の形式に合わないファイルまたはエントリです',
       });
     } else {
-      const parsed = parseProject(yaml.document.value);
-      if (!parsed.ok) {
-        for (const problem of parsed.problems) {
-          pushSchemaProblem(diagnostics, PROJECT_FILE, yaml.document.lines, problem);
-        }
-      }
-      if (isVersionedRecord(yaml.document.value)) {
-        loaded.project = {
+      throw error;
+    }
+  }
+
+  if (projectSnapshot !== undefined) {
+    if (projectSnapshot.bytes === undefined) {
+      diagnostics.push({
+        code: 'project_missing',
+        path: PROJECT_FILE,
+        line: null,
+        pointer: '',
+        message: `${PROJECT_FILE} が見つかりません`,
+      });
+    } else {
+      counts.project = 1;
+      const yaml = parseYamlBytes(projectSnapshot.bytes, PROJECT_YAML_OPTIONS);
+      if (!yaml.ok) {
+        diagnostics.push({
+          code: 'yaml_syntax',
           path: PROJECT_FILE,
-          raw: yaml.document.value,
-          lines: yaml.document.lines,
-        };
+          line: yaml.line,
+          pointer: '',
+          message: yaml.message,
+        });
+      } else {
+        const parsed = parseProject(yaml.document.value);
+        if (!parsed.ok) {
+          for (const problem of parsed.problems) {
+            pushSchemaProblem(diagnostics, PROJECT_FILE, yaml.document.lines, problem);
+          }
+        }
+        if (isVersionedRecord(yaml.document.value)) {
+          loaded.project = {
+            path: PROJECT_FILE,
+            raw: yaml.document.value,
+            lines: yaml.document.lines,
+          };
+        }
       }
     }
   }
@@ -315,8 +351,8 @@ async function readAndValidateFiles(
 
       const yaml =
         spec.format === 'frontmatter'
-          ? parseFrontmatterBytes(fileSnapshot.bytes)
-          : parseYamlBytes(fileSnapshot.bytes);
+          ? parseFrontmatterBytes(fileSnapshot.bytes, STRICT_INTEGER_YAML_OPTIONS)
+          : parseYamlBytes(fileSnapshot.bytes, STRICT_INTEGER_YAML_OPTIONS);
       if (!yaml.ok) {
         diagnostics.push({
           code: 'yaml_syntax',
@@ -376,7 +412,15 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
     featureId: string | undefined,
     doc: ParsedDocument,
     pointer: string,
-  ): boolean {
+  ): void {
+    const definition: Definition = {
+      id,
+      kind,
+      featureId,
+      path: doc.path,
+      line: resolveLine(doc.lines, pointer),
+      pointer,
+    };
     const normalized = normalizeId(id);
     const existing = byLower.get(normalized);
     if (existing !== undefined) {
@@ -387,19 +431,12 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
         pointer,
         `識別子 ${id} は ${existing.path} で既に定義されています`,
       );
-      return false;
+    } else {
+      byLower.set(normalized, definition);
     }
-    const definition: Definition = {
-      id,
-      kind,
-      featureId,
-      path: doc.path,
-      line: resolveLine(doc.lines, pointer),
-      pointer,
-    };
-    byLower.set(normalized, definition);
-    byExact.set(id, definition);
-    return true;
+    if (!byExact.has(id)) {
+      byExact.set(id, definition);
+    }
   }
 
   if (loaded.project !== undefined && Array.isArray(loaded.project.raw.exitCriteria)) {
@@ -431,8 +468,17 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
       for (const [index, entry] of entries.entries()) {
         if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'requirement')) {
           const pointer = joinPointer(['requirements', index, 'id']);
-          if (register(entry.id, 'requirement', ownerFeatureId, doc, pointer)) {
-            register(riskIdFor(entry.id), 'risk', ownerFeatureId, doc, pointer);
+          register(entry.id, 'requirement', ownerFeatureId, doc, pointer);
+          const derivedRiskId = riskIdFor(entry.id);
+          if (!byExact.has(derivedRiskId)) {
+            byExact.set(derivedRiskId, {
+              id: derivedRiskId,
+              kind: 'risk',
+              featureId: ownerFeatureId,
+              path: doc.path,
+              line: resolveLine(doc.lines, pointer),
+              pointer,
+            });
           }
         }
       }
@@ -495,9 +541,13 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
 
   for (const doc of loaded.decisions) {
     if (typeof doc.raw.id === 'string') {
-      const kind = classifyId(doc.raw.id);
-      if (kind === 'decisionGate1' || kind === 'decisionGate2' || kind === 'decisionGate12') {
-        register(doc.raw.id, kind, ownerFeatureIdOf(doc.raw), doc, '/id');
+      const idKind = classifyId(doc.raw.id);
+      if (idKind === 'decisionGate1' || idKind === 'decisionGate2' || idKind === 'decisionGate12') {
+        const gateKind =
+          typeof doc.raw.gate === 'string'
+            ? NON_GATE1_DEFINITION_KIND.get(doc.raw.gate)
+            : undefined;
+        register(doc.raw.id, gateKind ?? idKind, ownerFeatureIdOf(doc.raw), doc, '/id');
       }
     }
   }
@@ -773,37 +823,35 @@ function judgeCrossReferences(
           continue;
         }
 
-        if (entry.id !== undefined) {
-          checkEnvelope(
-            entry.requirements,
-            entry.risks,
-            ['designModes', index, 'requirements'],
-            ['designModes', index, 'risks'],
-            ownerFeatureId,
-            doc,
-          );
-          if (typeof entry.id === 'string' && isValidId(entry.id, 'session')) {
-            declaredInlineCharters.add(entry.id);
-            const body = isPlainRecord(doc.raw.exploratoryCharters)
-              ? doc.raw.exploratoryCharters[entry.id]
-              : undefined;
-            if (isPlainRecord(body)) {
-              pushDiagnostic(
-                diagnostics,
-                'design_mode_unimplemented',
-                doc,
-                modePointer,
-                '設計モード exploratory-sbtm はまだ実装されていません',
-              );
-            } else if (body === undefined || body === null) {
-              pushDiagnostic(
-                diagnostics,
-                'design_model_missing',
-                doc,
-                modePointer,
-                `exploratory-sbtm（${entry.id}）に対応するチャーター本体がありません`,
-              );
-            }
+        checkEnvelope(
+          entry.requirements,
+          entry.risks,
+          ['designModes', index, 'requirements'],
+          ['designModes', index, 'risks'],
+          ownerFeatureId,
+          doc,
+        );
+        if (typeof entry.id === 'string' && isValidId(entry.id, 'session')) {
+          declaredInlineCharters.add(entry.id);
+          const body = isPlainRecord(doc.raw.exploratoryCharters)
+            ? doc.raw.exploratoryCharters[entry.id]
+            : undefined;
+          if (isPlainRecord(body)) {
+            pushDiagnostic(
+              diagnostics,
+              'design_mode_unimplemented',
+              doc,
+              modePointer,
+              '設計モード exploratory-sbtm はまだ実装されていません',
+            );
+          } else if (body === undefined || body === null) {
+            pushDiagnostic(
+              diagnostics,
+              'design_model_missing',
+              doc,
+              modePointer,
+              `exploratory-sbtm（${entry.id}）に対応するチャーター本体がありません`,
+            );
           }
         }
       }

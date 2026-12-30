@@ -1,5 +1,10 @@
 import { describe, expect, test, vi } from 'vitest';
-import { parseFrontmatterBytes, parseYamlBytes, type YamlDocument } from '../src/yaml-parser.ts';
+import {
+  isExactSafeIntegerSource,
+  parseFrontmatterBytes,
+  parseYamlBytes,
+  type YamlDocument,
+} from '../src/yaml-parser.ts';
 
 function toBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -450,6 +455,8 @@ describe('parseYamlBytes: rejections', () => {
     ['unknown directive before document', '%CUSTOM arg\n---\na: 1\n', '%CUSTOM'],
     ['unknown directive in empty stream', '%CUSTOM arg\n', '%CUSTOM'],
     ['unknown %TAGfoo directive', '%TAGfoo\n---\na: 1\n', '%TAGfoo'],
+    ['unknown directive mentioning %YAML in arguments', '%CUSTOM %YAML 1.2\n---\na: 1\n', '%CUSTOM'],
+    ['unknown directive mentioning %TAG in arguments', '%CUSTOM %TAG ! x\n---\na: 1\n', '%CUSTOM'],
   ])(
     'rejects unknown directives reported as parser warnings without console output (%s)',
     (_, yaml, expectedToken) => {
@@ -742,6 +749,8 @@ describe('parseFrontmatterBytes', () => {
     ['custom tag', '---\na: 1\nb: !custom foo\n---\n', 3],
     ['multiple documents via ...', '---\na: 1\n...\nb: 2\n---\n', 4],
     ['%YAML directive', '---\n%YAML 1.1\n---\na: 1\n---\n', 2],
+    ['trailing %YAML directive after ...', '---\na: 1\n...\n%YAML 1.2\n---\n', 4],
+    ['raw NUL control character', '---\na: 1\nb: "hi\u0000there"\n---\n', 3],
     ['circular alias', '---\nroot: &a\n  self: *a\n---\n', 3],
   ])('shifts YAML error line number by +1 inside frontmatter (%s)', (_, md, expectedLine) => {
     const result = parseFrontmatterBytes(toBytes(md));
@@ -750,5 +759,170 @@ describe('parseFrontmatterBytes', () => {
       expect(result.line).toBe(expectedLine);
       expect(result.message.length).toBeGreaterThan(0);
     }
+  });
+
+  test('normalizes standalone CR and mixed line breaks inside frontmatter and YAML', () => {
+    const crYaml =
+      'tailoring: light-brief\rrequirements:\r  - {id: REQ-A, summary: a, risk: {impact: 1, probability: 1}} # note\r  - {id: REQ-B, summary: b, risk: {impact: 5, probability: 2}}\r';
+    const parsedYaml = parseYamlBytes(toBytes(crYaml));
+    expect(parsedYaml.ok).toBe(true);
+    if (!parsedYaml.ok) return;
+    expect(parsedYaml.document.value).toEqual({
+      tailoring: 'light-brief',
+      requirements: [
+        { id: 'REQ-A', summary: 'a', risk: { impact: 1, probability: 1 } },
+        { id: 'REQ-B', summary: 'b', risk: { impact: 5, probability: 2 } },
+      ],
+    });
+    expect(parsedYaml.document.lines.get('/requirements/0')).toBe(3);
+    expect(parsedYaml.document.lines.get('/requirements/1')).toBe(4);
+
+    const crFrontmatter = '---\rschemaVersion: 1\rid: SES-cr\r---\rBody with \u0000 ignored\r';
+    const parsedFm = parseFrontmatterBytes(toBytes(crFrontmatter));
+    expect(parsedFm.ok).toBe(true);
+    if (!parsedFm.ok) return;
+    expect(parsedFm.document.value).toEqual({ schemaVersion: 1, id: 'SES-cr' });
+    expect(linesRecord(parsedFm.document)).toEqual({
+      '': 2,
+      '/schemaVersion': 2,
+      '/id': 3,
+    });
+  });
+
+  test.each([
+    ['trailing %YAML after ...', 'a: 1\n...\n%YAML 1.2\n', 3, '%YAML'],
+    ['trailing %YAML 1.1 after ...', 'a: 1\n...\n%YAML 1.1\n', 3, '%YAML'],
+    ['trailing %TAG after ... and comment', 'a: 1\n...\n# comment\n%TAG !! tag:yaml.org,2002:\n', 4, '%TAG'],
+    ['trailing unknown directive after ...', 'a: 1\n...\n%RESERVED foo\n', 3, '%RESERVED'],
+  ])('rejects directives appearing after document end (%s)', (_, yaml, expectedLine, expectedToken) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringContaining(expectedToken),
+    });
+  });
+
+  test.each([
+    ['raw NUL on line 1', 'title: "a\u0000b"\n', 1],
+    ['raw BEL on line 2', 'a: 1\nb: "a\u0007b"\n', 2],
+    ['raw BS', 'a: "x\u0008y"\n', 1],
+    ['raw VT', 'a: "x\u000by"\n', 1],
+    ['raw FF', 'a: "x\u000cy"\n', 1],
+    ['raw ESC', 'a: "x\u001by"\n', 1],
+    ['raw US', 'a: "x\u001fy"\n', 1],
+    ['raw DEL', 'a: "x\u007fy"\n', 1],
+    ['raw C1 0x80', 'a: "x\u0080y"\n', 1],
+    ['raw C1 0x84', 'a: "x\u0084y"\n', 1],
+    ['raw C1 0x86', 'a: "x\u0086y"\n', 1],
+    ['raw C1 CSI 0x9B', 'a: "x\u009by"\n', 1],
+    ['raw C1 0x9F', 'a: "x\u009fy"\n', 1],
+    ['raw non-character U+FFFE', 'a: "x\ufffey"\n', 1],
+    ['raw non-character U+FFFF', 'a: "x\uffffy"\n', 1],
+  ])('rejects disallowed raw YAML 1.2.2 control characters (%s)', (_, yaml, expectedLine) => {
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result).toEqual({
+      ok: false,
+      line: expectedLine,
+      message: expect.stringContaining('制御文字'),
+    });
+  });
+
+  test('allows YAML 1.2.2 printable characters, escaped controls, and block scalars with %YAML', () => {
+    const yaml = [
+      'escaped: "a\\0b\\x1bc"',
+      'tab: "a\tb"',
+      'nel: "a\u0085b"',
+      'nbsp: "a\u00a0b"',
+      'block: |',
+      '  %YAML 1.2',
+      '  %TAG !! tag:yaml.org,2002:',
+      '...',
+      '# trailing comment only',
+      '',
+    ].join('\n');
+    const result = parseYamlBytes(toBytes(yaml));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.document.value).toEqual({
+      escaped: 'a\u0000b\u001bc',
+      tab: 'a\tb',
+      nel: 'a\u0085b',
+      nbsp: 'a\u00a0b',
+      block: '%YAML 1.2\n%TAG !! tag:yaml.org,2002:\n',
+    });
+  });
+
+  test('invalidates inexact numeric scalars when strictInteger matches, including through aliases', () => {
+    const yaml = [
+      'anchor: &num 5.0000000000000001',
+      'alias: *num',
+      'exact: 1.0',
+      'freeReal: 1.00000000000000001',
+      'str: "hello"',
+      '',
+    ].join('\n');
+    const result = parseYamlBytes(toBytes(yaml), {
+      strictInteger: (pointer) => pointer !== '/freeReal',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const value = result.document.value as Record<string, unknown>;
+    expect(Number.isNaN(value.anchor)).toBe(true);
+    expect(Number.isNaN(value.alias)).toBe(true);
+    expect(value.exact).toBe(1);
+    expect(value.freeReal).toBe(1);
+    expect(value.str).toBe('hello');
+  });
+
+  test.each([
+    ['plain zero', '0', true],
+    ['negative zero', '-0', true],
+    ['zero decimal', '0.0', true],
+    ['negative zero decimal', '-0.0', true],
+    ['zero with negative exp', '0.0e-9999', true],
+    ['plain int', '5', true],
+    ['two-digit int above 90 prefix', '99', true],
+    ['plus int', '+5', true],
+    ['negative int', '-5', true],
+    ['exact decimal integer', '1.0', true],
+    ['trailing dot integer', '1.', true],
+    ['exact decimal with trailing zeros', '10.00', true],
+    ['scientific integer 1e0', '1e0', true],
+    ['scientific integer 10e-1', '10e-1', true],
+    ['scientific integer 0.5e1', '0.5e1', true],
+    ['scientific integer leading dot .5e+1', '.5e+1', true],
+    ['scientific multi-digit leading dot .25e2', '.25e2', true],
+    ['scientific 16-digit safe 9e15', '9e15', true],
+    ['MAX_SAFE_INTEGER', '9007199254740991', true],
+    ['negative MAX_SAFE_INTEGER', '-9007199254740991', true],
+    ['MAX_SAFE_INTEGER decimal', '9007199254740991.0', true],
+    ['MAX_SAFE_INTEGER scaled', '90071992547409910e-1', true],
+    ['octal int', '0o7', true],
+    ['multi-digit octal int', '0o77', true],
+    ['hex int', '0x5', true],
+    ['hex MAX_SAFE_INTEGER', '0x1fffffffffffff', true],
+    ['1.00000000000000001 rounds to 1', '1.00000000000000001', false],
+    ['5.0000000000000001 rounds to 5', '5.0000000000000001', false],
+    ['0.9999999999999999999 rounds to 1', '0.9999999999999999999', false],
+    ['-1e-9999 underflows to -0', '-1e-9999', false],
+    ['1e-9999 underflows to 0', '1e-9999', false],
+    ['1.5 non-integer', '1.5', false],
+    ['MAX_SAFE_INTEGER + 1', '9007199254740992', false],
+    ['negative MAX_SAFE_INTEGER - 1', '-9007199254740992', false],
+    ['16-digit unsafe 91e14', '91e14', false],
+    ['17-digit 1e16', '1e16', false],
+    ['huge exponent 1e9999999999', '1e9999999999', false],
+    ['hex unsafe 2^53', '0x20000000000000', false],
+    ['octal unsafe', '0o400000000000000000', false],
+    ['leading garbage before hex', 'x0x5', false],
+    ['trailing garbage after hex', '0x5g', false],
+    ['leading garbage before decimal', 'a1', false],
+    ['trailing garbage after decimal', '1x', false],
+    ['positive inf', '.inf', false],
+    ['negative inf', '-.inf', false],
+    ['nan', '.nan', false],
+  ])('isExactSafeIntegerSource(%s: %s) === %s', (_, source, expected) => {
+    expect(isExactSafeIntegerSource(source)).toBe(expected);
   });
 });

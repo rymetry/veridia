@@ -480,42 +480,43 @@ function parseDesignModes(
       continue;
     }
 
-    if (hasId) {
-      if (typeof entry.id !== 'string' || !isValidId(entry.id, 'session')) {
-        problems.push({
-          code: 'invalid_value',
-          pointer: joinPointer([...basePath, 'id']),
-          message: `${expectedPrefixLabel('session')} で始まる識別子が必要です`,
-        });
+    if (!hasId) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: joinPointer(basePath),
+        message: 'exploratory-sbtm には id または externalCharter が必要です',
+      });
+      if (entry.requirements === undefined && entry.risks === undefined) {
+        continue;
       }
-      const requirements = parseRequiredArrayRef(entry.requirements, 'requirement', [
-        ...basePath,
-        'requirements',
-      ]);
-      if (!requirements.ok) {
-        problems.push(...requirements.problems);
-      }
-      const risks = parseRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']);
-      if (!risks.ok) {
-        problems.push(...risks.problems);
-      }
-
-      if (requirements.ok && risks.ok) {
-        declarations.push({
-          mode: 'exploratory-sbtm',
-          id: entry.id as string,
-          requirements: requirements.value,
-          risks: risks.value,
-        });
-      }
-      continue;
+    } else if (typeof entry.id !== 'string' || !isValidId(entry.id, 'session')) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: joinPointer([...basePath, 'id']),
+        message: `${expectedPrefixLabel('session')} で始まる識別子が必要です`,
+      });
     }
 
-    problems.push({
-      code: 'invalid_value',
-      pointer: joinPointer(basePath),
-      message: 'exploratory-sbtm には id または externalCharter が必要です',
-    });
+    const requirements = parseRequiredArrayRef(entry.requirements, 'requirement', [
+      ...basePath,
+      'requirements',
+    ]);
+    if (!requirements.ok) {
+      problems.push(...requirements.problems);
+    }
+    const risks = parseRequiredArrayRef(entry.risks, 'risk', [...basePath, 'risks']);
+    if (!risks.ok) {
+      problems.push(...risks.problems);
+    }
+
+    if (hasId && requirements.ok && risks.ok) {
+      declarations.push({
+        mode: 'exploratory-sbtm',
+        id: entry.id as string,
+        requirements: requirements.value,
+        risks: risks.value,
+      });
+    }
   }
 
   return declarations;

@@ -6,6 +6,7 @@ import { nodeFileOps } from '../src/file-ops.ts';
 import {
   checkWorkspace,
   openArtifactReader,
+  OperationError,
   type ArtifactDirectory,
   type ArtifactReader,
   type CheckResult,
@@ -1516,6 +1517,12 @@ describe('checkWorkspace: envelope risks', () => {
         path: 'qa/features/sm.yaml',
         line: 39,
         pointer: '/designModes/5',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/sm.yaml',
+        line: 40,
+        pointer: '/designModes/5/requirements/0',
       },
       {
         code: 'invalid_value',
@@ -3401,4 +3408,533 @@ test('reads YAML syntax errors and frontmatter errors from real files via openAr
     { code: 'yaml_syntax', path: 'qa/exploratory/unclosed.md', line: 1, pointer: '' },
     { code: 'yaml_syntax', path: 'qa/features/dup-keys.yaml', line: 3, pointer: '' },
   ]);
+});
+
+describe('Codex final review regression cases (H1/H2/M1/M3/M4/M5/L1)', () => {
+  test('H1: detects High risk requirement after standalone CR following a comment in light-brief', async () => {
+    const crFeature =
+      'schemaVersion: 1\rfeatureId: FEAT-cr\rtitle: CR改行テスト\rwatchPaths: [src/cr/**]\rtailoring: light-brief\rrequirements:\r  - {id: REQ-A, summary: a, risk: {impact: 1, probability: 1}} # note\r  - {id: REQ-B, summary: b, risk: {impact: 5, probability: 2}}\r';
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/cr.yaml': crFeature,
+      }),
+    );
+    expect(summarize(result)).toEqual([
+      {
+        code: 'light_brief_with_high_risk',
+        path: 'qa/features/cr.yaml',
+        line: 5,
+        pointer: '/tailoring',
+      },
+    ]);
+  });
+
+  test('H2: rejects inexact numeric scalars rounded to integers on integer-constrained fields while keeping exact integers and free real target', async () => {
+    const badVersionResult = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT.replace('schemaVersion: 1', 'schemaVersion: 1.00000000000000001'),
+        'qa/features/f.yaml': lightFeature('FEAT-f', ['REQ-1']),
+      }),
+    );
+    expect(summarize(badVersionResult)).toEqual([
+      {
+        code: 'unsupported_schema_version',
+        path: 'qa/project.yaml',
+        line: 1,
+        pointer: '/schemaVersion',
+      },
+    ]);
+
+    const badIntegers = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/bad-num.yaml': [
+          'schemaVersion: 1',
+          'featureId: FEAT-num',
+          'title: 数値丸め検査',
+          'watchPaths: [src/num/**]',
+          'tailoring: light-brief',
+          'requirements:',
+          '  - id: REQ-1',
+          '    summary: impact 上限丸め',
+          '    risk: { impact: 5.0000000000000001, probability: 1 }',
+          '  - id: REQ-2',
+          '    summary: impact 下限丸めと probability 丸め',
+          '    risk: { impact: 0.9999999999999999999, probability: 2.0000000000000001 }',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-num.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-num',
+          'gate: gate1',
+          'feature: FEAT-num',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+          'audit:',
+          '  role: redteam-auditor',
+          '  iterationCount: 1.00000000000000001',
+          '  inputHashes: {}',
+          '  unresolvedFindings:',
+          '    P0: -1e-9999',
+          '    P1: 1e-400',
+          '    minor: 0.9999999999999999999',
+          '',
+        ].join('\n'),
+        'qa/questions/Q-badver.yaml': [
+          'schemaVersion: 1.00000000000000001',
+          'id: Q-badver',
+          'feature: FEAT-num',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: 質問',
+          'status: open',
+          '',
+        ].join('\n'),
+        'qa/exploratory/badver.md': [
+          '---',
+          'schemaVersion: 1.00000000000000001',
+          'id: SES-badver',
+          'feature: FEAT-num',
+          'requirements: [REQ-1]',
+          'risks: [RISK-REQ-1]',
+          '---',
+          '',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(badIntegers)).toEqual([
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE1-num.yaml',
+        line: 11,
+        pointer: '/audit/iterationCount',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE1-num.yaml',
+        line: 14,
+        pointer: '/audit/unresolvedFindings/P0',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE1-num.yaml',
+        line: 15,
+        pointer: '/audit/unresolvedFindings/P1',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/decisions/GATE1-num.yaml',
+        line: 16,
+        pointer: '/audit/unresolvedFindings/minor',
+      },
+      {
+        code: 'unsupported_schema_version',
+        path: 'qa/exploratory/badver.md',
+        line: 2,
+        pointer: '/schemaVersion',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/bad-num.yaml',
+        line: 9,
+        pointer: '/requirements/0/risk/impact',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/bad-num.yaml',
+        line: 12,
+        pointer: '/requirements/1/risk/impact',
+      },
+      {
+        code: 'invalid_value',
+        path: 'qa/features/bad-num.yaml',
+        line: 12,
+        pointer: '/requirements/1/risk/probability',
+      },
+      {
+        code: 'unsupported_schema_version',
+        path: 'qa/questions/Q-badver.yaml',
+        line: 1,
+        pointer: '/schemaVersion',
+      },
+    ]);
+
+    const exactAndFreeReal = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': [
+          'schemaVersion: 1.0',
+          'valueProfile:',
+          '  impact:',
+          '    1: 低',
+          '    2: 小',
+          '    3: 中',
+          '    4: 大',
+          '    5: 致命的',
+          'allowedEnvironments: []',
+          'commonAssumptions: []',
+          'exitCriteria:',
+          '  - id: EXIT-01',
+          '    statement: 自由実数 target は精度限界を許容する',
+          '    metric: latency',
+          '    operator: "<="',
+          '    target: 1.00000000000000001',
+          '    due: "2027-03-31"',
+          '  - id: EXIT-02',
+          '    statement: 極小指数 target も許容する',
+          '    metric: delta',
+          '    operator: ">="',
+          '    target: -1e-9999',
+          '    due: "2027-03-31"',
+          '',
+        ].join('\n'),
+        'qa/features/exact.yaml': [
+          'schemaVersion: 1e0',
+          'featureId: FEAT-exact',
+          'title: 正確な整数表現',
+          'watchPaths: [src/exact/**]',
+          'tailoring: light-brief',
+          'requirements:',
+          '  - id: REQ-exact-1',
+          '    summary: 正確な小数・指数整数',
+          '    risk: { impact: 10e-1, probability: 0.2e1 }',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-exact.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-exact',
+          'gate: gate1',
+          'feature: FEAT-exact',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-16T10:00:00+09:00"',
+          'inputHashes: {}',
+          'audit:',
+          '  role: redteam-auditor',
+          '  iterationCount: 2.0',
+          '  inputHashes: {}',
+          '  unresolvedFindings:',
+          '    P0: 0.0',
+          '    P1: 0',
+          '    minor: 10e-1',
+          '',
+        ].join('\n'),
+      }),
+    );
+    expect(exactAndFreeReal.diagnostics).toEqual([]);
+  });
+
+  test('M1: rejects trailing directives after ... and raw control characters in YAML files', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': `${VALID_PROJECT}\n...\n%YAML 1.2\n`,
+        'qa/features/ctrl.yaml': lightFeature('FEAT-ctrl', ['REQ-1']).replace(
+          'title: FEAT-ctrl の機能',
+          'title: "FEAT-ctrl\u0000bad"',
+        ),
+      }),
+    );
+    expect(summarize(result)).toEqual([
+      { code: 'yaml_syntax', path: 'qa/features/ctrl.yaml', line: 3, pointer: '' },
+      { code: 'yaml_syntax', path: 'qa/project.yaml', line: 24, pointer: '' },
+    ]);
+  });
+
+  test('M3: checks prerequisiteDecisionId kind using recognized gate field before ownership', async () => {
+    const makeGate2 = (id: string, feature: string, outcome: 'approved' | 'rejected', prereq: string) =>
+      [
+        'schemaVersion: 1',
+        `id: ${id}`,
+        'gate: gate2',
+        `feature: ${feature}`,
+        `outcome: ${outcome}`,
+        'decidedBy: rym',
+        'decidedAt: "2027-01-16T10:00:00+09:00"',
+        'inputHashes: {}',
+        `prerequisiteDecisionId: ${prereq}`,
+        '',
+      ].join('\n');
+
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': lightFeature('FEAT-a', ['REQ-a-1']),
+        'qa/features/b.yaml': lightFeature('FEAT-b', ['REQ-b-1']),
+        'qa/decisions/GATE1-fake-g2.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-fake-g2',
+          'gate: gate2',
+          'feature: FEAT-a',
+          'outcome: rejected',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-15T09:00:00+09:00"',
+          'inputHashes: {}',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-fake-g12.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-fake-g12',
+          'gate: gate1+2',
+          'feature: FEAT-a',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-15T09:00:00+09:00"',
+          'inputHashes: {}',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE1-proto.yaml': [
+          'schemaVersion: 1',
+          'id: GATE1-proto',
+          'gate: toString',
+          'feature: FEAT-a',
+          'outcome: approved',
+          'decidedBy: rym',
+          'decidedAt: "2027-01-15T09:00:00+09:00"',
+          'inputHashes: {}',
+          '',
+        ].join('\n'),
+        'qa/decisions/GATE2-same-approved.yaml': makeGate2(
+          'GATE2-same-approved',
+          'FEAT-a',
+          'approved',
+          'GATE1-fake-g2',
+        ),
+        'qa/decisions/GATE2-same-rejected.yaml': makeGate2(
+          'GATE2-same-rejected',
+          'FEAT-a',
+          'rejected',
+          'GATE1-fake-g12',
+        ),
+        'qa/decisions/GATE2-foreign-approved.yaml': makeGate2(
+          'GATE2-foreign-approved',
+          'FEAT-b',
+          'approved',
+          'GATE1-fake-g2',
+        ),
+        'qa/decisions/GATE2-foreign-rejected.yaml': makeGate2(
+          'GATE2-foreign-rejected',
+          'FEAT-b',
+          'rejected',
+          'GATE1-fake-g2',
+        ),
+        'qa/decisions/GATE2-proto-ref.yaml': makeGate2(
+          'GATE2-proto-ref',
+          'FEAT-a',
+          'approved',
+          'GATE1-proto',
+        ),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      { code: 'invalid_value', path: 'qa/decisions/GATE1-fake-g12.yaml', line: 2, pointer: '/id' },
+      { code: 'invalid_value', path: 'qa/decisions/GATE1-fake-g2.yaml', line: 2, pointer: '/id' },
+      { code: 'invalid_value', path: 'qa/decisions/GATE1-proto.yaml', line: 3, pointer: '/gate' },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/decisions/GATE2-foreign-approved.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/decisions/GATE2-foreign-rejected.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/decisions/GATE2-same-approved.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/decisions/GATE2-same-rejected.yaml',
+        line: 9,
+        pointer: '/prerequisiteDecisionId',
+      },
+    ]);
+  });
+
+  test('M4: checks envelope references on exploratory-sbtm even when id and externalCharter are both missing', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/other.yaml': lightFeature('FEAT-other', ['REQ-other']),
+        'qa/features/missing-id.yaml': lightFeature(
+          'FEAT-mid',
+          ['REQ-1', 'REQ-2'],
+          [
+            'designModes:',
+            '  - mode: exploratory-sbtm',
+            '    requirements: [REQ-missing]',
+            '    risks: [RISK-REQ-missing]',
+            '  - mode: exploratory-sbtm',
+            '    requirements: [REQ-1, REQ-2]',
+            '    risks: [RISK-REQ-1]',
+            '  - mode: exploratory-sbtm',
+            '    requirements: [REQ-other]',
+            '    risks: [RISK-REQ-other]',
+            '  - mode: exploratory-sbtm',
+          ],
+        ),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      { code: 'invalid_value', path: 'qa/features/missing-id.yaml', line: 19, pointer: '/designModes/0' },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/missing-id.yaml',
+        line: 20,
+        pointer: '/designModes/0/requirements/0',
+      },
+      {
+        code: 'undefined_reference',
+        path: 'qa/features/missing-id.yaml',
+        line: 21,
+        pointer: '/designModes/0/risks/0',
+      },
+      { code: 'invalid_value', path: 'qa/features/missing-id.yaml', line: 22, pointer: '/designModes/1' },
+      {
+        code: 'traceability_bypass',
+        path: 'qa/features/missing-id.yaml',
+        line: 24,
+        pointer: '/designModes/1/risks',
+      },
+      { code: 'invalid_value', path: 'qa/features/missing-id.yaml', line: 25, pointer: '/designModes/2' },
+      {
+        code: 'foreign_reference',
+        path: 'qa/features/missing-id.yaml',
+        line: 26,
+        pointer: '/designModes/2/requirements/0',
+      },
+      {
+        code: 'foreign_reference',
+        path: 'qa/features/missing-id.yaml',
+        line: 27,
+        pointer: '/designModes/2/risks/0',
+      },
+      { code: 'invalid_value', path: 'qa/features/missing-id.yaml', line: 28, pointer: '/designModes/3' },
+    ]);
+  });
+
+  test('M5: case-only duplicate IDs still resolve exact references and derived risks without false undefined_reference', async () => {
+    const result = await checkWorkspace(
+      memoryReader({
+        'qa/project.yaml': VALID_PROJECT,
+        'qa/features/a.yaml': lightFeature('FEAT-a', ['REQ-x']),
+        'qa/features/b.yaml': lightFeature(
+          'FEAT-b',
+          ['REQ-X'],
+          [
+            'designModes:',
+            '  - mode: formal-z3-mr',
+            '    id: MODEL-b',
+            '    requirements: [REQ-X]',
+            '    risks: [RISK-REQ-X]',
+            'formalModel: {}',
+          ],
+        ),
+        'qa/questions/Q-b.yaml': [
+          'schemaVersion: 1',
+          'id: Q-b',
+          'feature: FEAT-b',
+          'requirements: [REQ-X]',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: 正確な大文字小文字で参照',
+          'status: open',
+          '',
+        ].join('\n'),
+        'qa/questions/Q-a-foreign.yaml': [
+          'schemaVersion: 1',
+          'id: Q-a-foreign',
+          'feature: FEAT-a',
+          'requirements: [REQ-X]',
+          'scope: plan',
+          'source: undefined_spec',
+          'question: 別機能の大文字 ID を参照',
+          'status: open',
+          '',
+        ].join('\n'),
+      }),
+    );
+
+    expect(summarize(result)).toEqual([
+      { code: 'duplicate_id', path: 'qa/features/b.yaml', line: 8, pointer: '/requirements/0/id' },
+      {
+        code: 'design_mode_unimplemented',
+        path: 'qa/features/b.yaml',
+        line: 14,
+        pointer: '/designModes/0/mode',
+      },
+      {
+        code: 'foreign_reference',
+        path: 'qa/questions/Q-a-foreign.yaml',
+        line: 4,
+        pointer: '/requirements/0',
+      },
+    ]);
+  });
+
+  test('L1: reports non-regular qa/project.yaml as unexpected_file while preserving exit-3 conflicts and I/O errors', async () => {
+    const dirRoot = await emptyWorkspace();
+    await mkdir(join(dirRoot, 'qa/project.yaml'), { recursive: true });
+    await mkdir(join(dirRoot, 'qa/features'), { recursive: true });
+    await writeFile(
+      join(dirRoot, 'qa/features/light.yaml'),
+      lightFeature('FEAT-light', ['REQ-1']),
+    );
+
+    const dirResult = await checkWorkspace(await openArtifactReader(dirRoot));
+    expect(dirResult.checked).toEqual({
+      project: 0,
+      features: 1,
+      exploratory: 0,
+      questions: 0,
+      defects: 0,
+      incompleteness: 0,
+      decisions: 0,
+    });
+    expect(summarize(dirResult)).toEqual([
+      { code: 'unexpected_file', path: 'qa/project.yaml', line: null, pointer: '' },
+    ]);
+
+    const parentConflictReader: ArtifactReader = {
+      async read() {
+        throw new OperationError('WORKSPACE_CONFLICT', 'qa が通常のディレクトリではありません。', {
+          path: 'qa',
+        });
+      },
+      async list(directory) {
+        return { path: directory, files: [], unexpected: [] };
+      },
+    };
+    await expect(checkWorkspace(parentConflictReader)).rejects.toThrow(OperationError);
+
+    const otherCodeReader: ArtifactReader = {
+      async read() {
+        throw new OperationError('WRITE_FAILED', 'failed', { path: 'qa/project.yaml' });
+      },
+      async list(directory) {
+        return { path: directory, files: [], unexpected: [] };
+      },
+    };
+    await expect(checkWorkspace(otherCodeReader)).rejects.toThrow(OperationError);
+
+    const ioErrorReader: ArtifactReader = {
+      async read() {
+        throw new Error('EACCES');
+      },
+      async list(directory) {
+        return { path: directory, files: [], unexpected: [] };
+      },
+    };
+    await expect(checkWorkspace(ioErrorReader)).rejects.toThrow('EACCES');
+  });
 });

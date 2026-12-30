@@ -1,11 +1,13 @@
 import { TextDecoder } from 'node:util';
 import {
+  Composer,
   isAlias,
   isScalar,
   isSeq,
   LineCounter,
-  parseAllDocuments,
+  Parser,
   Scalar,
+  type CST,
   type Document,
   type ParsedNode,
   type YAMLError,
@@ -15,6 +17,10 @@ import {
 export type YamlDocument = {
   readonly value: unknown;
   readonly lines: ReadonlyMap<string, number>;
+};
+
+export type YamlParseOptions = {
+  readonly strictInteger?: (pointer: string) => boolean;
 };
 
 export type YamlParseResult =
@@ -37,6 +43,7 @@ type WalkContext = {
   readonly doc: Document.Parsed;
   readonly lineCounter: LineCounter;
   readonly lines: Map<string, number>;
+  readonly strictInteger: ((pointer: string) => boolean) | undefined;
   readonly activeAnchors: Set<ParsedNode>;
   aliasExpansions: number;
   rootAliasLine: number | null;
@@ -44,21 +51,55 @@ type WalkContext = {
 
 const MAX_ALIAS_EXPANSIONS = 100;
 const EMPTY_YAML_MESSAGE = 'YAML ファイルが空です';
+const MAX_SAFE_INTEGER_DIGITS = String(Number.MAX_SAFE_INTEGER);
+const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MAX_SAFE_INTEGER_LENGTH = BigInt(MAX_SAFE_INTEGER_DIGITS.length);
 
 /**
  * stringKeys: true ではプレーンな空キーや null / ~ キーも文字列として解釈されるため、
  * YAML 1.2 コアスキーマの null 表現に一致するプレーンキーを明示的に拒否する。
  */
 const PLAIN_NULL_KEY = /^(?:~|[Nn]ull|NULL)?$/;
-const YAML_DIRECTIVE_LINE = /^\uFEFF?%YAML(?:[ \t]|$)/;
-const TAG_DIRECTIVE_LINE = /^\uFEFF?%TAG(?:[ \t]|$)/;
-const FRONTMATTER_OPEN = /^---\r?\n/;
-const FRONTMATTER_IMMEDIATE_CLOSE = /^---(?:\r?\n|$)/;
-const FRONTMATTER_CLOSE = /\r?\n---(?:\r?\n|$)/;
+const YAML_DIRECTIVE = /^%YAML(?:[ \t]|$)/;
+const TAG_DIRECTIVE = /^%TAG(?:[ \t]|$)/;
+// YAML 1.2.2 §5.1 (c-printable) に含まれない生の制御文字と非文字を拒否する。
+const DISALLOWED_YAML_CHAR =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F\uFFFE\uFFFF]/;
+const FRONTMATTER_OPEN = /^---\n/;
+const FRONTMATTER_IMMEDIATE_CLOSE = /^---(?:\n|$)/;
+const FRONTMATTER_CLOSE = /\n---(?:\n|$)/;
+const EXACT_RADIX_INT = /^(?:0o[0-7]+|0x[0-9a-fA-F]+)$/;
+const DECIMAL_NUMBER =
+  /^[+-]?(?:(?<int>[0-9]+)(?:\.(?<frac>[0-9]*))?|\.(?<fracOnly>[0-9]+))(?:[eE](?<exp>[+-]?[0-9]+))?$/;
+
+export function isExactSafeIntegerSource(source: string): boolean {
+  if (EXACT_RADIX_INT.test(source)) {
+    return BigInt(source) <= MAX_SAFE_INTEGER_BIGINT;
+  }
+  const match = DECIMAL_NUMBER.exec(source);
+  if (match?.groups === undefined) return false;
+  const intPart = match.groups.int ?? '';
+  const fracPart = match.groups.frac ?? match.groups.fracOnly ?? '';
+  const expPart = match.groups.exp;
+  const digits = `${intPart}${fracPart}`.replace(/^0+/, '');
+  if (digits.length === 0) return true;
+  const trimmed = digits.replace(/0+$/, '');
+  const trailingZeros = digits.length - trimmed.length;
+  const exp = expPart === undefined ? 0n : BigInt(expPart);
+  const powerOfTen = exp - BigInt(fracPart.length) + BigInt(trailingZeros);
+  if (powerOfTen < 0n) return false;
+  const totalDigits = BigInt(trimmed.length) + powerOfTen;
+  if (totalDigits < MAX_SAFE_INTEGER_LENGTH) return true;
+  if (totalDigits > MAX_SAFE_INTEGER_LENGTH) return false;
+  // MAX_SAFE_INTEGER は末尾が非ゼロのため、右側を 0 埋めした比較は trimmed との直接比較と一致する。
+  return trimmed <= MAX_SAFE_INTEGER_DIGITS;
+}
 
 function decodeUtf8(bytes: Uint8Array): DecodeResult {
   try {
-    return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+    // YAML 1.2.2 §5.4 に従い、CRLF と単独 CR をすべて LF へ正規化してから解析する。
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n?/g, '\n');
+    return { ok: true, text };
   } catch {
     return { ok: false, line: null, message: 'UTF-8 として解釈できないバイト列が含まれています' };
   }
@@ -76,35 +117,37 @@ function escapePointerSegment(segment: string): string {
   return segment.replaceAll('~', '~0').replaceAll('/', '~1');
 }
 
-function findDirectiveLine(text: string, limitOffset: number, pattern: RegExp): number | null {
-  const preludeLines = text.slice(0, limitOffset).split(/\r?\n/);
-  for (const [index, lineText] of preludeLines.entries()) {
-    if (pattern.test(lineText)) return index + 1;
-  }
-  return null;
+function findDisallowedChar(text: string): TextYamlParseResult | null {
+  const match = DISALLOWED_YAML_CHAR.exec(text);
+  if (match === null) return null;
+  const line = text.slice(0, match.index).split('\n').length;
+  return {
+    ok: false,
+    line,
+    message: 'YAML 1.2 で許可されていない制御文字が含まれています',
+  };
 }
 
-function checkDirectives(
-  text: string,
-  limitOffset: number,
-  directives: Document.Parsed['directives'],
+function findForbiddenDirective(
+  tokens: readonly CST.Token[],
+  lineCounter: LineCounter,
 ): TextYamlParseResult | null {
-  if (directives.yaml.explicit === true) {
-    return {
-      ok: false,
-      line: findDirectiveLine(text, limitOffset, YAML_DIRECTIVE_LINE) ?? 1,
-      message: '%YAML ディレクティブは許可されていません',
-    };
-  }
-  // %TAG !! tag:yaml.org,2002: のような既定ハンドルの再定義は directives.tags に差分が残らないため、
-  // 文書開始前の行を直接走査して検出する。
-  const tagLine = findDirectiveLine(text, limitOffset, TAG_DIRECTIVE_LINE);
-  if (tagLine !== null) {
-    return {
-      ok: false,
-      line: tagLine,
-      message: '%TAG ディレクティブは許可されていません',
-    };
+  for (const token of tokens) {
+    if (token.type !== 'directive') continue;
+    if (YAML_DIRECTIVE.test(token.source)) {
+      return {
+        ok: false,
+        line: offsetToLine(lineCounter, token.offset),
+        message: '%YAML ディレクティブは許可されていません',
+      };
+    }
+    if (TAG_DIRECTIVE.test(token.source)) {
+      return {
+        ok: false,
+        line: offsetToLine(lineCounter, token.offset),
+        message: '%TAG ディレクティブは許可されていません',
+      };
+    }
   }
   return null;
 }
@@ -145,7 +188,7 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
   }
   if (isAlias(node)) {
     const aliasLine = nodeLine(node, ctx.lineCounter);
-    // parseAllDocuments が構築した Document.Parsed 内のアンカー参照先は常に ParsedNode である。
+    // Composer が構築した Document.Parsed 内のアンカー参照先は常に ParsedNode である。
     const target = node.resolve(ctx.doc) as ParsedNode | undefined;
     if (target === undefined) {
       return {
@@ -179,6 +222,13 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
     return expanded;
   }
   if (isScalar(node)) {
+    if (
+      typeof node.value === 'number' &&
+      ctx.strictInteger?.(pointer) === true &&
+      !isExactSafeIntegerSource(node.source)
+    ) {
+      return { ok: true, value: Number.NaN };
+    }
     return { ok: true, value: node.value };
   }
   if (isSeq<ParsedNode>(node)) {
@@ -237,27 +287,31 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
   }
 }
 
-function parseYamlText(text: string): TextYamlParseResult {
+function parseYamlText(
+  text: string,
+  options?: YamlParseOptions,
+): TextYamlParseResult {
+  const disallowedChar = findDisallowedChar(text);
+  if (disallowedChar !== null) return disallowedChar;
+
   const lineCounter = new LineCounter();
-  const docs = parseAllDocuments(text, {
-    lineCounter,
-    prettyErrors: false,
+  const tokens = Array.from(new Parser(lineCounter.addNewLine).parse(text));
+  const composer = new Composer({
     stringKeys: true,
     resolveKnownTags: false,
   });
+  const docs = Array.from(composer.compose(tokens));
 
-  if ('empty' in docs) {
-    const directiveFailure = checkDirectives(text, text.length, docs.directives);
+  if (docs.length === 0) {
+    const directiveFailure = findForbiddenDirective(tokens, lineCounter);
     if (directiveFailure !== null) return directiveFailure;
-    const issue = firstYamlIssue(docs.errors, docs.warnings, lineCounter);
+    const streamInfo = composer.streamInfo();
+    const issue = firstYamlIssue(streamInfo.errors, streamInfo.warnings, lineCounter);
     if (issue !== null) return issue;
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
   const [doc, secondDoc] = docs;
-  if (doc === undefined) {
-    return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
-  }
   if (secondDoc !== undefined) {
     return {
       ok: false,
@@ -266,23 +320,24 @@ function parseYamlText(text: string): TextYamlParseResult {
     };
   }
 
-  const directiveFailure = checkDirectives(text, doc.range[0], doc.directives);
+  const directiveFailure = findForbiddenDirective(tokens, lineCounter);
   if (directiveFailure !== null) return directiveFailure;
 
-  const issue = firstYamlIssue(doc.errors, doc.warnings, lineCounter);
+  const issue = firstYamlIssue(doc!.errors, doc!.warnings, lineCounter);
   if (issue !== null) return issue;
 
-  if (doc.contents === null || isEmptyScalar(doc.contents)) {
+  if (doc!.contents === null || isEmptyScalar(doc!.contents)) {
     return { ok: false, line: 1, message: EMPTY_YAML_MESSAGE };
   }
 
   const lines = new Map<string, number>();
-  lines.set('', nodeLine(doc.contents, lineCounter));
+  lines.set('', nodeLine(doc!.contents, lineCounter));
 
-  const walkResult = walkNode(doc.contents, '', {
-    doc,
+  const walkResult = walkNode(doc!.contents, '', {
+    doc: doc!,
     lineCounter,
     lines,
+    strictInteger: options?.strictInteger,
     activeAnchors: new Set<ParsedNode>(),
     aliasExpansions: 0,
     rootAliasLine: null,
@@ -298,13 +353,16 @@ function parseYamlText(text: string): TextYamlParseResult {
   };
 }
 
-export function parseYamlBytes(bytes: Uint8Array): YamlParseResult {
+export function parseYamlBytes(bytes: Uint8Array, options?: YamlParseOptions): YamlParseResult {
   const decoded = decodeUtf8(bytes);
   if (!decoded.ok) return decoded;
-  return parseYamlText(decoded.text);
+  return parseYamlText(decoded.text, options);
 }
 
-export function parseFrontmatterBytes(bytes: Uint8Array): YamlParseResult {
+export function parseFrontmatterBytes(
+  bytes: Uint8Array,
+  options?: YamlParseOptions,
+): YamlParseResult {
   const decoded = decodeUtf8(bytes);
   if (!decoded.ok) return decoded;
 
@@ -333,7 +391,7 @@ export function parseFrontmatterBytes(bytes: Uint8Array): YamlParseResult {
     frontmatterText = rest.slice(0, closeMatch.index);
   }
 
-  const parsed = parseYamlText(frontmatterText);
+  const parsed = parseYamlText(frontmatterText, options);
   if (!parsed.ok) {
     return {
       ok: false,
