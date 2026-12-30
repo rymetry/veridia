@@ -14,7 +14,6 @@ import {
 
 export type YamlDocument = {
   readonly value: unknown;
-  /** RFC 6901 JSON Pointer（"" または "/a/0/b"）から 1 始まりの行番号への対応表。 */
   readonly lines: ReadonlyMap<string, number>;
 };
 
@@ -43,7 +42,6 @@ type WalkContext = {
   rootAliasLine: number | null;
 };
 
-/** 指数展開によるリソース枯渇（Billion Laughs）を防ぐためのエイリアス展開上限。 */
 const MAX_ALIAS_EXPANSIONS = 100;
 const EMPTY_YAML_MESSAGE = 'YAML ファイルが空です';
 
@@ -75,7 +73,6 @@ function nodeLine(node: ParsedNode, lineCounter: LineCounter): number {
 }
 
 function escapePointerSegment(segment: string): string {
-  // RFC 6901: ~ を先にエスケープしないと、/ から変換した ~1 の ~ が二重に置換される。
   return segment.replaceAll('~', '~0').replaceAll('/', '~1');
 }
 
@@ -242,7 +239,6 @@ function walkNode(node: ParsedNode | null, pointer: string, ctx: WalkContext): W
 
 function parseYamlText(text: string): TextYamlParseResult {
   const lineCounter = new LineCounter();
-  // strict: true / uniqueKeys: true / schema: 'core' は yaml の既定値に従う。
   const docs = parseAllDocuments(text, {
     lineCounter,
     prettyErrors: false,

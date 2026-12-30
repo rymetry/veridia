@@ -366,7 +366,6 @@ function parseDesignModes(
       continue;
     }
     if (!isDesignMode(mode)) {
-      // 設計モードの拒否規則に従い、未知のモードは最初に当たった unknown_design_mode のみを報告する。
       problems.push({
         code: 'unknown_design_mode',
         pointer: joinPointer([...basePath, 'mode']),

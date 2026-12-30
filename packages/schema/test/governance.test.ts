@@ -29,7 +29,6 @@ const MODE_SUBSETS: readonly (readonly DesignMode[])[] = [
   ['formal-z3-mr', 'structured-model', 'exploratory-sbtm'],
 ];
 
-// Issue #6 の4軸独立判定仕様から独立に導出した期待表。
 function expectedGovernance(
   tailoring: TailoringProfile,
   modes: readonly DesignMode[],
@@ -54,7 +53,6 @@ function expectedGovernance(
   return { combined, proof, audit, defeaters };
 }
 
-// Issue #6 の Tailoring 制約から独立に導出した期待違反表。
 function expectedTailoringViolations(
   tailoring: TailoringProfile,
   modes: readonly DesignMode[],
@@ -247,7 +245,6 @@ describe('4-axis independent governance and Tailoring constraints', () => {
       }),
     ).toEqual(['light_brief_with_high_risk']);
 
-    // 許されない組み合わせでも4軸は答えを返す。
     expect(allowsCombinedApproval({ tailoring: 'light-brief', requirements })).toBe(false);
     expect(requiresProof({ tailoring: 'light-brief', designModes: [], gate: 'gate2' })).toBe(false);
     expect(

@@ -13,7 +13,6 @@ import {
   type OdcClassification,
 } from '../src/index.ts';
 
-// Issue #6 の許可遷移表から独立に書き起こした 18 遷移。
 const ALLOWED_EDGES = new Set<string>([
   'new->triaged',
   'new->confirmed',

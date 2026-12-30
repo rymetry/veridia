@@ -273,7 +273,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       expect(Object.hasOwn(omittedLevel.value.requirements[0]!.risk, 'level')).toBe(false);
     }
 
-    // Low を High に引き上げた場合も light-brief は拒否され、title の誤りがあっても隠されない
     const promotedInLightBrief = parsePlan({
       schemaVersion: SCHEMA_VERSION,
       featureId: 'FEAT-light',
@@ -296,7 +295,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ]);
     }
 
-    // impact 5 x probability 2 は安全弁により High なので Medium 指定は拒否
     const safeguardViolation = parsePlan({
       schemaVersion: SCHEMA_VERSION,
       featureId: 'FEAT-safe',
@@ -318,7 +316,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ]);
     }
 
-    // 算出値が Medium のときに Low へ格下げしても High 扱いにはしない
     const mediumDowngradeInLightBrief = parsePlan({
       schemaVersion: SCHEMA_VERSION,
       featureId: 'FEAT-light-medium',
@@ -344,7 +341,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ],
     });
 
-    // 明示的に Low を指定した light-brief は受理される
     expect(
       parsePlan({
         schemaVersion: SCHEMA_VERSION,
@@ -362,7 +358,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       }).ok,
     ).toBe(true);
 
-    // level 省略でも算出値が High なら light-brief を拒否する
     expect(
       parsePlan({
         schemaVersion: SCHEMA_VERSION,
@@ -389,7 +384,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ],
     });
 
-    // level が不正値でも算出値が High なら light_brief_with_high_risk を併せて検出し、Low なら出さない
     const invalidLevelStillCatchesLightBrief = parsePlan({
       schemaVersion: SCHEMA_VERSION,
       featureId: 'FEAT-light-invalid-level',
@@ -435,7 +429,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ).toEqual([{ code: 'invalid_value', pointer: '/requirements/0/risk/level' }]);
     }
 
-    // requirement や risk がオブジェクトでない場合もクラッシュせずスキーマ検証エラーだけを返す
     const malformedRequirements = parsePlan({
       schemaVersion: SCHEMA_VERSION,
       featureId: 'FEAT-malformed-reqs',
@@ -710,7 +703,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
   });
 
   test('validates designModes externalCharter misuse, inline/external conflicts, and reference priority rules', () => {
-    // externalCharter on formal-z3-mr / structured-model
     const onNonExploratory = parseDesign({
       schemaVersion: SCHEMA_VERSION,
       designModes: [
@@ -734,7 +726,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ],
     });
 
-    // formal-z3-mr with externalCharter paired with each inline field individually also validates inline fields
     expect(
       parseDesign({
         schemaVersion: SCHEMA_VERSION,
@@ -817,7 +808,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ],
     });
 
-    // externalCharter combined with id/requirements/risks on exploratory-sbtm
     const combinedExternalInline = parseDesign({
       schemaVersion: SCHEMA_VERSION,
       designModes: [
@@ -851,7 +841,6 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       ],
     });
 
-    // exploratory-sbtm with neither id nor externalCharter, and externalCharter ref priority
     const charterPriority = parseDesign({
       schemaVersion: SCHEMA_VERSION,
       designModes: [

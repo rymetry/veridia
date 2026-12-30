@@ -432,7 +432,6 @@ function collectDefinitions(loaded: LoadedWorkspace, diagnostics: Diagnostic[]):
         if (isPlainRecord(entry) && typeof entry.id === 'string' && isValidId(entry.id, 'requirement')) {
           const pointer = joinPointer(['requirements', index, 'id']);
           if (register(entry.id, 'requirement', ownerFeatureId, doc, pointer)) {
-            // 要求が重複していないときだけ派生リスク識別子を登録し、重複報告が二重になるのを防ぐ。
             register(riskIdFor(entry.id), 'risk', ownerFeatureId, doc, pointer);
           }
         }

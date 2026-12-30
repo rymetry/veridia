@@ -581,7 +581,6 @@ describe('parseYamlBytes: rejections', () => {
     ].join('\n');
 
     const result = parseYamlBytes(toBytes(yaml));
-    // b で 9 回、c で 9 * (1 + 9) = 90 回（累計 99 回）展開され、d の先頭展開で上限 100 を超える。
     expect(result).toEqual({
       ok: false,
       line: 4,
@@ -599,8 +598,6 @@ describe('parseYamlBytes: rejections', () => {
     ].join('\n');
 
     const result = parseYamlBytes(toBytes(yaml));
-    // b で 10 回、c で 8 * (1 + 10) = 88 回（累計 98 回）。
-    // d（4 行目）の *c が 99 回目、内部の *b（3 行目）が 100 回目、*a（2 行目）が 101 回目で上限超過。
     expect(result).toEqual({
       ok: false,
       line: 4,

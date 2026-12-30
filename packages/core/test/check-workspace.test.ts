@@ -703,7 +703,6 @@ describe('checkWorkspace: design modes, undeclared models, and tailoring', () =>
       },
     ]);
 
-    // When inline exploratory-sbtm IS declared and exploratoryCharters is {}, report design_model_missing (not undeclared_design_model)
     const emptyMapWithDeclaredInline = await checkWorkspace(
       memoryReader({
         'qa/project.yaml': VALID_PROJECT,
@@ -950,7 +949,6 @@ describe('checkWorkspace: design modes, undeclared models, and tailoring', () =>
       },
     ]);
 
-    // External charter referencing an undefined feature emits undefined_reference only (no undeclared_design_model)
     const missingFeatureCharter = await checkWorkspace(
       memoryReader({
         'qa/project.yaml': VALID_PROJECT,
@@ -2364,7 +2362,6 @@ describe('checkWorkspace: duplicate IDs and case sensitivity', () => {
       },
     ]);
 
-    // Also verify duplicate EXIT-*, MODEL-*, DEF-*, Q-*, INC-*, GATE1-*, BUG-* IDs
     const otherDuplicates = await checkWorkspace(
       memoryReader({
         'qa/project.yaml': [
@@ -2681,7 +2678,6 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       { code: 'unexpected_file', path: 'qa/questions/q-lower.yaml', line: null, pointer: '' },
     ]);
 
-    // Pattern-failing uppercase name does not block valid lowercase file
     const upperInvalidLowerValid = await checkWorkspace(
       memoryReader({
         'qa/project.yaml': VALID_PROJECT,
@@ -2769,7 +2765,6 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       { code: 'invalid_value', path: 'qa/questions/Q-ref.yaml', line: 1, pointer: '/rationale' },
     ]);
 
-    // Contrast: schemaVersion: 2 does NOT expose its IDs
     const wrongVersion = await checkWorkspace(
       memoryReader({
         'qa/project.yaml': VALID_PROJECT,
@@ -2834,7 +2829,6 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       { code: 'unknown_key', path: 'qa/features/z.yaml', line: 10, pointer: '/unknownLine10' },
     ]);
 
-    // Explicitly verify line: null sorts before line: 1 on the same path, and line 2 before line 10
     const samePathNullAndLine = await checkWorkspace(
       memoryReader(
         {
@@ -2932,7 +2926,6 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       { code: 'duplicate_id', path: 'qa/features/c.yaml', line: 8, pointer: '/requirements/0/id' },
     ]);
 
-    // Direction 1: unexpected (line: null) emitted before invalid_value (line: 1, pointer: '')
     const nullBeforeLine1 = await checkWorkspace(
       memoryReader(
         {
@@ -2949,7 +2942,6 @@ describe('checkWorkspace: filenames, YAML syntax, malformed files, and sorting',
       { code: 'invalid_value', path: 'qa/features/scalar.yaml', line: 1, pointer: '' },
     ]);
 
-    // Direction 2: invalid_value (line: 1, pointer: '') emitted before unexpected_file (line: null)
     const duplicateListedReader: ArtifactReader = {
       async read(path) {
         if (path === 'qa/project.yaml') return { path, bytes: Buffer.from(VALID_PROJECT, 'utf8') };

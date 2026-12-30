@@ -10,7 +10,6 @@ import {
   type RiskScore,
 } from '../src/index.ts';
 
-// Issue #6 の規定表から独立に書き起こした 5×5 の算出結果。
 const EXPECTED_COMPUTED_LEVEL: Readonly<Record<RiskScore, Readonly<Record<RiskScore, RiskLevel>>>> =
   {
     1: { 1: 'Low', 2: 'Low', 3: 'Low', 4: 'Low', 5: 'Low' },
@@ -94,7 +93,6 @@ describe('risk scoring and Asymmetric Risk Safeguard', () => {
     }
 
     expect(count).toBe(100);
-    // Low 10組×0拒否 + Medium 6組×1拒否 + High 9組×2拒否 = 24拒否, 76受理
     expect(rejected).toBe(24);
     expect(accepted).toBe(76);
   });

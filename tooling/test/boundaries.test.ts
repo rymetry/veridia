@@ -157,7 +157,6 @@ test('imports outside the allow table are rejected', () => {
     'core/src/util-leak.ts': "import 'node:util';",
     'cli/src/files.ts': "import 'node:fs/promises';",
     'cli/src/files-sync.ts': "import 'node:fs';",
-    // 表にない外部ライブラリ。
     'schema/src/bad-lib.ts': "import 'yaml';",
     'core/src/bad-lib.ts': "import 'zod';\nimport 'zod/mini';",
     'cli/src/bad-lib.ts': "import 'yaml';",
