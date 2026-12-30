@@ -287,7 +287,7 @@ function update(path: string, session: Session): readonly FileFacts[] | undefine
     return commit(db, session, cache);
   } catch (error) {
     const code = sqliteCode(error);
-    if (code === 11 || code === 26 || error instanceof UnsafeIndexInteger) return undefined;
+    if (code === 11 || code === 26 || error instanceof InvalidIndexValue) return undefined;
     throw error;
   } finally {
     db.close();
@@ -421,7 +421,7 @@ function validSchema(db: DatabaseSync): boolean {
   if (expected.size !== 0) return false;
   if (db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok') return false;
   if (db.prepare('SELECT 1 AS broken FROM pragma_foreign_key_check LIMIT 1').get()) return false;
-  const meta = db.prepare('SELECT key, value FROM meta').all();
+  const meta = readRows(selectRows(db, 'meta'));
   return meta.length === 1 && meta[0]?.key === 'EXTRACTOR_VERSION' && meta[0].value === EXTRACTOR_VERSION;
 }
 
@@ -499,7 +499,17 @@ function commit(
 
 type Row = Record<string, SQLOutputValue>;
 
-class UnsafeIndexInteger extends Error {}
+class InvalidIndexValue extends Error {}
+
+// Node 22.13.0 の TEXT は NUL 以降を失い、不正な UTF-8 も置換文字に変わる。
+// 正規 DDL と照合済みの列を保存順に読み、元のバイト列と照合する。
+function selectRows(db: DatabaseSync, table: string, clause = ''): StatementSync {
+  const columns = db.prepare('SELECT name, type FROM pragma_table_info(?) ORDER BY cid').all(table);
+  const projection = columns.map(({ name, type }) =>
+    type === 'TEXT' ? `CAST(${name} AS BLOB) AS ${name}` : name,
+  );
+  return db.prepare(`SELECT ${projection.join(', ')} FROM ${table} ${clause}`);
+}
 
 function readRows(statement: StatementSync, ...args: SQLOutputValue[]): Row[] {
   statement.setReadBigInts(true);
@@ -508,8 +518,12 @@ function readRows(statement: StatementSync, ...args: SQLOutputValue[]): Row[] {
     for (const [key, value] of Object.entries(row)) {
       if (typeof value === 'bigint') {
         const n = Number(value);
-        if (!Number.isSafeInteger(n)) throw new UnsafeIndexInteger();
+        if (!Number.isSafeInteger(n)) throw new InvalidIndexValue();
         row[key] = n;
+      } else if (value instanceof Uint8Array) {
+        const text = Buffer.from(value).toString('utf8');
+        if (!Buffer.from(text).equals(value)) throw new InvalidIndexValue();
+        row[key] = text;
       }
     }
   }
@@ -518,9 +532,9 @@ function readRows(statement: StatementSync, ...args: SQLOutputValue[]): Row[] {
 
 function load(db: DatabaseSync): ReadonlyMap<string, FileFacts> | undefined {
   if (!validSchema(db)) return undefined;
-  const files = readRows(db.prepare('SELECT * FROM files'));
-  const byPath = db.prepare('SELECT * FROM definitions WHERE path = ? ORDER BY ordinal');
-  const bySource = db.prepare('SELECT * FROM trace_edges WHERE source_path = ? ORDER BY ordinal');
+  const files = readRows(selectRows(db, 'files'));
+  const byPath = selectRows(db, 'definitions', 'WHERE path = ? ORDER BY ordinal');
+  const bySource = selectRows(db, 'trace_edges', 'WHERE source_path = ? ORDER BY ordinal');
   const cache = new Map<string, FileFacts>();
   for (const { seal_sha256, ...file } of files) {
     const definitions = readRows(byPath, file.path!);
