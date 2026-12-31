@@ -1,0 +1,235 @@
+import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join, parse } from 'node:path';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { resolveSolver } from '../src/resolve-solver.ts';
+import { parseSolverConfig } from '../src/solver-paths.ts';
+import type { SolverEnvironment } from '../src/types.ts';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, lstat: vi.fn(fs.lstat), readdir: vi.fn(fs.readdir) };
+});
+const os = vi.hoisted(() => ({ platform: process.platform }));
+vi.mock('node:process', async (original) => ({
+  ...await original<typeof import('node:process')>(),
+  get platform() { return os.platform; },
+}));
+
+const native = process.platform === 'win32' ? 'z3.exe' : 'z3';
+const noNative = { stage: 'native', source: 'path', status: 'not_found' };
+const noWorkspace = { stage: 'workspace', source: 'workspace', status: 'not_found' };
+const noCache = { stage: 'cache', source: 'cache-wasm', status: 'not_found' };
+const pkg = { name: 'z3-solver', version: '1.23.4', main: 'build/node.js' };
+let cwd: string;
+let root: string;
+let directory: string;
+let cache: string;
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'resolve-')));
+  cwd = join(root, 'src', 'nested');
+  directory = join(root, 'node_modules', 'z3-solver');
+  cache = join(root, 'cache');
+  await mkdir(cwd, { recursive: true });
+});
+
+afterEach(() => {
+  os.platform = process.platform;
+  vi.mocked(lstat).mockReset();
+  vi.mocked(readdir).mockReset();
+});
+
+function resolve(env: SolverEnvironment = {}) {
+  const config = parseSolverConfig({ VERIDIA_CACHE_DIR: cache, ...env }, process.platform);
+  if (!config.ok) throw new Error(config.message);
+  return resolveSolver(cwd, config);
+}
+
+async function workspace() {
+  await mkdir(join(directory, 'build'), { recursive: true });
+  await writeFile(join(directory, 'package.json'), JSON.stringify(pkg));
+  await writeFile(join(directory, pkg.main), 'throw new Error("must not execute");');
+  await writeFile(join(directory, 'build', 'z3-built.wasm'), 'bad wasm');
+}
+
+test('stops the workspace search after a miss at the filesystem root', async () => {
+  cwd = parse(root).root;
+  vi.mocked(lstat)
+    .mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+    .mockRejectedValue(Object.assign(new Error('EIO'), { code: 'EIO' }));
+  expect(await resolve({ VERIDIA_CACHE_DIR: undefined })).toStrictEqual({
+    ok: true, solver: null, attempts: [noNative, noWorkspace, noCache],
+  });
+});
+
+test('reports unreadable search locations and does not select a higher workspace', async () => {
+  await workspace();
+  vi.mocked(lstat).mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+  vi.mocked(readdir).mockRejectedValueOnce(Object.assign(new Error('EIO'), { code: 'EIO' }));
+  expect(await resolve()).toStrictEqual({
+    ok: true, solver: null, attempts: [
+      noNative,
+      {
+        stage: 'workspace', source: 'workspace', status: 'unusable',
+        location: join(cwd, 'node_modules', 'z3-solver'), reason: 'Error: EACCES',
+      },
+      {
+        stage: 'cache', source: 'cache-wasm', status: 'unusable',
+        location: join(cache, 'solver', 'generations'), reason: 'Error: EIO',
+      },
+    ],
+  });
+});
+
+test('checks only published generation names in descending order and rejects linked metadata', async () => {
+  const generations = join(cache, 'solver', 'generations');
+  await mkdir(generations, { recursive: true });
+  const prefix = 'v4.15.4-416a479e4bd1-';
+  const uuid = '12345678-1234-4000-8000-123456789abc';
+  const lower = prefix + uuid;
+  const higher = prefix + 'b' + uuid.slice(1);
+  const outside = join(root, 'outside');
+  await mkdir(outside);
+  await symlink(outside, join(generations, higher), 'junction');
+  await mkdir(join(generations, lower));
+  await symlink(outside, join(generations, lower, 'ready.json'), 'junction');
+  const entries: (path: string) => Promise<string[]> = readdir;
+  vi.mocked(entries).mockResolvedValueOnce([
+    higher, prefix + 'x' + uuid, lower + '.tmp', 'v4.15.3-416a479e4bd1-' + uuid, lower,
+  ]);
+  expect(await resolve()).toStrictEqual({
+    ok: true, solver: null,
+    attempts: [noNative, noWorkspace, ...[higher, lower].map((name) => ({
+      stage: 'cache', source: 'cache-wasm', status: 'unusable',
+      location: join(generations, name), reason: expect.stringContaining('ready.json が不正'),
+    }))],
+  });
+});
+
+test('reads only injected absolute search paths and creates nothing on a miss', async () => {
+  await writeFile(join(cwd, native), '', { mode: 0o755 });
+  const before = await readdir(root, { recursive: true });
+  const missing = { ok: true, solver: null, attempts: [noNative, noWorkspace, noCache] };
+  expect(await resolve({ Path: ['.', 'bin', '', join(root, 'missing')].join(delimiter) }))
+    .toStrictEqual(missing);
+  expect(await resolve({ VERIDIA_CACHE_DIR: undefined })).toStrictEqual(missing);
+  expect(await readdir(root, { recursive: true })).toStrictEqual(before);
+});
+
+test('selects only the explicit binary, otherwise the first executable before WASM', async () => {
+  await workspace();
+  const paths = ['directory', 'first', 'second'].map((name) => join(root, name));
+  for (const path of paths) await mkdir(path);
+  await mkdir(join(root, 'directory', native));
+  const first = join(root, 'first', native);
+  const second = join(root, 'second', native);
+  for (const path of [first, second]) await writeFile(path, '', { mode: 0o755 });
+  const PATH = paths.join(delimiter);
+  for (const [env, source, location] of [
+    [{ PATH }, 'path', first],
+    [{ PATH, VERIDIA_Z3_PATH: second }, 'env', second],
+  ] as const) {
+    expect(await resolve(env)).toStrictEqual({
+      ok: true, solver: { stage: 'native', source, location, kind: 'native', version: null },
+      attempts: [{ stage: 'native', source, location, status: 'selected' }],
+    });
+  }
+  const invalid = [join(root, 'missing'), join(root, 'directory', native)];
+  if (process.platform !== 'win32') {
+    await chmod(first, 0o644);
+    invalid.push(first);
+    expect(await resolve({ PATH })).toMatchObject({ solver: { source: 'path', location: second } });
+  }
+  for (const path of invalid) {
+    expect(await resolve({ PATH, VERIDIA_Z3_PATH: path })).toStrictEqual({
+      ok: false, code: 'SOLVER_CONFIG_INVALID', variable: 'VERIDIA_Z3_PATH',
+      externalPath: path, message: expect.stringContaining('実行'),
+    });
+  }
+});
+
+test('selects z3.exe without checking POSIX execution bits on Windows', async () => {
+  os.platform = 'win32';
+  const location = join(cwd, 'z3.exe');
+  await writeFile(location, '', { mode: 0o644 });
+  await writeFile(join(cwd, 'z3'), '', { mode: 0o755 });
+  expect(await resolve({ PATH: cwd })).toStrictEqual({
+    ok: true, solver: { stage: 'native', source: 'path', kind: 'native', location, version: null },
+    attempts: [{ stage: 'native', source: 'path', status: 'selected', location }],
+  });
+});
+
+test('examines the nearest workspace package without executing its entry', async () => {
+  await workspace();
+  const location = join(directory, pkg.main);
+  expect(await resolve()).toStrictEqual({
+    ok: true,
+    solver: {
+      stage: 'workspace', source: 'workspace', kind: 'wasm',
+      location, version: null, packageVersion: pkg.version,
+    },
+    attempts: [noNative, { stage: 'workspace', source: 'workspace', status: 'selected', location }],
+  });
+  const nearer = join(cwd, 'node_modules', 'z3-solver');
+  await mkdir(nearer, { recursive: true });
+  expect(await resolve()).toMatchObject({
+    solver: null,
+    attempts: [noNative, { stage: 'workspace', status: 'unusable', location: nearer }, noCache],
+  });
+});
+
+test.each(['node.cjs', 'node.mjs', 'node.js.bak', 'node.xjs'])(
+  'checks the entire JavaScript entry extension for %s',
+  async (name) => {
+    await workspace();
+    const main = `build/${name}`;
+    const location = join(directory, main);
+    await writeFile(location, '');
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ ...pkg, main }));
+    if (name === 'node.cjs' || name === 'node.mjs') {
+      expect(await resolve()).toMatchObject({ solver: { location, stage: 'workspace' } });
+    } else {
+      expect(await resolve()).toMatchObject({
+        solver: null,
+        attempts: [noNative, { status: 'unusable', reason: expect.stringContaining('package.json') }, noCache],
+      });
+    }
+  },
+);
+
+test.each([
+  ['missing manifest', null, 'ENOENT'],
+  ['malformed manifest', '{', 'SyntaxError'],
+  ['null manifest', 'null', 'package.json'],
+  ['wrong package', JSON.stringify({ ...pkg, name: 'other' }), 'package.json'],
+  ['blank version', JSON.stringify({ ...pkg, version: ' ' }), 'package.json'],
+  ['numeric version', JSON.stringify({ ...pkg, version: 42 }), 'package.json'],
+  ['missing entry', JSON.stringify({ ...pkg, main: 'absent.js' }), 'ENOENT'],
+  ['missing main', JSON.stringify({ ...pkg, main: undefined }), 'package.json'],
+  ['non-JS entry', JSON.stringify({ ...pkg, main: 'build/z3-built.wasm' }), 'package.json'],
+  ['outside entry', JSON.stringify({ ...pkg, main: '../../foreign.js' }), 'パッケージ内'],
+  ['directory entry', JSON.stringify({ ...pkg, main: 'build/folder.js' }), '通常ファイル'],
+  ['linked directory', JSON.stringify({ ...pkg, main: 'linked/foreign.js' }), 'パッケージ内'],
+  ['missing wasm', JSON.stringify(pkg), 'WASM'],
+  ['directory wasm', JSON.stringify(pkg), 'WASM'],
+] as const)('reports an unusable workspace package on %s', async (kind, content, reason) => {
+  await workspace();
+  const manifest = join(directory, 'package.json');
+  const wasm = join(directory, 'build', 'z3-built.wasm');
+  if (content === null) await rm(manifest);
+  else await writeFile(manifest, content);
+  await writeFile(join(root, 'foreign.js'), '');
+  await writeFile(join(root, 'outside.wasm'), '');
+  await mkdir(join(directory, 'build', 'folder.js'));
+  if (kind === 'linked directory') await symlink(root, join(directory, 'linked'), 'junction');
+  if (kind === 'missing wasm' || kind === 'directory wasm') await rm(wasm);
+  if (kind === 'directory wasm') await mkdir(wasm);
+  expect(await resolve()).toStrictEqual({
+    ok: true, solver: null, attempts: [
+      noNative,
+      { stage: 'workspace', source: 'workspace', status: 'unusable', location: directory, reason: expect.stringContaining(reason) },
+      noCache,
+    ],
+  });
+});
