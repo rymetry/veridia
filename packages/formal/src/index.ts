@@ -1,1 +1,20 @@
-export {};
+export { setupSolver } from './setup-solver.ts';
+export type {
+  SolverEnvironment,
+  SolverKind,
+  SolverStage,
+  SolverSource,
+  SolverErrorReason,
+  ConfirmedSolverErrorReason,
+  SolverCandidateInfo,
+  VerifiedSolverInfo,
+  SolverStageAttempt,
+  SetupSolverStatus,
+  CacheAction,
+  SetupSolverReport,
+  SolverConfigInvalid,
+  SolverSetupFailed,
+  SetupSolverResult,
+  CacheWritePolicy,
+  SetupSolverOptions,
+} from './types.ts';

@@ -15,7 +15,27 @@ export const SOURCE_FILE = /^([a-z0-9-]+\/)*[a-z0-9-]+\.ts$/;
 /** @type {Readonly<Record<string, PackageRule>>} パッケージごとの許可表。ここにない読み込みは、すべて拒否する。 */
 export const PACKAGE_RULES = {
   schema: { packages: [], modules: [], libraries: ['zod'] },
-  formal: { packages: ['schema'], modules: [], libraries: [] },
+  formal: {
+    packages: ['schema'],
+    modules: ['node:crypto', 'node:path', 'node:url'],
+    libraries: [],
+    files: {
+      'resolve-solver.ts': ['node:fs/promises', 'node:process'],
+      'solver-process.ts': [
+        'node:child_process',
+        'node:perf_hooks',
+        'node:process',
+        'node:timers',
+      ],
+      'solver-archives.ts': ['node:zlib'],
+      'solver-cache.ts': [
+        'node:fs/promises',
+        'node:https',
+        'node:perf_hooks',
+        'node:timers',
+      ],
+    },
+  },
   core: {
     packages: ['schema', 'formal'],
     modules: ['node:crypto', 'node:path'],

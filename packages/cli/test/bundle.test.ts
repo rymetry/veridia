@@ -227,7 +227,7 @@ test('the bundle exits with 2 for a usage error', async () => {
   expect({ status, stdout, stderr }).toEqual({
     status: 2,
     stdout: '',
-    stderr: 'USAGE: 使い方: veridia init|check|status [--json]\n',
+    stderr: 'USAGE: 使い方: veridia init|check|status|setup-solver [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
 });
@@ -664,3 +664,20 @@ test.skipIf(process.platform === 'win32').each([
     expect(await readFile(join(cwd, 'output'))).toHaveLength(1024);
   },
 );
+
+test.each(['native', 'wasm'])('the built CLI verifies real %s Z3 without installation', async (kind) => {
+  const cwd = kind === 'native' ? await emptyWorkspace() : fileURLToPath(new URL('../../../', import.meta.url));
+  const result = spawnSync(process.execPath, [bundle, 'setup-solver', '--json'], {
+    cwd, encoding: 'utf8', timeout: 25_000,
+    env: { SystemRoot, PATH: kind === 'native' ? PATH : '', TMPDIR: await emptyWorkspace(),
+      VERIDIA_SOLVER_TIMEOUT_MS: '20000', VERIDIA_SOLVER_INSTALL: '0' },
+  });
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+  expect(parseLine(result.stdout)).toMatchObject({
+    ok: true, command: 'setup-solver', data: {
+      status: 'ready', solver: { kind, version: expect.stringMatching(/^\d+\./) },
+      smoke: { passed: true }, cache: { action: 'not_needed' },
+    },
+  });
+});
