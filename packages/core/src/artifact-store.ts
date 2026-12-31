@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join, parse, posix, relative, sep } from 'node:path';
+import { basename, dirname, join, parse, posix, relative, resolve, sep } from 'node:path';
 import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
 import { TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
@@ -45,6 +45,17 @@ export interface InitialStore extends ArtifactStore {
     changeSet: ChangeSet,
     directories?: readonly ArtifactDirectory[],
   ): Promise<readonly ManagedPath[]>;
+}
+
+/** 明示された入力ファイルは管理対象の成果物に限らない。 */
+export async function readInputFile(cwd: string, path: string): Promise<Uint8Array> {
+  try {
+    const bytes = await nodeFileOps.read(resolve(cwd, path));
+    if (bytes !== undefined) return bytes;
+  } catch (cause) {
+    throw new OperationError('READ_FAILED', '入力ファイルを読み取れませんでした。', {}, { cause });
+  }
+  throw new OperationError('READ_FAILED', '入力ファイルが見つかりません。');
 }
 
 export async function openArtifactReader(cwd: string): Promise<ArtifactReader> {

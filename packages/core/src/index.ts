@@ -1,6 +1,7 @@
 export {
   openArtifactReader,
   openArtifactStore,
+  readInputFile,
   type ArtifactReader,
   type ArtifactStore,
   type ChangeSet,
