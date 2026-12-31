@@ -342,3 +342,23 @@ test.each(['questions', 'incompleteness'] as const)('binds the same %s path for 
   expect(evaluateGateCandidate(changing(), now, wrong).issues).toStrictEqual([{ code: 'inputs_changed' }]);
   expect(evaluateGateDecisions({ ...changing(), decisions: [wrong] }, now).gate1.validity).toBe('stale');
 });
+
+test.each(['gate2', 'gate1+2'] as const)('does not count a shared managed file as deleted code at %s', gate => {
+  const entry = source('qa/questions/Q-answer.yaml', question);
+  const code = { path: 'src/old.yaml', bytes: entry.bytes };
+  const input = { ...snapshot, questions: [entry], watch: { ...snapshot.watch, files: [entry, code] } };
+  const decisions = gate === 'gate2' ? [approval(input, 'gate1', 1)] : [];
+  const record = approval({ ...input, decisions }, gate, 2);
+  function removed() {
+    let reads = 0;
+    const shared = { ...entry, get path() { return reads++ ? code.path : entry.path; } };
+    return { ...input, decisions, questions: [shared], watch: { ...input.watch, files: [shared] } };
+  }
+  expect(reviewedPaths(removed(), gate).matches).toStrictEqual([]);
+  const expected = {
+    decision: record, validity: 'unverified', issues: [{ code: 'baseline_changed' }],
+    monitoring: { comparison: 'drift', definition: 'unchanged' },
+  };
+  expect(evaluateGateCandidate(removed(), now, record)).toStrictEqual(expected);
+  expect(evaluateGateDecisions({ ...removed(), decisions: [...decisions, record] }, now).gate2).toStrictEqual(expected);
+});

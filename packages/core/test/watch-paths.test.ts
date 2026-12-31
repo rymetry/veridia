@@ -693,3 +693,12 @@ test('uses one file name for validation, selection and hashing', () => {
   expect(reviewWatchPaths({ ...watch, files: [entry] }, currentPaths))
     .toStrictEqual(reviewWatchPaths(watch, currentPaths));
 });
+
+test('detects repeated file objects while reading names afresh on the next call', () => {
+  let reads = 0;
+  const entry = { ...files[0]!, get path() { return reads++ ? 'src/b.ts' : 'src/a.ts'; } };
+  expect(reviewWatchPaths({ ...watch, files: [entry, entry] }, ['src/**']))
+    .toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(reviewWatchPaths({ ...watch, files: [entry] }, ['src/**']))
+    .toStrictEqual(reviewWatchPaths({ ...watch, files: [file('src/b.ts', '新')] }, ['src/**']));
+});
