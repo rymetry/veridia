@@ -1,5 +1,5 @@
 import { checkWorkspaceWithIndex, type Diagnostic, type FileCounts } from '@veridia/core';
-import type { Command } from './command.ts';
+import type { CliContext, CommandOptions, CommandResult } from './command.ts';
 import { formatWarning, sanitizeTextField } from './format-output.ts';
 
 function formatSummary(checked: FileCounts): string {
@@ -15,7 +15,10 @@ function formatDiagnostic({ path, line, code, pointer, message }: Diagnostic): s
   return `${location}\t${code}\t${sanitizeTextField(pointer)}\t${sanitizeTextField(message)}`;
 }
 
-export const checkCommand: Command = async ({ cwd, env, now }, options) => {
+export async function checkCommand(
+  { cwd, env, now }: CliContext,
+  options?: CommandOptions & { readonly scope?: string },
+): Promise<CommandResult> {
   const data = await checkWorkspaceWithIndex(cwd, { scope: options?.scope, now: now(), env });
   const { checked, diagnostics, warnings } = data;
   const lines = [
@@ -28,4 +31,4 @@ export const checkCommand: Command = async ({ cwd, env, now }, options) => {
     data,
     text: lines.join('\n'),
   };
-};
+}

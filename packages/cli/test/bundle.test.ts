@@ -1,4 +1,5 @@
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
@@ -8,7 +9,7 @@ import { build as esbuild, stop as stopEsbuild } from 'esbuild';
 import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { CLI_BUILD_OPTIONS } from '../../../build.mjs';
-import { emptyWorkspace, parseLine, repository } from './streams.ts';
+import { emptyWorkspace, parseLine, repository, snapshot } from './streams.ts';
 
 // ビルド済みの CLI を、別のプロセスとして起動する。先に pnpm build が必要。
 const bundle = fileURLToPath(new URL('../dist/veridia.mjs', import.meta.url));
@@ -229,6 +230,109 @@ test('the bundle exits with 2 for a usage error', async () => {
     stderr: 'USAGE: 使い方: veridia init|check|status [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test('the bundle rejects a repeated --json before init writes anything', async () => {
+  const cwd = await emptyWorkspace();
+  const { status, stdout, stderr } = start(cwd, '--json', 'init', '--json');
+  expect({ status, stderr }).toEqual({ status: 2, stderr: '' });
+  expect(parseLine(stdout)).toEqual({
+    ok: false, command: null,
+    error: { code: 'USAGE', message: '--json は一度だけ指定できます。', details: {} },
+  });
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test('bundled commands read without syncing and write only to declared directories', async () => {
+  const outfile = join(await emptyWorkspace(), 'commands.mjs');
+  try {
+    await esbuild({
+      ...CLI_BUILD_OPTIONS,
+      entryPoints: [fileURLToPath(new URL('./run-with-access.ts', import.meta.url))],
+      outfile,
+    });
+  } finally {
+    await stopEsbuild();
+  }
+
+  const cwd = await emptyWorkspace();
+  const run = (...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [outfile, ...args, '--json'], {
+      cwd, env, encoding: 'utf8',
+    });
+    expect(stderr).toBe('');
+    return { status, report: parseLine(stdout) };
+  };
+  expect(start(cwd, 'init').status).toBe(0);
+  const feature = join(cwd, 'qa/features/banner.yaml');
+  const prefix = 'schemaVersion: 1\nfeatureId: FEAT-banner\ntitle: ';
+  const proof = 'qa/generated/proofs/banner.proof.json';
+  await writeFile(join(cwd, proof), '{}');
+  await writeFile(feature, prefix + 'old\n');
+  const cold = await snapshot(cwd);
+  expect(run('inspect')).toEqual({
+    status: 0,
+    report: { ok: true, command: 'inspect', data: { canWrite: false, titles: ['old'] } },
+  });
+  expect(await snapshot(cwd)).toEqual(cold);
+
+  expect(start(cwd, 'status').status).toBe(0);
+  expect((await readdir(join(cwd, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+  await writeFile(feature, prefix + 'new\n');
+  const stale = await snapshot(cwd);
+  expect(run('inspect')).toEqual({
+    status: 0,
+    report: { ok: true, command: 'inspect', data: { canWrite: false, titles: ['new'] } },
+  });
+  expect(await snapshot(cwd)).toEqual(stale);
+
+  expect(run('write', proof)).toEqual({
+    status: 3,
+    report: {
+      ok: false, command: 'write',
+      error: {
+        code: 'INTERNAL', details: {},
+        message: `${proof} は、このコマンドが書いてよい場所ではありません。`,
+      },
+    },
+  });
+  expect(await snapshot(cwd)).toEqual(stale);
+  const expectWrite = async (path: string) => {
+    expect(run('write', path)).toEqual({
+      status: 0, report: { ok: true, command: 'write', data: { written: [path] } },
+    });
+    expect(await readFile(join(cwd, path), 'utf8')).toBe('updated');
+  };
+  await expectWrite('qa/generated/briefs/banner.brief.md');
+  await expectWrite('qa/generated/specs/banner.scenarios.md');
+});
+
+test.each(['check', 'status'])('the bundle creates and refreshes the index with %s', async (first) => {
+  const cwd = await emptyWorkspace();
+  expect(start(cwd, 'init').status).toBe(0);
+  const path = 'qa/features/banner.yaml';
+  const { DatabaseSync } = await import('node:sqlite');
+  const second = first === 'check' ? 'status' : 'check';
+  for (const [command, title] of [[first, 'old'], [second, 'new']] as const) {
+    const feature = `schemaVersion: 1\nfeatureId: FEAT-banner\ntitle: ${title}\n`;
+    await writeFile(join(cwd, path), feature);
+    const args = command === 'check' ? ['--scope', 'FEAT-banner'] : [];
+    const { status, stdout, stderr } = start(cwd, command, ...args, '--json');
+    expect({ status, stderr }).toEqual({ status: command === 'check' ? 1 : 0, stderr: '' });
+    expect(parseLine(stdout)).toMatchObject({
+      ok: command === 'status',
+      command,
+      data: command === 'check' ? { scope: 'FEAT-banner' } : { features: [{ title }] },
+    });
+    const db = new DatabaseSync(join(cwd, '.veridia/index.sqlite'), { readOnly: true });
+    try {
+      expect(db.prepare('SELECT sha256 FROM files WHERE path=?').get(path)).toEqual({
+        sha256: createHash('sha256').update(feature).digest('hex'),
+      });
+    } finally {
+      db.close();
+    }
+  }
 });
 
 test('the bundle suppresses only the SQLite warning while creating an index', async () => {

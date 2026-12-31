@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readFile, readlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { expect } from 'vitest';
 import type { CliContext } from '../src/index.ts';
@@ -46,4 +46,16 @@ export function contextFor(cwd: string): TestContext {
 export function parseLine(output: string): Record<string, any> {
   expect(output).toMatch(/^\{.+\}\n$/);
   return JSON.parse(output);
+}
+
+/** 同じ内容の再書込や空のロックファイルの再作成も区別する。 */
+export async function snapshot(cwd: string) {
+  const entries = await readdir(cwd, { recursive: true, withFileTypes: true });
+  return Object.fromEntries(await Promise.all(entries.map(async (entry) => {
+    const path = join(entry.parentPath, entry.name);
+    const { ino, mtimeNs } = await lstat(path, { bigint: true });
+    const bytes = entry.isFile() ? await readFile(path, 'base64') : null;
+    const target = entry.isSymbolicLink() ? await readlink(path) : null;
+    return [relative(cwd, path), { ino, mtimeNs, bytes, target }];
+  })));
 }
