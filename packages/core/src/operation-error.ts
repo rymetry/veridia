@@ -1,6 +1,7 @@
 export type ErrorCode =
   | 'USAGE'
   | 'WORKSPACE_CONFLICT'
+  | 'READ_FAILED'
   | 'WRITE_FAILED'
   | 'SQLITE_LOCK_CONFLICT'
   | 'FEATURE_NOT_FOUND';
