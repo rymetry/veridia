@@ -40,11 +40,13 @@ describe('risk and acceptance', () => {
   const allMissing = [missing, { ...missing, id: other.id }];
 
   test('never lets extra request fields suppress required evidence', () => {
-    const request = { ...input, plan: both, missingPlanWaivers: true };
+    const request = { ...input, plan: both, hashes: {} };
     expect(evaluateGatePlan(request).issues).toStrictEqual(allMissing);
+    const injected = { ...request, incompleteness: [covered], decidedAt: '2026-03-02T00:00:00Z' };
+    expect(evaluateGatePlan(injected).issues).toStrictEqual([]);
     const external = { mode: 'exploratory-sbtm', externalCharter: 'SES-out' } as const;
     const altered = { ...input, gate: 'gate2' as const, design: { ...exploration, designModes: [external],
-      exploratoryCharters: undefined }, missingCharters: 1 };
+      exploratoryCharters: undefined }, hashes: {} };
     expect(evaluateGatePlan(altered).issues).toStrictEqual([{ code: 'undefined_reference', id: 'SES-out' }]);
   });
 
@@ -147,8 +149,9 @@ describe('independent gate conditions', () => {
   const assessment: GatePlanInput = { ...input, gate: 'gate2', plan: standard, design };
 
   test('always checks design waivers on the public request', () => {
-    const request = { ...assessment, missingDesignWaivers: true };
+    const request = { ...assessment, hashes: {}, decidedAt: '2026-03-02T00:00:00Z' };
     expect(evaluateGatePlan(request).issues).toStrictEqual([missing, unresolved]);
+    expect(evaluateGatePlan({ ...request, incompleteness: [accepted] }).issues).toStrictEqual([missing]);
   });
 
   test('keeps unfinished design and defeaters out of Gate 1', () => {

@@ -1,0 +1,169 @@
+import { expect, test } from 'vitest';
+import type { DecisionRecord, WatchBaseline } from '@veridia/schema';
+import { evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot } from '../src/index.ts';
+import { allFiles, approval, both, downgrade, reviewedPaths, watched, withFeature } from './gate-approval-fixtures.ts';
+import { file, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
+
+function source<T>(path: string, value: T) {
+  return { ...file(path, JSON.stringify(value)), value };
+}
+
+function charter(id: string, requirements = ['REQ-a'], feature = plan.featureId) {
+  return source('qa/exploratory/' + id + '.md', {
+    schemaVersion: 1, id, feature, requirements, risks: requirements.map(req => 'RISK-' + req),
+  } as const);
+}
+
+const first = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+const narrowed = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [first] };
+const declared = withFeature(narrowed, {
+  designModes: [...narrowed.feature.design.designModes!, { mode: 'exploratory-sbtm', externalCharter: 'SES-out' }],
+});
+const second = approval(narrowed, 'gate1+2', 2);
+const required = [{ code: 'policy_review_required', id: first.id }];
+
+function retry(input: GateSnapshot, item: DecisionRecord, expected: typeof required) {
+  const next = withFeature({ ...input, decisions: [item, first] }, { policyReview: undefined });
+  const review = reviewGate(next, now, 'gate1');
+  expect(review.previousPlans.map(p => p.id)).toStrictEqual(expected.length ? [first.id, item.id] : [item.id]);
+  expect(review.issues).toStrictEqual(expected);
+  expect(evaluateGatePlan({ ...next, gate: 'gate1', nowMs: now }).issues).toStrictEqual(expected);
+  const result = both(next, approval(next, 'gate1', 3));
+  expect(result.issues).toStrictEqual(expected);
+  expect(result.validity).toBe(expected.length ? 'stale' : 'valid');
+  return next;
+}
+
+test('keeps a recovered undeclared charter decisive when a declared charter changes', () => {
+  const out = charter('SES-out');
+  const rogue = charter('SES-rogue');
+  const edited = { ...out, bytes: Buffer.concat([out.bytes, Buffer.from(' ')]) };
+  for (const extra of [[], [rogue]]) {
+    const input = { ...declared, charters: [out, ...extra] };
+    const record = approval(input, 'gate1+2', 2);
+    expect(both(input, record).issues).toStrictEqual(extra.length ? [{ code: 'undeclared_design_model', id: 'SES-rogue' }] : []);
+    const next = { ...input, decisions: [first, record], charters: [edited, ...extra] };
+    expect(reviewGate(next, now, 'gate1').previousPlans).toStrictEqual(extra.length ? [first, record] : [record]);
+    expect(reviewedPaths(next).matches).toStrictEqual(extra.length ? allFiles : ['src/a.ts']);
+  }
+});
+
+const aliases = ['REQ-a', 'REQ-A'];
+const q = (requirements: string[]) => source('qa/questions/Q-a.yaml', { ...question, scope: 'design', requirements } as const);
+const inc = (refs: { requirements: string[] } | { defeaters: string[] }) =>
+  source('qa/incompleteness/INC-a.yaml', { ...waiver, scope: 'design', ...refs } as const);
+
+test.each([
+  ['charter', { ...declared, charters: [charter('SES-out', aliases)] }],
+  ['question', { ...narrowed, questions: [q(aliases)] }],
+  ['waiver', { ...narrowed, incompleteness: [inc({ defeaters: ['DEF-a', 'DEF-A'] })] }],
+  ['waiver and question', { ...narrowed, questions: [q(['REQ-b'])], incompleteness: [inc({ requirements: ['REQ-B'] })] }],
+  ['charter and question', { ...declared, charters: [charter('SES-out', ['REQ-b'])], questions: [q(['REQ-B'])] }],
+  ['formal target and waiver', { ...narrowed, incompleteness: [inc({ requirements: ['REQ-A'] })] }],
+] as const)('rejects conflicting reference spellings in the recovered %s after a feature edit', (_, input) => {
+  const record = approval(input, 'gate1+2', 2);
+  expect(both(input, record).validity).toBe('stale');
+  expect(reviewedPaths(retry(input, record, required)).matches).toStrictEqual(allFiles);
+});
+
+test('rejects spelling conflicts inside the policy snapshot without a matching feature', () => {
+  const record = { ...second, formalTargets: [{ ...second.formalTargets![0]!, requirements: aliases }] };
+  const next = { ...watched(['src/a.ts'], 'diagnostic'), decisions: [record, first] };
+  expect(reviewGate(next, now, 'gate1').previousPlans).toStrictEqual([first, record]);
+  expect(reviewedPaths(next).matches).toStrictEqual(allFiles);
+});
+
+test('accepts repeated identical references across recovered files and ignores unrelated spellings', () => {
+  const input = { ...declared, questions: [q(['REQ-a'])], charters: [charter('SES-out')],
+    incompleteness: [inc({ requirements: ['REQ-a'] })] };
+  const record = approval(input, 'gate1+2', 2);
+  expect(both(input, record).validity).toBe('valid');
+  const next = retry({ ...input, charters: [...input.charters, charter('SES-other', ['REQ-A'], 'FEAT-other')] }, record, []);
+  expect(reviewedPaths(next).matches).toStrictEqual(['src/a.ts']);
+});
+
+function monitor(record: DecisionRecord): WatchBaseline {
+  if (!record.baseline?.currentPaths) expect.fail('監視基準点が必要です');
+  return record.baseline;
+}
+
+test.each([
+  ['self recovery', { reconfirmedDecisionIds: [second.id] }],
+  ['broken continuity', { previousPaths: ['src/other.ts'] }],
+  ['duplicate recovery', { currentPaths: ['src/b.ts'], reconfirmedDecisionIds: [first.id, first.id] }],
+  ['invalid current pattern', { currentPaths: ['src/@(..)'] }],
+  ['invalid previous pattern', { previousPaths: ['src/[.]'] }],
+  ['missing method', { method: undefined }],
+  ['mixed legacy fields', { commit: 'abc' }],
+] as const)('preserves the required policy after a combined approval with %s', (_, patch) => {
+  const baseline = Object.assign(structuredClone(monitor(second)), patch);
+  const record = { ...second, baseline };
+  const saved = { ...narrowed, decisions: [first, record] };
+  expect(evaluateGateDecisions(saved, now).gate2.validity).toBe('unverified');
+  expect(reviewGate(saved, now, 'gate1').previousPlans).toStrictEqual([first, record]);
+  const next = retry(narrowed, record, required);
+  expect(reviewGate(next, now, 'gate1+2').watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+});
+
+test('does not conflate a missing snapshot baseline with a legacy identity or ordinary drift', () => {
+  retry(narrowed, { ...second, baseline: undefined }, required);
+  for (const baseline of [{ commit: 'abc' }, { digest: 'legacy' }]) {
+    const next = retry(narrowed, { ...second, baseline }, []);
+    expect(reviewGate(next, now, 'gate1+2').watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  }
+  const changed = { ...narrowed, watch: { ...narrowed.watch, files: [file('src/a.ts', 'changed')] } };
+  expect(both(changed, second).monitoring).toStrictEqual({ comparison: 'drift', definition: 'unchanged' });
+  retry(changed, second, []);
+});
+
+test('takes a single snapshot of baseline fields and their array elements', () => {
+  let reads = 0;
+  let elements = 0;
+  const paths = ['src/**'];
+  Object.defineProperty(paths, 0, { get: () => elements++ ? 'src/a.ts' : 'src/**' });
+  const baseline = { ...monitor(first), get currentPaths() { return reads++ ? ['src/a.ts'] : paths; } };
+  const next = { ...narrowed, decisions: [{ ...first, baseline }] };
+  expect(reviewedPaths(next).matches).toStrictEqual(allFiles);
+  expect([reads, elements]).toStrictEqual([1, 1]);
+});
+
+test('keeps a sparse current definition unknown while comparing saved code normally', () => {
+  const input = { ...snapshot, feature: { ...snapshot.feature, plan: { ...plan, watchPaths: Array<string>(1) } } };
+  const result = both(input, approval(snapshot, 'gate1+2', 1));
+  expect(result.monitoring).toStrictEqual({ definition: 'unknown', comparison: 'match' });
+  expect(result.issues).toStrictEqual([{ code: 'paths_unknown' }]);
+});
+
+test('reports an independent missing defeater once per ledger and decision reference', () => {
+  const id = 'DEF-missing';
+  const missing = { code: 'undefined_reference', id };
+  const input = { ...snapshot, incompleteness: [inc({ defeaters: [id] })] };
+  const record = approval(input, 'gate1+2', 1);
+  for (const defeaters of [[], [id], [id, id]]) {
+    expect(both(input, { ...record, defeaters }).issues).toStrictEqual([missing, ...defeaters.map(() => missing)]);
+  }
+});
+
+test('counts each local session once when it also collides with a foreign session', () => {
+  const local = charter('SES-out');
+  const copy = { ...local, path: 'qa/exploratory/copy.md' };
+  const foreign = { ...charter('SES-OUT', ['REQ-a'], 'FEAT-other'), path: 'qa/exploratory/other.md' };
+  const issue = { code: 'duplicate_id', id: 'SES-out' };
+  expect(reviewGate({ ...declared, charters: [local, copy, foreign] }, now, 'gate1+2').issues)
+    .toStrictEqual([issue, issue]);
+});
+
+test.each([
+  ['another feature', { feature: 'FEAT-other' }],
+  ['another scope', { scope: 'design' }],
+] as const)('checks selected paths against unselected files from %s', (_, patch) => {
+  const selected = source('qa/incompleteness/INC-one.yaml', waiver);
+  const other = source('qa/incompleteness/INC-ONE.yaml', { ...waiver, id: 'INC-other', ...patch });
+  const input = { ...snapshot, incompleteness: [other, selected] };
+  const issues = [{ code: 'traceability_bypass', id: plan.featureId }];
+  expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(issues);
+  expect(evaluateGatePlan({ ...input, gate: 'gate1', nowMs: now }).issues).toStrictEqual(issues);
+  expect(both(input, approval(input, 'gate1', 1)).issues).toStrictEqual(issues);
+  const unrelated = { ...input, incompleteness: [other, source(selected.path, { ...waiver, ...patch })] };
+  expect(both(unrelated, approval(unrelated, 'gate1', 1)).validity).toBe('valid');
+});

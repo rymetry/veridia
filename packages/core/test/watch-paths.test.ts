@@ -549,17 +549,28 @@ test('preserves every readable path from a damaged baseline during explicit reco
   }
 });
 
-test('rejects dot segments formed by alternatives, including adjacent choices', () => {
-  for (const part of ['@(..)', '@(.|..)', '{.,..}', '{x,.}.', '.@(x|.)', '{x,.}@(y|.)']) {
+test('rejects dot segments formed by adjacent alternatives and character classes', () => {
+  for (const part of [
+    '@(..)', '@(.|..)', '{.,..}', '{x,.}.', '.@(x|.)', '{x,.}@(y|.)',
+    '[.]', '.[.]', '[.][.]', '{x,.}[.]', '[.]@(x|.)', '.[!a]', '.[--0]',
+  ]) {
     expect(reviewWatchPaths(watch, ['src/' + part + '/a.ts']), part).toStrictEqual(unknownPaths);
   }
   const names = ['.opts', 'foo..bar', '..suffix', '...'];
   const selected = { ...watch, files: names.map(path => file(path, path)) };
+  expect(reviewWatchPaths({ ...watch, files: [file('b', 'b')] }, ['[!a]'])).toMatchObject({ ok: true, matches: ['b'] });
   for (const pattern of ['...', '{x,.}.@(x|.)']) {
     expect(reviewWatchPaths(selected, [pattern])).toMatchObject({ ok: true, matches: ['...'] });
   }
   expect(reviewWatchPaths(selected, ['{.,x}opts', 'foo@(..)bar', '@(..)suffix', '.{..,x}']))
     .toMatchObject({ ok: true, matches: [...names].sort() });
+});
+
+test('validates the initial Git scope before treating it as a list of paths', () => {
+  for (const value of ['old', null, [1], [' '], Array<string>(1)]) {
+    const environment = { kind: 'git', previousPaths: value, source: 'base' } as unknown as WatchEnvironment;
+    expect(reviewWatchPaths({ files, environment }, currentPaths)).toStrictEqual(unknownPaths);
+  }
 });
 
 test('checks saved timestamps against every prior design approval', () => {

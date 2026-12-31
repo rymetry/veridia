@@ -1,30 +1,11 @@
 import { expect, test } from 'vitest';
 import {
-  parseDecision, parseDesign, parseIncompleteness, parsePlan,
-  type DecisionRecord, type GateKind, type IncompletenessRecord,
+  parseIncompleteness, parsePlan,
+  type DecisionRecord, type IncompletenessRecord,
 } from '@veridia/schema';
 import { evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GatePlanInput, type GateSnapshot } from '../src/index.ts';
 import { audit, decision, featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
-
-function withFeature(input: GateSnapshot, changes: object) {
-  const text = JSON.stringify({ ...JSON.parse(Buffer.from(input.feature.bytes).toString()), ...changes });
-  const parsed = parsePlan(JSON.parse(text));
-  const design = parseDesign(JSON.parse(text));
-  if (!parsed.ok || !design.ok) expect.fail(JSON.stringify([parsed, design]));
-  return { ...input, feature: { ...file(input.feature.path, text), plan: parsed.value, design: design.value } };
-}
-
-function approval(input: GateSnapshot, gate: GateKind, index: number): DecisionRecord {
-  const review = reviewGate(input, now, gate);
-  const parsed = parseDecision({
-    ...decision(gate, index), inputHashes: review.inputHashes, proof: review.proof,
-    ...(gate === 'gate2' ? { prerequisiteDecisionId: review.prerequisiteDecisionId } : { formalTargets: review.formalTargets }),
-    ...(review.plan.policyReview && { policyReview: review.plan.policyReview }),
-    ...(review.watch?.ok ? { baseline: review.watch.baseline } : {}),
-  });
-  if (!parsed.ok) expect.fail(JSON.stringify(parsed.problems));
-  return parsed.value;
-}
+import { allFiles, approval, both, downgrade, reviewedPaths, watched, withFeature } from './gate-approval-fixtures.ts';
 
 const monitored = { comparison: 'match', definition: 'unchanged' };
 
@@ -36,14 +17,6 @@ function chain() {
   const combined = approval(pair, 'gate1+2', 3);
   const together = { ...snapshot, decisions: [combined, g2, g1] };
   return { g1, planned, g2, pair, combined, together };
-}
-
-function both(input: GateSnapshot, item: DecisionRecord, clock = now) {
-  const proposed = evaluateGateCandidate(input, clock, item);
-  const saved = evaluateGateDecisions({ ...input, decisions: [...input.decisions, item] }, clock);
-  const result = item.gate === 'gate1' ? saved.gate1 : saved.gate2;
-  expect(proposed).toStrictEqual(result);
-  return result;
 }
 
 test('reports missing prerequisites and unrecoverable policy history without throwing', () => {
@@ -546,30 +519,6 @@ test('reports a simultaneous plan conflict before supersession of the design hal
   });
 });
 
-function watched(paths: string[], formal?: 'required' | 'diagnostic', policyReview?: DecisionRecord['policyReview']) {
-  const raw = JSON.parse(JSON.stringify({
-    ...JSON.parse(featureText), watchPaths: paths, policyReview,
-    ...(formal && {
-      requirements: [{
-        ...JSON.parse(featureText).requirements[0],
-        allocation: { formalZ3Mr: true, shiftLeftTarget: 'pbt', systemVerification: ['contract'] },
-      }],
-      formalTargets: [{ modelId: 'MODEL-order', functionId: 'total', requirements: ['REQ-a'], policy: formal }],
-      designModes: [{ mode: 'formal-z3-mr', id: 'MODEL-order', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
-      formalModel: { functions: { total: { requirements: ['REQ-a'] } } },
-    }),
-  }));
-  return {
-    ...withFeature(snapshot, raw),
-    proof: { status: 'valid', digest: hash('証明') },
-    watch: { ...snapshot.watch, files: [file('src/a.ts', 'a'), file('src/b.ts', 'b'), file('src/c.ts', 'c')] },
-  } satisfies GateSnapshot;
-}
-
-const downgrade = {
-  alternativeVerification: '受入例を追加', lostGuarantee: '一意性',
-  mappings: [], previousDecisionId: 'GATE12-1', reason: '入力範囲の変更',
-};
 const conflict = { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
 
 test('keeps both obligations after either half of a combined approval conflicts', () => {
@@ -863,14 +812,6 @@ test('checks each reference independently of other duplicate decision IDs', () =
   expect(reject(other.id)).toStrictEqual(reports);
   expect(reject('GATE1-missing')).toStrictEqual([...reports, { code: 'undefined_reference', id: 'GATE1-missing' }]);
 });
-
-function reviewedPaths(input: GateSnapshot, gate: GateKind = 'gate1+2') {
-  const watch = reviewGate(input, now, gate).watch;
-  if (!watch?.ok) expect.fail(JSON.stringify(watch));
-  return watch;
-}
-
-const allFiles = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
 
 test.each(['gate1', 'gate1+2'] as const)('keeps the original %s guarantee after a byte-identical move', (gate) => {
   const original = approval(watched(['src/**'], 'required'), gate, 1);
@@ -1316,7 +1257,11 @@ test('checks unique identities globally only for artifacts used by this gate', (
     ({ ...file('qa/incompleteness/' + value.id + '.yaml', JSON.stringify(value)), value });
   for (const patch of [{ scope: 'design' as const }, { feature: 'FEAT-other' }]) {
     const shadow = { ...waiver, id: 'INC-Waiver', ...patch };
-    const input = { ...snapshot, incompleteness: [checked(waiver), checked(shadow)] };
+    const collision = { ...snapshot, incompleteness: [checked(waiver), checked(shadow)] };
+    expect(reviewGate(collision, now, 'gate1').issues).toStrictEqual([
+      { code: 'traceability_bypass', id: plan.featureId }, { code: 'duplicate_id', id: waiver.id },
+    ]);
+    const input = { ...snapshot, incompleteness: [checked(waiver), { ...checked(shadow), path: 'qa/incompleteness/INC-other.yaml' }] };
     const issues = [{ code: 'duplicate_id', id: waiver.id }];
     expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(issues);
     expect(both(input, approval(input, 'gate1', 1)).issues).toStrictEqual(issues);
