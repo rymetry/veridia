@@ -88,6 +88,57 @@ describe('parseQuestion', () => {
     });
   });
 
+  test('reports forbidden operation metadata once even when its contents are malformed', () => {
+    for (const history of ['bad', [null], undefined]) {
+      expect(parseQuestion({ ...validOpenQuestion(), operationId: 0, history })).toStrictEqual({
+        ok: false,
+        problems: [
+          {
+            code: 'invalid_value', pointer: '/operationId',
+            message: 'status が open の場合、operationId は指定できません',
+          },
+          {
+            code: 'invalid_value', pointer: '/history',
+            message: 'status が open の場合、history は指定できません',
+          },
+        ],
+      });
+    }
+  });
+
+  test('keeps later history diagnostics even when earlier entries fail validation', () => {
+    const parsed = parseQuestion({
+      ...validAnsweredQuestion(),
+      operationId: 'op-3',
+      history: [
+        { ...legacyEntry, answer: 1 },
+        legacyEntry,
+        null,
+        { ...legacyEntry, operationId: undefined },
+        { ...legacyEntry, operationId: 'op-2' },
+        legacyEntry,
+      ],
+    });
+    expect(parsed).toMatchObject({
+      ok: false,
+      problems: [
+        { code: 'invalid_value', pointer: '/history/0/answer' },
+        { code: 'invalid_value', pointer: '/history/2' },
+        { code: 'invalid_value', pointer: '/history/3/operationId' },
+        { code: 'invalid_value', pointer: '/history/1/operationId' },
+        { code: 'invalid_value', pointer: '/history/5/operationId' },
+      ],
+    });
+  });
+
+  test('reports only one diagnostic for an explicitly invalid current operation', () => {
+    expect(parseQuestion({
+      ...validAnsweredQuestion(), history: [legacyEntry], operationId: undefined,
+    })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/operationId' }],
+    });
+  });
+
   test.each([
     [{ operationId: '' }, '/operationId'],
     [{ operationId: undefined }, '/operationId'],

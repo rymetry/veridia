@@ -328,3 +328,22 @@ test('orders timestamps by the full instant including fractional milliseconds an
   expect(compareTimestamps('2026-01-01T00:00Z', '2025-12-31T23:59:59.999999Z')).toBeGreaterThan(0);
   expect(compareTimestamps('2025-12-31T23:59:59.999Z', '2026-01-01T00:00Z')).toBeLessThan(0);
 });
+
+test.each([
+  '2026-02-30T00:00Z',
+  '2026-03-01T00:00:00-00:00',
+  '2026-03-01',
+  '2026-03-01T00:00',
+  'invalid',
+])('rejects an invalid timestamp on either side of a comparison: %j', (invalid) => {
+  const valid = '2026-03-02T00:00Z';
+  expect(() => compareTimestamps(invalid, valid)).toThrow(new RangeError('日時が正しくありません。'));
+  expect(() => compareTimestamps(valid, invalid)).toThrow(new RangeError('日時が正しくありません。'));
+});
+
+test('does not coerce arrays to timestamps', () => {
+  const valid = '2026-03-01T00:00Z';
+  const array = [valid] as unknown as string;
+  expect(() => compareTimestamps(array, valid)).toThrow(RangeError);
+  expect(() => compareTimestamps(valid, array)).toThrow(RangeError);
+});

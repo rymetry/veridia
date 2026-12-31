@@ -87,6 +87,43 @@ describe('plan extensions', () => {
     });
   });
 
+  test('distinguishes an absent policy reference from an invalid scalar type', () => {
+    const { previousDecisionId: _, ...rest } = policyReview;
+    for (const reference of [{}, { previousDecisionId: '' }]) {
+      expect(parsePlan({ ...plan, policyReview: { ...rest, ...reference } })).toStrictEqual({
+        ok: false,
+        problems: [{
+          code: 'traceability_bypass', pointer: '/policyReview/previousDecisionId',
+          message: '必須の参照（GATE1- または GATE12-）が未指定または空です',
+        }],
+      });
+    }
+    expect(problems({ ...plan, policyReview: { ...rest, previousDecisionId: 1 } })).toEqual([
+      ['invalid_value', '/policyReview/previousDecisionId'],
+    ]);
+  });
+
+  test('preserves each tied plan decision and normalizes an empty optional reference list', () => {
+    const full = { ...policyReview, additionalDecisionIds: ['GATE1-2', 'GATE12-3'] };
+    const raw = { ...plan, policyReview: full };
+    const requirements = [{ ...requirement, risk: { ...requirement.risk, effectiveLevel: 'Medium' } }];
+    expect(parsePlan(raw)).toStrictEqual({ ok: true, value: { ...raw, requirements } });
+    expect(parsePlan({ ...plan, policyReview: { ...policyReview, additionalDecisionIds: [] } }))
+      .toStrictEqual({ ok: true, value: { ...plan, policyReview, requirements } });
+    expect(parsePlan({
+      ...plan, policyReview: { ...policyReview, additionalDecisionIds: ['GATE2-3', '', false] },
+    })).toMatchObject({
+      ok: false, problems: [
+        {
+          code: 'traceability_bypass', pointer: '/policyReview/additionalDecisionIds/0',
+          message: 'GATE1- または GATE12- で始まる識別子が必要です',
+        },
+        { code: 'invalid_value', pointer: '/policyReview/additionalDecisionIds/1' },
+        { code: 'invalid_value', pointer: '/policyReview/additionalDecisionIds/2' },
+      ],
+    });
+  });
+
   test('collects malformed evidence alongside risk, tailoring and unknown-key diagnostics', () => {
     expect(problems({
       ...plan,

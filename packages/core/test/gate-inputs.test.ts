@@ -1,6 +1,7 @@
+import { reviewGate } from '../src/gate-decisions.ts';
 import { expect, test } from 'vitest';
 import { answerHash, canonicalJson, projectInputHashes, selectGateInputs } from '../src/gate-inputs.ts';
-import { file, hash, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
+import { file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 
 test('derives old and new answer versions from an ordered UTF-8 tuple', () => {
   const parts = ['answer-v1', 'Q-answer', 'はい\n"2点まで"', '契約書', '山田', '2026-02-21T01:02:03Z'];
@@ -120,4 +121,37 @@ test('normalizes nested JSON without losing nulls, arrays or object keys', () =>
   expect(() => canonicalJson(value)).not.toThrow();
   expect(canonicalJson(value)).toBe('{"a":"先頭","z":[null,"x",3,{"a":2,"b":true}]}');
   expect(() => selectGateInputs(related, 'gate1')).not.toThrow();
+});
+
+test('rejects non-JSON roots and excludes only design retirements from the plan digest', () => {
+  expect(() => canonicalJson(undefined)).toThrow(TypeError);
+  const original = selectGateInputs(snapshot, 'gate1').inputHashes;
+  function withRetired(retired: typeof plan.retired) {
+    const feature = { ...snapshot.feature, plan: { ...plan, retired } };
+    return selectGateInputs({ ...snapshot, feature }, 'gate1').inputHashes;
+  }
+  expect(withRetired({ sessions: ['SES-old'], defeaters: ['DEF-old'] })).toEqual(original);
+  const retired = { models: ['MODEL-1'], requirements: ['REQ-old'] };
+  expect(withRetired(retired)).toEqual(withRetired({ ...retired, sessions: ['SES-run'] }));
+  expect(withRetired(retired)).not.toEqual(withRetired({ models: retired.models }));
+  expect(withRetired(retired)).not.toEqual(withRetired({ requirements: retired.requirements }));
+});
+
+test('rejects stale answer digests and reused operation IDs, including the current answer', () => {
+  const { answer, rationale, decidedBy, answeredAt } = question;
+  const legacy = { answer, rationale, decidedBy, answeredAt, answerHash: answerHash(question) };
+  const version = (operationId: string) => ({
+    ...legacy, operationId, answerHash: answerHash({ ...question, operationId }),
+  });
+  const updated = { ...question, operationId: 'now', history: [legacy, version('then')] };
+  const assess = (history: typeof updated.history) => reviewGate({
+    ...snapshot, questions: [{
+      ...file('qa/questions/Q-answer.yaml', JSON.stringify({ ...updated, history })),
+      value: { ...updated, history },
+    }],
+  }, now, 'gate1').issues;
+  expect(assess(updated.history)).toStrictEqual([]);
+  expect(assess([{ ...legacy, answer: '変更後' }])).toStrictEqual([{ code: 'answer_hash_mismatch', id: question.id }]);
+  expect(assess([version('then'), version('then')])).toStrictEqual([{ code: 'operation_id_reused', id: question.id }]);
+  expect(assess([version('now')])).toStrictEqual([{ code: 'operation_id_reused', id: question.id }]);
 });

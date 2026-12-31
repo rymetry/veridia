@@ -196,12 +196,32 @@ describe('retired definitions', () => {
     ],
     defeaters: [{ id: 'DEF-live', requirements: [low.id], doubt: '通知の遅延' }],
   };
+  const planDefinitions = [
+    { id: low.id, kind: 'requirement', retired: false },
+    { id: 'RISK-REQ-a', kind: 'risk', retired: false },
+    { id: plan.featureId, kind: 'feature', retired: false },
+  ];
+  const designDefinitions = [
+    { id: 'SES-live', kind: 'inlineSession', retired: false },
+    { id: 'DEF-live', kind: 'defeater', retired: false },
+    { id: charter.id, kind: 'externalSession', retired: false },
+  ];
+  const retiredDefinitions = [
+    { id: high.id, kind: 'requirement', retired: true },
+    { id: 'RISK-SPEC-c', kind: 'risk', retired: true },
+    { id: 'MODEL-old', kind: 'model', retired: true },
+    { id: 'DEF-old', kind: 'defeater', retired: true },
+    { id: 'SES-old', kind: 'session', retired: true },
+  ];
 
   test('separates active and historical IDs, including implicit risks and external charters', () => {
-    expect(extractFeatureIds(plan)).toEqual({ active: [low.id, 'RISK-REQ-a', plan.featureId], retired: [] });
+    expect(extractFeatureIds(plan)).toEqual({
+      active: [low.id, 'RISK-REQ-a', plan.featureId], retired: [], definitions: planDefinitions,
+    });
     expect(extractFeatureIds(current, design, [charter])).toEqual({
       active: [low.id, 'RISK-REQ-a', plan.featureId, 'SES-live', 'DEF-live', charter.id],
       retired: [high.id, 'RISK-SPEC-c', 'MODEL-old', 'DEF-old', 'SES-old'],
+      definitions: [...planDefinitions, ...designDefinitions, ...retiredDefinitions],
     });
     expect(evaluateGatePlan({
       ...input, plan: current, gate: 'gate1+2', design, charters: [charter],
@@ -253,8 +273,10 @@ describe('retired definitions', () => {
 
   test('retires the entire feature and skips tailoring and all risk-dependent checks', () => {
     const archived: FeaturePlan = { ...current, requirements: [], tailoring: 'formal-critical' };
+    const definitions = [...retiredDefinitions, { id: plan.featureId, kind: 'feature', retired: true }];
     expect(extractFeatureIds(archived)).toEqual({
       active: [], retired: [high.id, 'RISK-SPEC-c', 'MODEL-old', 'DEF-old', 'SES-old', plan.featureId],
+      definitions,
     });
     expect(extractFeatureIds(archived, design, [charter])).toEqual({
       active: [],
@@ -262,6 +284,7 @@ describe('retired definitions', () => {
         high.id, 'RISK-SPEC-c', 'MODEL-old', 'DEF-old', 'SES-old', plan.featureId,
         'SES-live', 'DEF-live', charter.id,
       ],
+      definitions: [...definitions, ...designDefinitions.map((item) => ({ ...item, retired: true }))],
     });
     expect(evaluateGatePlan({ ...input, gate: 'gate1+2', plan: archived })).toEqual({
       issues: [{ code: 'feature_retired', id: plan.featureId }], warnings: [],
@@ -269,4 +292,16 @@ describe('retired definitions', () => {
       formalTargets: [], defeaterRequirements: [],
     });
   });
+});
+
+test('requires a lightening rationale for each Medium requirement, independent of waiver coverage', () => {
+  const raised = { ...medium, id: 'REQ-raised', risk: { impact: 2, probability: 3, effectiveLevel: 'Medium' } } as const;
+  const assess = (requirements: string[]) => evaluateGatePlan({
+    ...input, plan: { ...plan, requirements: [low, medium, raised], lightBrief: { ...lightBrief, requirements } },
+    incompleteness: [{ ...waiver, requirements: [medium.id] }],
+  }).issues;
+  const missing = { code: 'light_brief_target_missing', id: raised.id };
+  expect(assess([low.id])).toStrictEqual([{ ...missing, id: medium.id }, missing]);
+  expect(assess([medium.id])).toStrictEqual([missing]);
+  expect(assess([medium.id, raised.id])).toStrictEqual([]);
 });

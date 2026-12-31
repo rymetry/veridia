@@ -92,3 +92,119 @@ test('excludes managed trees even under broad globs and distinguishes an empty m
   expect(reviewWatchPaths({ files: [file('__proto__', 'a')], environment: raw }, all))
     .toMatchObject({ ok: true, matches: ['__proto__'] });
 });
+
+test('compares names and extensions case-sensitively in literal and wildcard parts on every OS', () => {
+  const inputs = ['src/a.ts', 'src/a.TS', 'SRC/a.ts', 'src/A.ts', 'src/á.ts', 'src/Á.ts'];
+  const watch = { environment: raw, files: inputs.map((path) => file(path, path)) };
+  expect(reviewWatchPaths(watch, ['src/*.ts'])).toMatchObject({
+    matches: ['src/A.ts', 'src/a.ts', 'src/Á.ts', 'src/á.ts'],
+  });
+  expect(reviewWatchPaths(watch, ['src/[a-z].ts', 'src/Á.*'])).toMatchObject({
+    matches: ['src/a.ts', 'src/Á.ts'],
+  });
+  expect(reviewWatchPaths(watch, ['SRC/**'])).toMatchObject({ matches: ['SRC/a.ts'] });
+});
+
+test('excludes only the workspace management trees even under an enclosing Git repository', () => {
+  const paths = ['.veridia-extra/index', 'lib/qa/f.ts', 'qa-tools/a.ts', 'src/a.ts'];
+  const selected = paths.map((path) => file(path, 'コード'));
+  const environment = { kind: 'git', source: 'base', previousPaths: 'new' } as const;
+  const patterns = ['**/*', '.veridia/**', '.veridia-extra/**', 'pkg/.veridia/**'];
+  const watch = {
+    environment, workspacePrefix: 'pkg/',
+    files: [
+      ...selected.map((input) => ({ ...input, path: 'pkg/' + input.path })),
+      file('pkg/qa/decisions/GATE1-a.yaml', '決裁'), file('pkg/.veridia/index.sqlite', '索引'),
+      file('pkg-other/src/b.ts', '別機能'), file('outside.ts', '外部'),
+    ],
+  };
+  const review = reviewWatchPaths(watch, patterns);
+  expect(review).toMatchObject({ ok: true, matches: paths });
+  expect(review).toStrictEqual(reviewWatchPaths({ environment, files: selected }, patterns));
+});
+
+test('keeps the last confirmed scope across unsupported shrinkage until the union is actually reviewed', () => {
+  const broad = ['src/*.ts', 'other/**'];
+  const first = { decidedAt: '2026-02-01T00:00Z', baseline: {
+    ...previous.baseline, previousPaths: [], currentPaths: broad,
+  } };
+  const next = { decidedAt: '2026-02-02T00:00Z', baseline: {
+    ...previous.baseline, previousPaths: [], currentPaths,
+  } };
+  const watch = { environment: raw, files };
+  const review = reviewWatchPaths(watch, currentPaths, [next, first]);
+  expect(review).toMatchObject({
+    ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'],
+    baseline: { previousPaths: broad, currentPaths },
+  });
+  expect(reviewWatchPaths(watch, currentPaths, [first])).toStrictEqual(review);
+  const claimed = { ...next, baseline: { ...next.baseline, previousPaths: currentPaths } };
+  expect(reviewWatchPaths(watch, currentPaths, [claimed, first])).toStrictEqual(review);
+  const proper = { decidedAt: '2026-02-03T00:00Z', baseline: {
+    ...next.baseline, previousPaths: broad,
+  } };
+  expect(reviewWatchPaths(watch, currentPaths, [proper, next, first])).toMatchObject({
+    ok: true, matches: ['src/new.ts'], baseline: { previousPaths: currentPaths },
+  });
+});
+
+test('retains all simultaneous scopes and applies later transitions in chronological order', () => {
+  const first = { ...previous, decidedAt: '2026-02-01T00:00Z' };
+  const tie = { ...saved, decidedAt: '2026-02-01T09:00+09:00' };
+  const next = { decidedAt: '2026-02-01T00:00:00.0001Z', baseline: {
+    ...saved.baseline, previousPaths: ['src/new.ts', 'src/old.ts'], currentPaths: ['other/**'],
+  } };
+  const watch = { environment: raw, files };
+  for (const records of [[first, tie], [tie, first]]) {
+    expect(reviewWatchPaths(watch, currentPaths, records)).toMatchObject({
+      baseline: { previousPaths: next.baseline.previousPaths },
+    });
+    expect(reviewWatchPaths(watch, currentPaths, [next, ...records])).toMatchObject({
+      baseline: { previousPaths: next.baseline.currentPaths },
+    });
+  }
+});
+
+test('requires an explicit nonempty restoration covering every legacy approval and known scope', () => {
+  const first = { ...previous, id: 'GATE2-a', decidedAt: '2026-02-01T00:00Z' };
+  const unknown = { baseline: { commit: 'abc' }, id: 'GATE2-b', decidedAt: '2026-02-02T00:00Z' };
+  const unreadable = { baseline: { digest: 'abc' }, id: 'GATE12-c', decidedAt: '2026-02-03T00:00Z' };
+  const history = [unreadable, unknown, first];
+  const previousPaths = ['src/old.ts', 'other/**'];
+  const reconfirmedDecisionIds = [unreadable.id, unknown.id];
+  const recovery = { previousPaths, reconfirmedDecisionIds };
+  const watch = { files, environment: raw };
+  const failure = { ok: false, reason: 'paths_unknown' };
+  for (const invalid of [
+    undefined, { previousPaths, reconfirmedDecisionIds: [unknown.id] },
+    { previousPaths, reconfirmedDecisionIds: [unknown.id, 'GATE2-z'] },
+    { previousPaths, reconfirmedDecisionIds: [...reconfirmedDecisionIds, unknown.id] },
+    { previousPaths: [], reconfirmedDecisionIds },
+    { previousPaths: [' '], reconfirmedDecisionIds },
+  ]) {
+    const recovering = { ...watch, recovery: invalid };
+    expect(reviewWatchPaths(recovering, currentPaths, history.slice(0, 2))).toStrictEqual(failure);
+  }
+  const omitted = { ...watch, recovery: { ...recovery, previousPaths: ['other/**'] } };
+  expect(reviewWatchPaths(omitted, currentPaths, history)).toStrictEqual(failure);
+  const restored = { ...watch, recovery };
+  const digest = hash(JSON.stringify({
+    currentPaths,
+    hashes: { 'other/a': hash('別'), 'src/new.ts': hash('新'), 'src/old.ts': hash('旧') },
+    method: 'raw', previousPaths, reconfirmedDecisionIds,
+  }));
+  const baseline = { currentPaths, digest, method: 'raw', previousPaths, reconfirmedDecisionIds } as const;
+  const approved = { id: 'GATE2-d', decidedAt: '2026-02-04T00:00Z', baseline };
+  const expected = { ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'], baseline };
+  expect(reviewWatchPaths(restored, currentPaths, history)).toStrictEqual(expected);
+  expect(reviewWatchPaths(watch, currentPaths, history, approved)).toStrictEqual(expected);
+  expect(reviewWatchPaths(watch, currentPaths, [], approved)).toStrictEqual(failure);
+  expect(reviewWatchPaths(watch, currentPaths, [approved, ...history])).toMatchObject({
+    matches: ['src/new.ts'], baseline: { previousPaths: currentPaths },
+  });
+  const unconfirmed = { ...approved, baseline: { ...saved.baseline, previousPaths } };
+  expect(reviewWatchPaths(watch, currentPaths, [unconfirmed, ...history])).toStrictEqual(failure);
+  expect(reviewWatchPaths(watch, currentPaths, history, unconfirmed)).toStrictEqual(failure);
+  expect(reviewWatchPaths(restored, currentPaths, [first])).toStrictEqual(failure);
+  expect(reviewWatchPaths(restored, currentPaths, [])).toStrictEqual(failure);
+});

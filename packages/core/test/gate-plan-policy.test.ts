@@ -291,3 +291,32 @@ describe('policy review against the previous plan approval', () => {
     }).issues).toEqual([]);
   });
 });
+
+test('rejects a plan that would require more than one formal model and duplicate actual requirements', () => {
+  const extra = { ...target, modelId: 'MODEL-other', functionId: 'tax' };
+  expect(evaluateGatePlan({
+    ...input, plan: { ...planned, formalTargets: [target, extra] },
+  }).issues).toStrictEqual([{ code: 'multiple_formal_models', id: plan.featureId }]);
+  const duplicate = { requirements: [formal.id, formal.id] };
+  expect(evaluateGatePlan({
+    ...input, gate: 'gate2', design: { ...design, formalModel: { functions: { payableTotal: duplicate } } },
+  }).issues).toStrictEqual([mismatch]);
+});
+
+test('treats removal of a required policy as loss and emits one issue per invalid mapping', () => {
+  const old = { ...decision('gate1', 1), formalTargets: [target] };
+  const assess = (next: FeaturePlan) => evaluateGatePlan({ ...input, previousPlans: [old], plan: next }).issues;
+  expect(assess({ ...planned, formalTargets: [{ ...target, policy: undefined }] })).toStrictEqual([
+    { code: 'formal_policy_missing', id: mismatch.id },
+    { code: 'policy_review_required', id: old.id },
+  ]);
+  const renamed = { ...target, functionId: 'renamed' };
+  const destination = { ...key, functionId: renamed.functionId };
+  const policyReview = {
+    previousDecisionId: old.id, reason: '改名', lostGuarantee: '一意性', alternativeVerification: '照合',
+    mappings: [{ from: key, to: [destination] }, { from: key, to: [] }],
+  };
+  expect(assess({ ...planned, formalTargets: [renamed], policyReview })).toStrictEqual([
+    { code: 'policy_mapping_invalid', id: mismatch.id },
+  ]);
+});

@@ -417,3 +417,51 @@ test('reviews every tied approval without picking a guarantee or a watch scope b
       .toStrictEqual({ ok: false, reason: 'paths_unknown' });
   }
 });
+
+test('rejects an unexpected proof even when no formal verification was requested', () => {
+  const proposal = approval(snapshot, 'gate1+2', 1);
+  for (const proof of [
+    { status: 'incomplete' }, { status: 'disconnected' }, { status: 'valid', digest: hash('違う') },
+  ] as const) {
+    expect(both(snapshot, { ...proposal, proof }).issues).toStrictEqual([{ code: 'proof_changed' }]);
+  }
+});
+
+test('requires a combined candidate to be latest in both slots and prioritizes conflicts', () => {
+  for (const gate of ['gate1', 'gate2'] as const) {
+    const newer = decision(gate, 10);
+    const input = { ...snapshot, decisions: [newer] };
+    for (const outcome of ['approved', 'rejected'] as const) {
+      for (const kind of [gate, 'gate1+2'] as const) {
+        const candidate = { ...decision(kind, 5), outcome };
+        expect(evaluateGateCandidate(input, now, candidate)).toStrictEqual({
+          validity: 'invalid', issues: [{ code: 'decision_superseded' }],
+        });
+        expect(evaluateGateCandidate(input, now, { ...candidate, decidedAt: newer.decidedAt }))
+          .toStrictEqual({ validity: 'invalid', issues: [{ code: 'decision_conflict' }] });
+      }
+    }
+  }
+});
+
+test('distinguishes source drift, unknown monitoring and stale decision inputs', () => {
+  const { together, combined } = chain();
+  for (const [watch, monitoring, code] of [
+    [{ ...snapshot.watch, files: [file('src/order.ts', '変更')] }, 'drift', 'baseline_changed'],
+    [{ ...snapshot.watch, environment: { kind: 'unknown' } }, 'unknown', 'environment_unknown'],
+    [{ ...snapshot.watch, files: 'unavailable' }, 'unknown', 'code_unavailable'],
+    [{ ...snapshot.watch, environment: { kind: 'unborn' } }, 'reconfirmation_required', 'baseline_changed'],
+  ] as const) {
+    const out = evaluateGateDecisions({ ...together, watch }, now);
+    expect(out.gate1).toStrictEqual({ validity: 'valid', decision: combined, issues: [] });
+    expect(out.gate2).toStrictEqual({
+      validity: 'unverified', decision: combined, monitoring, issues: [{ code }],
+    });
+    const changed = evaluateGateDecisions({
+      ...together, watch, project: { ...project, commonAssumptions: ['新'] },
+    }, now);
+    expect(changed.gate2).toStrictEqual({
+      validity: 'stale', decision: combined, monitoring, issues: [{ code: 'inputs_changed' }, { code }],
+    });
+  }
+});
