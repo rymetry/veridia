@@ -3,7 +3,7 @@ import {
   normalizeId, type DecisionBaseline, type WatchBaseline,
 } from '@veridia/schema';
 import { decisionRounds } from './decision-rounds.ts';
-import { canonicalJson, sha256, type SourceFile } from './gate-inputs.ts';
+import { canonicalJson, filePaths, sha256, type SourceFile } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
 import { glob } from './watch-glob.ts';
 
@@ -173,9 +173,10 @@ export function reviewWatch(
   input: WatchSnapshot,
   currentPaths: readonly string[],
   history: WatchHistory,
+  pathOf: (file: SourceFile) => string,
 ): WatchReview {
   const snapshot = readWatch(input);
-  return measure(snapshot, currentPaths, previousScope(snapshot, history));
+  return measure(snapshot, currentPaths, previousScope(snapshot, history), pathOf);
 }
 
 type DatedApproval = Approval & { readonly decidedAt: string };
@@ -232,6 +233,7 @@ export function checkMonitoring(
   history: WatchHistory,
   { baseline }: Approval,
   candidate: boolean,
+  pathOf: (file: SourceFile) => string,
 ): { monitoring: MonitoringResult; issues: readonly GateIssue[] } {
   const snapshot = readWatch(input);
   if (snapshot.environment.kind === 'unknown' || !isWatchBaseline(baseline)) {
@@ -241,7 +243,7 @@ export function checkMonitoring(
     };
   }
 
-  const review = measure(snapshot, baseline.currentPaths, baseline);
+  const review = measure(snapshot, baseline.currentPaths, baseline, pathOf);
   const comparison = !review.ok ? 'unknown' : review.baseline.method !== baseline.method ? 'method_changed'
     : review.baseline.digest === baseline.digest ? 'match' : 'drift';
   const scope = candidate ? previousScope(snapshot, history) : baseline;
@@ -261,6 +263,7 @@ function measure(
   snapshot: WatchSnapshot,
   requested: readonly string[],
   previous: WatchScope | undefined,
+  pathOf = filePaths(),
 ): WatchReview {
   const { environment, files, workspacePrefix = '' } = snapshot;
   if (environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
@@ -278,7 +281,7 @@ function measure(
   const hashes: Record<string, string> = Object.create(null);
   const seen = new Set<string>();
   for (const file of files) {
-    const name = file.path;
+    const name = pathOf(file);
     if (seen.has(name) || name.includes('\0') ||
         name.split('/').some((part) => !part || part === '.' || part === '..')) {
       return { ok: false, reason: 'code_unavailable' };

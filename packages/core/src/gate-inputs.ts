@@ -19,6 +19,16 @@ export interface SourceFile {
   readonly bytes: Uint8Array;
 }
 
+// 正本一覧と監視一覧に同じファイルが含まれても、判定中は同じパスを使う。
+export function filePaths() {
+  const names = new Map<SourceFile, string>();
+  return (file: SourceFile) => {
+    const name = names.get(file) ?? file.path;
+    names.set(file, name);
+    return name;
+  };
+}
+
 /** 正本の同じ読み取りから得た生バイトとスキーマ検証済みの値。 */
 export interface GateInputs {
   readonly project: ProjectConfig;
@@ -156,15 +166,15 @@ export function belongsToGate(record: QuestionRecord | IncompletenessRecord, fea
 }
 
 // 同一の読取結果を履歴・パス衝突・ハッシュ・監視の全検査で共有する。
-export function readGateInputs({ feature, project, questions, incompleteness, charters }: GateInputs): GateInputs {
-  function readFile<T>({ path, bytes, value }: SourceFile & { readonly value: T }) {
-    return { path, bytes, value };
+export function readGateInputs({ feature, project, questions, incompleteness, charters }: GateInputs, pathOf = filePaths()): GateInputs {
+  function readFile<T>(file: SourceFile & { readonly value: T }) {
+    return { path: pathOf(file), bytes: file.bytes, value: file.value };
   }
-  const { plan, path, bytes, design } = feature;
+  const { plan, bytes, design } = feature;
   const current = { ...plan };
   if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
   return {
-    project, feature: { path, bytes, plan: current, design },
+    project, feature: { path: pathOf(feature), bytes, plan: current, design },
     questions: questions.map(readFile), incompleteness: incompleteness.map(readFile), charters: charters.map(readFile),
   };
 }

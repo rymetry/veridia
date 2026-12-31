@@ -5,7 +5,9 @@ import {
   type GateKind,
   type ProofIdentity,
 } from '@veridia/schema';
-import { canonicalJson, readGateInputs, selectSnapshotInputs, type GateInputs, type SelectedGateInputs } from './gate-inputs.ts';
+import {
+  canonicalJson, filePaths, readGateInputs, selectSnapshotInputs, type GateInputs, type SelectedGateInputs,
+} from './gate-inputs.ts';
 import type { GateDecisionValidity, GateIssue } from './gate-issue.ts';
 import { checkGateTime } from './gate-plan.ts';
 import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
@@ -41,10 +43,13 @@ export interface GateReview extends SelectedGateInputs, GatePlanEvaluation {
   readonly prerequisiteDecisionId: string | undefined;
 }
 
-function readGate(input: GateSnapshot): GateSnapshot {
+function readGate(input: GateSnapshot) {
   const { decisions, watch, proof } = input;
-  return { ...readGateInputs(input), decisions, watch, proof };
+  const pathOf = filePaths();
+  return { ...readGateInputs(input, pathOf), decisions, watch, proof, pathOf };
 }
+
+type PreparedGate = ReturnType<typeof readGate>;
 
 function history(snapshot: GateSnapshot) {
   return decisionHistory(snapshot.decisions, featureInputs(snapshot), snapshot);
@@ -107,7 +112,7 @@ function appendReferences(
 }
 
 function latest(
-  snapshot: GateSnapshot, nowMs: number, slot: Slot | undefined,
+  snapshot: PreparedGate, nowMs: number, slot: Slot | undefined,
   design: boolean, candidate?: DecisionRecord,
 ): GateResult {
   if (!slot) return { validity: 'none', issues: [] };
@@ -135,7 +140,7 @@ function latest(
   const validity = issues.length ? 'stale' : 'valid';
   if (!design) return { validity, decision, issues };
   const checked = checkMonitoring(
-    snapshot.watch, snapshot.feature.plan.watchPaths, prior.watch, decision, slot.source === candidate,
+    snapshot.watch, snapshot.feature.plan.watchPaths, prior.watch, decision, slot.source === candidate, snapshot.pathOf,
   );
   return {
     validity: validity === 'valid' && checked.issues.length ? 'unverified' : validity,
@@ -147,7 +152,7 @@ function prerequisite(plan: GateResult): DecisionRecord | undefined {
   return plan.validity === 'valid' && plan.decision?.gate === 'gate1' ? plan.decision : undefined;
 }
 
-function evaluate(snapshot: GateSnapshot, nowMs: number, records: ReturnType<typeof history>, candidate?: DecisionRecord) {
+function evaluate(snapshot: PreparedGate, nowMs: number, records: ReturnType<typeof history>, candidate?: DecisionRecord) {
   const gate1 = latest(snapshot, nowMs, records.gate1, false);
   const gate2 = latest(snapshot, nowMs, records.gate2, true, candidate);
   const { decision } = gate2;
@@ -204,7 +209,7 @@ export function reviewGate(
   const selected = selectSnapshotInputs(snapshot, gate);
   const review = assess(snapshot, gate, nowMs, prior, readAudit(audit, selected.inputHashes), selected);
   const { plan, design } = snapshot.feature;
-  const watch = gate === 'gate1' ? undefined : reviewWatch(snapshot.watch, plan.watchPaths, prior.watch);
+  const watch = gate === 'gate1' ? undefined : reviewWatch(snapshot.watch, plan.watchPaths, prior.watch, snapshot.pathOf);
   if (watch && !watch.ok) review.issues.push({ code: watch.reason });
   const prerequisiteDecisionId = gate === 'gate2'
     ? prerequisite(latest(snapshot, nowMs, gate1, false))?.id : undefined;
