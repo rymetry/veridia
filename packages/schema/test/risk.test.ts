@@ -16,7 +16,7 @@ const EXPECTED_COMPUTED_LEVEL: Readonly<Record<RiskScore, Readonly<Record<RiskSc
     2: { 1: 'Low', 2: 'Low', 3: 'Medium', 4: 'Medium', 5: 'Medium' },
     3: { 1: 'Low', 2: 'Medium', 3: 'Medium', 4: 'High', 5: 'High' },
     4: { 1: 'Low', 2: 'Medium', 3: 'High', 4: 'High', 5: 'High' },
-    5: { 1: 'Low', 2: 'High', 3: 'High', 4: 'High', 5: 'High' },
+    5: { 1: 'Medium', 2: 'High', 3: 'High', 4: 'High', 5: 'High' },
   };
 
 const RANK: Readonly<Record<RiskLevel, number>> = { Low: 0, Medium: 1, High: 2 };
@@ -61,7 +61,7 @@ describe('risk scoring and Asymmetric Risk Safeguard', () => {
     for (const impact of RISK_SCORES) {
       for (const probability of RISK_SCORES) {
         const expectedLevel = EXPECTED_COMPUTED_LEVEL[impact][probability];
-        const expectedSafeguarded = impact === 5 && probability >= 2;
+        const expectedSafeguarded = impact === 5;
         expect(computeRiskLevel(impact, probability)).toBe(expectedLevel);
 
         for (const declared of declaredOptions) {
@@ -93,14 +93,14 @@ describe('risk scoring and Asymmetric Risk Safeguard', () => {
     }
 
     expect(count).toBe(100);
-    expect(rejected).toBe(24);
-    expect(accepted).toBe(76);
+    expect(rejected).toBe(25);
+    expect(accepted).toBe(75);
   });
 
   test('enforces Asymmetric Risk Safeguard and score boundaries', () => {
     expect(evaluateRisk(5, 1)).toEqual({
       ok: true,
-      value: { score: 5, computedLevel: 'Low', effectiveLevel: 'Low', safeguarded: false },
+      value: { score: 5, computedLevel: 'Medium', effectiveLevel: 'Medium', safeguarded: true },
     });
     expect(evaluateRisk(5, 2)).toEqual({
       ok: true,

@@ -226,6 +226,22 @@ describe('4-axis independent governance and Tailoring constraints', () => {
     ).toEqual([]);
   });
 
+  test.each([undefined, 'Medium', 'High'] as const)(
+    'blocks combined approval for 5 x 1 with declared level %s and rejects light-brief only for High',
+    (declared) => {
+      const evaluated = evaluateRisk(5, 1, declared);
+      expect(evaluated.ok).toBe(true);
+      if (!evaluated.ok) return;
+
+      const requirements = [{ id: 'REQ-pay', level: evaluated.value.effectiveLevel }];
+      for (const tailoring of TAILORING_PROFILES) {
+        expect(allowsCombinedApproval({ tailoring, requirements })).toBe(false);
+      }
+      expect(checkTailoringConstraints({ tailoring: 'light-brief', designModes: [], requirements }))
+        .toEqual(declared === 'High' ? ['light_brief_with_high_risk'] : []);
+    },
+  );
+
   test('rejects light-brief when a Low requirement is promoted to High while 4 axes remain independent', () => {
     const evaluated = evaluateRisk(1, 1, 'High');
     expect(evaluated).toEqual({
