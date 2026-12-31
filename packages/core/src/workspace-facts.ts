@@ -182,7 +182,7 @@ const STRICT_INTEGER_YAML_OPTIONS = {
   strictInteger: () => true,
 } as const;
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
 
@@ -404,6 +404,7 @@ function collect(doc: Document): void {
     const offset = edges.length;
     reference(source, record.requirements, base, 'requirements', 'requirement', enabled);
     reference(source, record.risks, base, 'risks', 'risk', enabled);
+    if (!enabled) return;
     const { requirements, risks } = record;
     if (!Array.isArray(requirements) || !Array.isArray(risks)) return;
     if (!requirements.length || !risks.length) return;

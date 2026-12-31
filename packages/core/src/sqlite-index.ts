@@ -594,6 +594,7 @@ function restoreVerifiedRows(rows: ReturnType<typeof records>): FileFacts | unde
     }
     const edges = [];
     for (const edge of rows.edges) {
+      if (edge.check_cross_ref !== 0 && edge.check_cross_ref !== 1) return undefined;
       const targetId: unknown = JSON.parse(edge.target_id_json);
       if (typeof targetId !== 'string') return undefined;
       edges.push({

@@ -16,7 +16,7 @@ function formatDiagnostic({ path, line, code, pointer, message }: Diagnostic): s
 }
 
 export const checkCommand: Command = async ({ cwd, env, now }, options) => {
-  const data = await checkWorkspaceWithIndex(cwd, { now: now(), env, ...options });
+  const data = await checkWorkspaceWithIndex(cwd, { scope: options?.scope, now: now(), env });
   const { checked, diagnostics, warnings } = data;
   const lines = [
     formatSummary(checked),
