@@ -11,6 +11,8 @@ import type {
 } from './types.ts';
 import { WASM_BRIDGE_SCRIPT } from './wasm-bridge.ts';
 
+const QUERY_OPERATIONS = { check: 'check-sat', value: 'get-value', reason: 'get-info :reason-unknown' };
+
 export interface RunnerOptions {
   readonly solver: SolverCandidateInfo;
   readonly cwd: string;
@@ -95,14 +97,18 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
       query(query) {
         available();
         const prefix = `${nonce}:${index++}`;
-        const answer = executeQuery(query, (smt, reset, suffix) => step(smt, reset, `${prefix}:${suffix}`))
+        let operation = '入力検証';
+        const answer = executeQuery(query, (smt, reset, suffix) => {
+          operation = QUERY_OPERATIONS[suffix];
+          return step(smt, reset, `${prefix}:${suffix}`);
+        })
           .then((answer) => {
             transport.check();
             if (answer.status === 'solver_unknown') unknown = true;
             return answer;
           })
           .catch((error: unknown) => {
-            if (error instanceof ProtocolError) return transport.fail('protocol_error', error.message);
+            if (error instanceof ProtocolError) return transport.fail('protocol_error', `[${operation}] ${error.message}`);
             throw error;
           });
         return track(answer);

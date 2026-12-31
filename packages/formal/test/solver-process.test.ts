@@ -919,7 +919,7 @@ test('treats malformed input as a protocol error even before the first query wri
   await child.greet();
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
-    message: expect.stringMatching(/before_checkpoint.*閉じ括弧/),
+    message: expect.stringMatching(/before_checkpoint.*入力検証.*閉じ括弧/),
   });
   expect(child.input).toStrictEqual([]);
 });
@@ -935,8 +935,32 @@ test('reports the failed check after a checkpoint without disclosing solver outp
   const outcome = await settled(result);
   expect(outcome).toMatchObject({
     status: 'solver_error', phase: 'after_checkpoint', reason: 'protocol_error',
-    message: expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat/),
+    message: expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat.*充足可能性の判定結果/),
     committed: { value: 'verified' },
   });
   expect(JSON.stringify(outcome)).not.toMatch(/private-|unexpected character/);
+});
+
+test.each([
+  ['check', 'check-sat', 'private-first private-second'],
+  ['value', 'get-value', 'private-first private-second'],
+  ['reason', 'get-info :reason-unknown', 'private-first private-second'],
+  ['check', 'check-sat', '(private-unclosed'],
+  ['value', 'get-value', 'private-extra)'],
+  ['reason', 'get-info :reason-unknown', ';private-comment'],
+  ['value', 'get-value', '((private-other 5))'],
+  ['reason', 'get-info :reason-unknown', '((private-other 5))'],
+  ['value', 'get-value', '((x private-type))'],
+  ['reason', 'get-info :reason-unknown', '(:reason-unknown (private-reason))'],
+])('identifies the operation for an invalid %s reply %j %j', async (suffix, operation, reply) => {
+  const result = runQueryBatch(options, [model]);
+  await child.greet();
+  if (suffix !== 'check') await child.reply('check', suffix === 'value' ? 'sat\n' : 'unknown\n');
+  await child.reply(suffix, reply + '\n');
+  const outcome = await settled(result);
+  expect(outcome).toMatchObject({
+    status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+    message: expect.stringContaining(operation),
+  });
+  expect(JSON.stringify(outcome)).not.toContain('private-');
 });

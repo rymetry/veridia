@@ -68,7 +68,7 @@ function validateAndCopyOutputs(script: string, outputs: readonly SmtExpectedOut
 
 export async function executeQuery(
   { id, script, outputs: requested = [] }: SmtQuery,
-  step: (smt: string, reset: boolean, suffix: string) => Promise<string>,
+  step: (smt: string, reset: boolean, suffix: 'check' | 'value' | 'reason') => Promise<string>,
 ): Promise<QueryAnswer> {
   const outputs = validateAndCopyOutputs(script, requested);
   const check = `(set-option :print-success false)\n(set-option :produce-models true)\n${script}\n(check-sat)`;
@@ -80,7 +80,7 @@ export async function executeQuery(
     if (Array.isArray(reason)) throw new ProtocolError('判定不能の理由が不正です。');
     return { id, status: 'solver_unknown', reason: typeof reason === 'string' ? reason : reason.text };
   }
-  if (status !== 'sat') throw new ProtocolError('check-sat の応答が不正です。');
+  if (status !== 'sat') throw new ProtocolError('充足可能性の判定結果が不正です。');
   if (!outputs.length) return { id, status, values: {} };
   const names = outputs.map(({ name }) => name).join(' ');
   const values = await step(`(get-value (${names}))`, false, 'value');

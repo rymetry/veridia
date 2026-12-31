@@ -102,7 +102,7 @@ test.each([['"incomplete (theory)"', 'incomplete (theory)'], ['timeout', 'timeou
 test('identifies the failed protocol step in diagnostics', async () => {
   expect(() => parseHandshake('(:name "Z3") (:version "")')).toThrow(/初期応答/);
   expect(() => parseHandshake('(:name "other") (:version "1")')).toThrow(/Z3 以外/);
-  await expect(executeQuery(query, steps('unsupported'))).rejects.toThrow(/check-sat/);
+  await expect(executeQuery(query, steps('unsupported'))).rejects.toThrow(/充足可能性の判定結果/);
   await expect(executeQuery(query, steps('unknown', '(:reason-unknown (x))')))
     .rejects.toThrow(/判定不能の理由/);
 });
