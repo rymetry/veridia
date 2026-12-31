@@ -78,6 +78,20 @@ export const runCli: Cli = (argv, context) => createCli(COMMANDS)(argv, context)
 
 class DefinitionError extends TypeError {}
 
+function optionEntries(declared: OptionDefinitions = {}) {
+  // Object.entries が拾わない宣言を許すと、必須オプションの検査が抜ける。
+  const prototype = Object.getPrototypeOf(declared);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new DefinitionError('オプション定義に独自のプロトタイプは指定できません。');
+  }
+  for (const key of Object.getOwnPropertyNames(declared)) {
+    if (!Object.prototype.propertyIsEnumerable.call(declared, key)) {
+      throw new DefinitionError(`--${key} は列挙可能なプロパティとして定義してください。`);
+    }
+  }
+  return Object.entries(declared);
+}
+
 function copyOption(key: string, option: OptionDefinitions[string]) {
   if (key === 'json') throw new DefinitionError('--json は共通オプションです。');
   if (key === '__proto__') throw new DefinitionError('--__proto__ の値は取得できません。');
@@ -105,7 +119,7 @@ function register(commands: readonly NamedCommand[]) {
         throw new DefinitionError(`コマンド名 ${name} が重複しています。`);
       }
       // 予備解析と本解析で同じ型を使い、必須性はコマンドごとに保持する。
-      const options = Object.fromEntries(Object.entries(command.options ?? {}).map(([key, definition]) => {
+      const options = Object.fromEntries(optionEntries(command.options).map(([key, definition]) => {
         const option = copyOption(key, definition);
         const previous = types.get(key);
         if (previous && previous.type !== option.type) {
@@ -233,8 +247,9 @@ function selectCommand(
     }
   }
 
-  const { json: _json, ...options } = values;
-  return { command, args: { positional, options } };
+  // 省略した --constructor などが継承メソッドにならないよう、parseArgs の null プロトタイプを保つ。
+  delete values.json;
+  return { command, args: { positional, options: values } };
 }
 
 async function execute(command: NamedCommand, args: CommandArguments, context: CliContext) {
