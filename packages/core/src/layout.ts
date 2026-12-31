@@ -53,11 +53,16 @@ export const IGNORE_SETTINGS: readonly Setting[] = [
   { lines: [`/${TEMPORARY_PREFIX}*`] },
   { lines: [`/qa/**/${TEMPORARY_PREFIX}*`] },
 ];
+
+export function indexPaths(tmpRelative: string): string[] {
+  return ['.veridia/index.sqlite', '.veridia/index.lock', tmpRelative].flatMap((path) => [
+    path, `${path}-wal`, `${path}-shm`, `${path}-journal`,
+  ]);
+}
+
 /** 無視するファイルの例。 */
 export const LOCAL_FILES = [
-  '.veridia/index.sqlite',
-  '.veridia/index.sqlite-wal',
-  '.veridia/index.sqlite-shm',
+  ...indexPaths(`.veridia/${TEMPORARY_PREFIX}00000000-0000-0000-0000-000000000000`),
   ...['.', ...STANDARD_DIRECTORIES].map((directory) => `${directory}/${TEMPORARY_PREFIX}example`),
 ];
 

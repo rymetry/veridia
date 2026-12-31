@@ -1,6 +1,8 @@
+import type { IndexReader } from './artifact-store.ts';
 import {
   ARTIFACTS,
   GENERATED,
+  listIgnored,
   listRecorded,
   readAttributes,
   runGit,
@@ -42,6 +44,7 @@ async function readPlace(
   cwd: string,
   env: Environment,
   isWorkspace: Place['isWorkspace'],
+  optional = false,
 ): Promise<Place | undefined> {
   const location = await runGit(cwd, env, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (location?.code !== 0) return undefined;
@@ -49,13 +52,37 @@ async function readPlace(
   if (prefix === undefined) return undefined;
   const ignoreCase = await runGit(cwd, env, ['config', '--type=bool', 'core.ignorecase']);
   // 設定がないと 1 を返す。
-  if (ignoreCase?.code !== 0 && ignoreCase?.code !== 1) throw unreadable();
+  if (ignoreCase?.code !== 0 && ignoreCase?.code !== 1) {
+    if (optional) return undefined;
+    throw unreadable();
+  }
   const top = '../'.repeat(prefix.split('/').length - 1);
   return {
     prefix,
     ignoresCase: ignoreCase.output.startsWith('true'),
     isWorkspace: (path) => isWorkspace(top + path),
   };
+}
+
+export async function canUseIndex(
+  cwd: string,
+  env: Environment,
+  reader: Pick<IndexReader, 'findUpward' | 'isWorkspace'>,
+  paths: readonly string[],
+): Promise<boolean> {
+  if (!(await reader.findUpward('.git'))) return true;
+  const place = await readPlace(cwd, env, reader.isWorkspace, true);
+  if (!place) return false;
+  // core.ignorecase が false でも、記録名と実名が同じファイルを指す場合がある。
+  const recorded = await listRecorded(cwd, env, { ...place, ignoresCase: true }, ['.veridia']);
+  if (!recorded) return false;
+  if (recorded.length > 0) {
+    throw new OperationError('WORKSPACE_CONFLICT', '.veridia 内に Git が追跡するファイルがあります。', {
+      path: recorded[0]!.path,
+    });
+  }
+  const ignored = await listIgnored(cwd, env, paths);
+  return ignored !== undefined && paths.every((path) => ignored.includes(path));
 }
 
 /** 何が記録されているか分からないまま書くと、記録された内容を失うことがある。 */

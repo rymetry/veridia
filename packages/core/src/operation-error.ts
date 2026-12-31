@@ -1,4 +1,9 @@
-export type ErrorCode = 'USAGE' | 'WORKSPACE_CONFLICT' | 'WRITE_FAILED';
+export type ErrorCode =
+  | 'USAGE'
+  | 'WORKSPACE_CONFLICT'
+  | 'WRITE_FAILED'
+  | 'SQLITE_LOCK_CONFLICT'
+  | 'FEATURE_NOT_FOUND';
 export type ErrorDetails = {
   /** 失敗の原因になったもの。ワークスペースからの相対パス。 */
   readonly path?: string;

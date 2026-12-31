@@ -1,6 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { openIndexReader } from '../src/artifact-store.ts';
+import { canUseIndex } from '../src/git-state.ts';
 import { inspectGitSettings, UNVERIFIED, type GitSettings } from '../src/git-settings.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith, stateOf } from './git.ts';
@@ -154,4 +156,24 @@ test('a Git without the setting that ignores case tells the cases apart', async 
   const root = await repositoryWith({});
   answerTo('core.ignorecase', { code: 1 }, '');
   expect((await stateOf(root))?.place.ignoresCase).toBe(false);
+});
+
+test.each(['rev-parse', 'config', 'ls-files', 'check-ignore'])(
+  'disables index writes when Git cannot answer %s',
+  async (command) => {
+    const root = await effectiveRepository();
+    const reader = await openIndexReader(root);
+    const paths = ['.veridia/index.lock', '.veridia/index.sqlite'];
+    expect(await canUseIndex(root, gitEnvironment(), reader, paths)).toBe(true);
+    answerTo(command, { code: 128 }, '');
+    expect(await canUseIndex(root, gitEnvironment(), reader, paths)).toBe(false);
+  },
+);
+
+test('does not substitute one ignored path for a different path', async () => {
+  const root = await effectiveRepository();
+  const reader = await openIndexReader(root);
+  const paths = ['.veridia/index.lock', '.veridia/index.sqlite'];
+  answerTo('check-ignore', null, '.veridia/index.lock\n.veridia/index.lock\n');
+  expect(await canUseIndex(root, gitEnvironment(), reader, paths)).toBe(false);
 });

@@ -21,6 +21,7 @@ export type RiskEvaluationResult =
       readonly declaredLevel: RiskLevel;
     };
 
+const RISK_LEVEL_SET: ReadonlySet<unknown> = new Set(RISK_LEVELS);
 const RISK_SCORE_SET: ReadonlySet<unknown> = new Set<number>(RISK_SCORES);
 
 const RISK_LEVEL_RANK: Readonly<Record<RiskLevel, number>> = {
@@ -28,6 +29,10 @@ const RISK_LEVEL_RANK: Readonly<Record<RiskLevel, number>> = {
   Medium: 1,
   High: 2,
 };
+
+export function isRiskLevel(value: unknown): value is RiskLevel {
+  return RISK_LEVEL_SET.has(value);
+}
 
 export function isRiskScore(value: unknown): value is RiskScore {
   return RISK_SCORE_SET.has(value);

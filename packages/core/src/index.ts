@@ -10,10 +10,30 @@ export {
 } from './artifact-store.ts';
 export {
   checkWorkspace,
+  type CheckOptions,
   type CheckResult,
   type Diagnostic,
+  type FeatureDecisionsStatus,
+  type FeatureStatus,
   type FileCounts,
+  type GateDecisionValidity,
+  type GateStatus,
+  type IndexedArtifactHash,
+  type ProjectFileStatus,
+  type RecordedDecisionCounts,
+  type RevisitAtWarning,
+  type RiskCounts,
+  type WorkspaceStatus,
+  type WorkspaceWarning,
 } from './check-workspace.ts';
+export {
+  checkWorkspaceWithIndex,
+  queryWorkspaceStatus,
+  syncWorkspaceIndex,
+  type IndexedCheckOptions,
+  type IndexedStatusOptions,
+  type IndexFaultHooks,
+} from './sqlite-index.ts';
 export type { Environment, GitSettings, GitSettingState } from './git-settings.ts';
 export {
   initializeWorkspace,
