@@ -541,3 +541,40 @@ test('preserves every readable path from a damaged baseline during explicit reco
     });
   }
 });
+
+test('rejects dot segments formed by alternatives, including adjacent choices', () => {
+  for (const part of ['@(..)', '@(.|..)', '{.,..}', '{x,.}.', '.@(x|.)', '{x,.}@(y|.)']) {
+    expect(reviewWatchPaths(watch, ['src/' + part + '/a.ts']), part).toStrictEqual(unknownPaths);
+  }
+  const names = ['.opts', 'foo..bar', '..suffix', '...'];
+  const selected = { ...watch, files: names.map(path => file(path, path)) };
+  expect(reviewWatchPaths(selected, ['{.,x}opts', 'foo@(..)bar', '@(..)suffix', '.{..,x}']))
+    .toMatchObject({ ok: true, matches: [...names].sort() });
+});
+
+test('checks saved timestamps against every prior design approval', () => {
+  const first = { ...previous, decidedAt: '2026-02-01T00:00Z' };
+  const checked = (decidedAt: string) => reviewWatchPaths(watch, currentPaths, [first], {
+    ...saved, baseline: { ...saved.baseline, previousPaths: oldPaths }, decidedAt,
+  });
+  for (const time of ['bad', '2026-01-31T23:59Z', '2026-02-01T09:00+09:00']) {
+    expect(checked(time)).toStrictEqual(unknownPaths);
+  }
+  expect(checked('2026-02-01T00:00:00.0001Z')).toMatchObject({ ok: true, matches: ['src/new.ts', 'src/old.ts'] });
+  expect(reviewWatchPaths(watch, currentPaths, [], { ...saved, decidedAt: 'bad' })).toStrictEqual(unknownPaths);
+});
+
+test('requires a well formed recovery even with no readable legacy patterns', () => {
+  const id = 'GATE2-old';
+  const history = [{ id }];
+  for (const patch of [{ previousPaths: undefined }, { previousPaths: 'src' }, { previousPaths: [1] },
+    { reconfirmedDecisionIds: id }, { reconfirmedDecisionIds: null }, { reconfirmedDecisionIds: undefined }]) {
+    const recovery = { previousPaths: oldPaths, reconfirmedDecisionIds: [id] };
+    Object.assign(recovery, patch);
+    expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).toStrictEqual(unknownPaths);
+  }
+  const recovery = { previousPaths: oldPaths, reconfirmedDecisionIds: [id] };
+  expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).toMatchObject({
+    ok: true, matches: ['src/new.ts', 'src/old.ts'],
+  });
+});

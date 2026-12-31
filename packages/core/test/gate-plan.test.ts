@@ -39,6 +39,15 @@ describe('risk and acceptance', () => {
   const missing = { code: 'light_brief_waiver_missing', id: medium.id };
   const allMissing = [missing, { ...missing, id: other.id }];
 
+  test('never lets extra request fields suppress required evidence', () => {
+    const request = { ...input, plan: both, missingPlanWaivers: true };
+    expect(evaluateGatePlan(request).issues).toStrictEqual(allMissing);
+    const external = { mode: 'exploratory-sbtm', externalCharter: 'SES-out' } as const;
+    const altered = { ...input, gate: 'gate2' as const, design: { ...exploration, designModes: [external],
+      exploratoryCharters: undefined }, missingCharters: 1 };
+    expect(evaluateGatePlan(altered).issues).toStrictEqual([{ code: 'undefined_reference', id: 'SES-out' }]);
+  });
+
   test('keeps Low light briefs optional and flags missing sources without blocking approval', () => {
     expect(evaluateGatePlan({
       ...input, gate: 'gate1+2', plan: { ...plan, requirements: [{ ...low, source: undefined }] },
@@ -136,6 +145,11 @@ describe('independent gate conditions', () => {
   const missing = { code: 'defeater_missing', id: raised.id };
   const unresolved = { code: 'defeater_unresolved', id: open.id };
   const assessment: GatePlanInput = { ...input, gate: 'gate2', plan: standard, design };
+
+  test('always checks design waivers on the public request', () => {
+    const request = { ...assessment, missingDesignWaivers: true };
+    expect(evaluateGatePlan(request).issues).toStrictEqual([missing, unresolved]);
+  });
 
   test('keeps unfinished design and defeaters out of Gate 1', () => {
     expect(evaluateGatePlan({ ...input, plan: standard, design })).toEqual({

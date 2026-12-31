@@ -99,12 +99,10 @@ test('requires every affected simultaneous decision including unknown policy sna
   const old = { ...first.record, id: 'GATE1-legacy', formalTargets: undefined };
   const other = { ...first.record, id: 'GATE1-second', formalTargets: [{ ...target, functionId: 'tax' }] };
   for (const peer of [old, other]) {
-    const feature = stage(3, [weaker], review).feature;
-    const input = { ...snapshot, feature, decisions: [peer, first.record] };
+    const input = { ...snapshot, decisions: [peer, first.record] };
     const targets = [weaker, { ...weaker, functionId: 'tax' }];
-    const plan = { ...feature.plan, formalTargets: targets };
     const assess = (additionalDecisionIds?: string[]) => reviewGate({
-      ...input, feature: { ...feature, plan: { ...plan, policyReview: { ...review, additionalDecisionIds } } },
+      ...input, feature: stage(3, targets, { ...review, additionalDecisionIds }).feature,
     }, now, 'gate1').issues;
     expect(assess()).toStrictEqual([{ code: 'policy_review_required', id: peer.id }]);
     expect(assess([peer.id])).toStrictEqual([]);

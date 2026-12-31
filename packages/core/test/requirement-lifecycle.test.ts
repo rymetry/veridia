@@ -238,6 +238,11 @@ test('allows historical models to reference retired requirements after the featu
 
 test('only binds the external session owned by the assessed feature', () => {
   const foreign = { ...charter, feature: 'FEAT-other' };
-  expect(assess({ designModes: [external] }, [foreign, charter])).toStrictEqual([]);
-  expect(assess({ designModes: [external] }, [foreign])).toStrictEqual([{ code: 'undefined_reference', id: charter.id }]);
+  const fields = { designModes: [external] };
+  expect(assess(fields, [{ ...foreign, id: 'SES-other' }, charter])).toStrictEqual([]);
+  for (const id of [charter.id, 'SES-OUT']) {
+    expect(assess(fields, [{ ...foreign, id }, charter])).toStrictEqual([{ code: 'duplicate_id', id: charter.id }]);
+  }
+  expect(assess(fields, [foreign])).toStrictEqual([{ code: 'foreign_reference', id: charter.id }]);
+  expect(assess(fields, [{ ...foreign, id: 'SES-OUT' }])).toStrictEqual([{ code: 'undefined_reference', id: charter.id }]);
 });

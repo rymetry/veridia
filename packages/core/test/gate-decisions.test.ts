@@ -1044,8 +1044,8 @@ test('does not accept duplicate question and waiver identities without decision 
   const questions = [question, { ...question, id: 'Q-Answer' }];
   const s = {
     ...input,
-    questions: questions.map(value => ({ ...file('qa/questions/' + value.id + '.yaml', JSON.stringify(value)), value })),
-    incompleteness: waivers.map(value => ({ ...file('qa/incompleteness/' + value.id + '.yaml', JSON.stringify(value)), value })),
+    questions: questions.map((value, i) => ({ ...file('qa/questions/Q-' + i + '.yaml', JSON.stringify(value)), value })),
+    incompleteness: waivers.map((value, i) => ({ ...file('qa/incompleteness/INC-' + i + '.yaml', JSON.stringify(value)), value })),
   };
   const issues = [{ code: 'duplicate_id', id: 'Q-Answer' }, { code: 'duplicate_id', id: 'INC-Waiver' }];
   expect(reviewGate(s, now, 'gate1').issues).toStrictEqual(issues);
@@ -1098,9 +1098,7 @@ test('preserves every diagnostic for a large list of references', () => {
   const references = () => evaluateGateCandidate(snapshot, now, { ...g1, questions: ids });
   expect(references).not.toThrow();
   const reports = references().issues;
-  expect(reports).toHaveLength(ids.length);
-  expect(reports[0]).toStrictEqual({ code: 'undefined_reference', id: 'Q-0' });
-  expect(reports.at(-1)).toStrictEqual({ code: 'undefined_reference', id: 'Q-129999' });
+  expect(reports).toStrictEqual(ids.map(id => ({ code: 'undefined_reference', id })));
 });
 
 test('compares recovered identities as a set while retaining the recorded digest order', () => {
@@ -1481,7 +1479,7 @@ test('keeps the old scope when required references outnumber recorded files', ()
   expect(matches({ ...linked, questions: [question.id], incompleteness: [waiver.id] })).toStrictEqual(['src/a.ts']);
 });
 
-test('does not treat one edited charter as evidence of two declared sessions', () => {
+test('checks charter declarations only against a complete recorded set, including an empty one', () => {
   const a = approval(watched(['src/**']), 'gate1+2', 1);
   const ids = ['SES-a', 'SES-b'];
   const b = withFeature({ ...watched(['src/a.ts']), decisions: [a] }, {
@@ -1492,9 +1490,11 @@ test('does not treat one edited charter as evidence of two declared sessions', (
     return { ...file('qa/exploratory/' + id + '.md', JSON.stringify(value)), value };
   });
   const current = { ...b, charters: charters.map(c => ({ ...c, bytes: Buffer.concat([c.bytes, Buffer.from(' ')]) })) };
-  for (const count of [1, 2]) {
+  for (const count of [0, 1, 2]) {
     const record = approval({ ...b, charters: charters.slice(0, count) }, 'gate1+2', 2);
-    expect(reviewedPaths({ ...current, decisions: [a, record] }).matches).toStrictEqual(count === 1 ? allFiles : ['src/a.ts']);
+    const decisions = [a, record];
+    expect(reviewedPaths({ ...b, charters, decisions }).matches).toStrictEqual(count === 2 ? ['src/a.ts'] : allFiles);
+    expect(reviewedPaths({ ...current, decisions }).matches).toStrictEqual(count ? ['src/a.ts'] : allFiles);
   }
 });
 
@@ -1705,5 +1705,215 @@ test('distinguishes equal IDs with different failures and different IDs with equ
   for (const [id, issue] of [[g2.id, wrongKind], [g1.id, { code: 'duplicate_id', id: g1.id }]] as const) {
     expect(both(input, { ...rejected, prerequisiteDecisionId: id }).issues)
       .toStrictEqual([{ code: 'rejected' }, duplicate, issue]);
+  }
+});
+
+const externalMode = { mode: 'exploratory-sbtm', externalCharter: 'SES-out' } as const;
+function session(requirement = 'REQ-a', risk = requirement, feature = plan.featureId, id = 'SES-out') {
+  const value = { schemaVersion: 1, id, feature, requirements: [requirement], risks: ['RISK-' + risk] } as const;
+  return { ...file('qa/exploratory/' + feature + '.md', JSON.stringify(value)), value };
+}
+
+test('keeps a contradictory charter from releasing the guarantee after the feature changes', () => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+  const input = watched(['src/a.ts'], 'diagnostic', downgrade);
+  const document = JSON.parse(Buffer.from(input.feature.bytes).toString());
+  const b = withFeature({ ...input, decisions: [a] }, {
+    requirements: [...document.requirements, { ...JSON.parse(featureText).requirements[0], id: 'REQ-b' }],
+    designModes: [...document.designModes, externalMode],
+  });
+  for (const charter of [session(), session('REQ-a', 'REQ-b')]) {
+    const valid = charter.value.risks[0] === 'RISK-REQ-a';
+    const s = { ...b, charters: [charter] };
+    const item = approval(s, 'gate1+2', 2);
+    expect(both(s, item).issues).toStrictEqual(valid ? [] : [{ code: 'traceability_bypass', id: 'SES-out' }]);
+    const next = withFeature({ ...s, decisions: [a, item] }, { policyReview: undefined });
+    const expected = valid ? [] : [{ code: 'policy_review_required', id: a.id }];
+    expect(reviewGate(next, now, 'gate1').issues).toStrictEqual(expected);
+    expect(both(next, approval(next, 'gate1', 3)).issues).toStrictEqual(expected);
+    expect(reviewedPaths(next).matches).toStrictEqual(valid ? ['src/a.ts'] : allFiles);
+  }
+});
+
+test('checks recovered charter envelopes and retired requirements even after design reformatting', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = withFeature({ ...watched(['src/a.ts']), decisions: [broad] }, {
+    designModes: [externalMode], retired: { requirements: ['REQ-old'] },
+  });
+  const planned = { ...b, decisions: [broad, approval(b, 'gate1', 2)] };
+  for (const [charter, expected] of [[session(), ['src/a.ts']], [session('REQ-a', 'REQ-other'), allFiles],
+    [session('REQ-old'), allFiles], [session('REQ-absent'), allFiles]] as const) {
+    const s = { ...planned, charters: [charter] };
+    const item = approval(s, 'gate2', 3);
+    const feature = { ...s.feature, bytes: Buffer.concat([s.feature.bytes, Buffer.from(' ')]) };
+    expect(reviewedPaths({ ...s, feature, decisions: [...s.decisions, item] }, 'gate2').matches).toStrictEqual(expected);
+  }
+});
+
+test('checks session ownership before selection without applying later collisions retroactively', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const s = withFeature({ ...watched(['src/a.ts']), decisions: [broad], charters: [session()] }, { designModes: [externalMode] });
+  const approved = approval(s, 'gate1+2', 2);
+  const foreign = session('REQ-a', 'REQ-a', 'FEAT-other');
+  for (const [charters, code] of [[[foreign], 'foreign_reference'], [[foreign, session()], 'duplicate_id'],
+    [[session(), session('REQ-a', 'REQ-a', 'FEAT-other', 'SES-OUT')], 'duplicate_id']] as const) {
+    const input = { ...s, charters };
+    const expected = [{ code, id: 'SES-out' }];
+    expect(reviewGate(input, now, 'gate1+2').issues).toStrictEqual(expected);
+    expect(evaluateGatePlan({ ...input, gate: 'gate1+2', nowMs: now }).issues).toStrictEqual(expected);
+    expect(both(input, approval(input, 'gate1+2', 2)).issues).toStrictEqual(expected);
+    expect(reviewGate(input, now, 'gate1').issues).toStrictEqual([]);
+    expect(reviewedPaths({ ...input, decisions: [broad, approved] }).matches).toStrictEqual(['src/a.ts']);
+  }
+});
+
+test('does not accept a copied feature digest as a missing design waiver', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = withFeature({ ...watched(['src/a.ts']), decisions: [a] }, {
+    tailoring: 'standard-e2e', structuredModel: {},
+    designModes: [{ mode: 'structured-model', id: 'MODEL-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+    requirements: [{ ...JSON.parse(featureText).requirements[0], risk: { impact: 5, probability: 5 } }],
+    defeaters: [{ id: 'DEF-a', requirements: ['REQ-a'], doubt: '取消' }],
+  });
+  const s = { ...b, decisions: [a, approval(b, 'gate1', 2)] };
+  const record = approval(s, 'gate2', 3);
+  const value = { ...waiver, scope: 'design' as const, defeaters: ['DEF-a'] };
+  const valid = { ...s, incompleteness: [{ ...file('qa/incompleteness/INC-a.yaml', JSON.stringify(value)), value }] };
+  for (const [digest, expected] of [[hash(b.feature.bytes), allFiles], [hash('旧台帳'), ['src/a.ts']]] as const) {
+    const inputHashes = { ...record.inputHashes, 'qa/incompleteness/INC-fake.yaml': digest };
+    const decisions = [...s.decisions, { ...record, inputHashes, audit: audit(inputHashes) }];
+    expect(reviewedPaths({ ...valid, decisions }, 'gate2').matches).toStrictEqual(expected);
+    expect(reviewedPaths(withFeature({ ...valid, decisions }, { title: '変更' }), 'gate2').matches).toStrictEqual(expected);
+  }
+});
+
+test('rejects cross-kind digest reuse outside the recorded gate and invalid hash encodings', () => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1', 1);
+  const s = { ...watched(['src/a.ts'], 'diagnostic', { ...downgrade, previousDecisionId: a.id }), decisions: [a] };
+  const record = approval(s, 'gate1', 2);
+  const q = { ...file('qa/questions/Q-d.yaml', '質問'), value: { ...question, scope: 'design' as const } };
+  const inc = { ...file('qa/incompleteness/INC-d.yaml', '台帳'), value: { ...waiver, scope: 'design' as const } };
+  const c = session();
+  const assess = (key: string, digest: string) => {
+    const item = { ...record, inputHashes: { ...record.inputHashes, [key]: digest } };
+    return reviewGate({ ...s, questions: [q], incompleteness: [inc], charters: [c], decisions: [a, item] }, now, 'gate1')
+      .previousPlans.map(d => d.id);
+  };
+  const blocked = [a.id, record.id];
+  for (const bytes of [s.feature.bytes, q.bytes, c.bytes]) expect(assess(inc.path, hash(bytes))).toStrictEqual(blocked);
+  expect(assess(q.path, hash(inc.bytes))).toStrictEqual(blocked);
+  expect(assess(inc.path, hash('消失した版'))).toStrictEqual([record.id]);
+  for (const key of [inc.path, 'qa/project.yaml#schemaVersion', s.feature.path + '#plan']) {
+    expect(assess(key, 'bad')).toStrictEqual(blocked);
+  }
+});
+
+test('keeps feature-only checks when recorded waivers and charters cannot be recovered', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const base = { ...watched(['src/a.ts']), decisions: [a] };
+  for (const [patch, expected] of [
+    [{}, ['src/a.ts']], [{ tailoring: 'standard-e2e' }, allFiles],
+    [{ retired: { sessions: ['SES-OUT'] } }, allFiles],
+    [{ requirements: [{ ...JSON.parse(featureText).requirements[0], risk: { impact: 3, probability: 2 } }] }, allFiles],
+  ] as const) {
+    const b = withFeature(base, { designModes: [externalMode], ...patch });
+    const record = approval(b, 'gate1+2', 2);
+    const inputHashes = { ...record.inputHashes, 'qa/incompleteness/INC-old.yaml': hash('旧台帳'),
+      'qa/exploratory/old.md': hash('旧チャーター') };
+    expect(reviewedPaths({ ...b, decisions: [a, { ...record, inputHashes }] }).matches).toStrictEqual(expected);
+  }
+});
+
+test('rejects duplicate, case-colliding and miscategorized inputs before binding their hashes', () => {
+  const first = { ...file('qa/incompleteness/INC-one.yaml', '1'), value: waiver };
+  const second = { ...file('qa/incompleteness/INC-two.yaml', '2'), value: { ...waiver, id: 'INC-two' } };
+  const issues = [{ code: 'traceability_bypass', id: plan.featureId }];
+  for (const path of [first.path, 'qa/incompleteness/INC-ONE.yaml', 'qa/questions/Q-fake.yaml']) {
+    const s = { ...snapshot, incompleteness: [first, { ...second, path }] };
+    for (const gate of ['gate1', 'gate1+2'] as const) {
+      expect(reviewGate(s, now, gate).issues).toStrictEqual(issues);
+      expect(evaluateGatePlan({ ...s, gate, nowMs: now }).issues).toStrictEqual(issues);
+      expect(both(s, approval(s, gate, 1)).issues).toStrictEqual(issues);
+    }
+  }
+});
+
+test('checks both clocks inclusive at the decision instant and retains sub-millisecond precision', () => {
+  const decidedAt = '2026-03-01T00:00:00.0005Z';
+  for (const [revisitAt, expected] of [[decidedAt, 'stale'], ['2026-03-01T00:00:00.0006Z', 'valid']] as const) {
+    const value = { ...waiver, revisitAt };
+    const s = { ...snapshot, incompleteness: [{ ...file('qa/incompleteness/INC-x.yaml', JSON.stringify(value)), value }] };
+    const record = { ...approval(s, 'gate1', 1), decidedAt };
+    const result = both(s, record);
+    expect(result.validity).toBe(expected);
+    const due = [{ code: 'revisit_at_due', id: waiver.id }];
+    expect(result.issues).toStrictEqual(expected === 'valid' ? [] : due);
+    expect(reviewGate({ ...s, decisions: [record] }, now, 'gate2').prerequisiteDecisionId)
+      .toBe(expected === 'valid' ? record.id : undefined);
+    expect(both(s, record, now + 1).issues).toStrictEqual(due);
+  }
+});
+
+test('keeps the same baseline snapshot for validation and scope advancement', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const s = { ...watched(['src/a.ts']), decisions: [a] };
+  const real = approval(s, 'gate1+2', 2);
+  let reads = 0;
+  const item = { ...real, get baseline() { return reads++ ? a.baseline : real.baseline; } };
+  expect(reviewedPaths({ ...s, decisions: [a, item] }).matches).toStrictEqual(['src/a.ts']);
+});
+
+test('reports each distinct reference even when another check already reported the same ID', () => {
+  const id = 'GATE1-missing';
+  const policyReview = { ...downgrade, previousDecisionId: id };
+  const s = withFeature(snapshot, { policyReview });
+  const missing = { code: 'undefined_reference', id };
+  const record = { ...approval(s, 'gate1', 1), policyReview: { ...policyReview, additionalDecisionIds: [id] } };
+  expect(both(s, record).issues).toStrictEqual([missing, missing, { code: 'policy_snapshot_mismatch' }]);
+  const gate2 = { ...decision('gate2', 2), policyReview, prerequisiteDecisionId: id };
+  for (const outcome of ['approved', 'rejected'] as const) {
+    expect(both(s, { ...gate2, outcome }).issues.filter(i => i.id === id)).toStrictEqual([missing, missing]);
+  }
+});
+
+test('treats malformed saved baseline fields as unknown on both monitoring axes', () => {
+  const s = watched(['src/a.ts']);
+  const item = approval(s, 'gate1+2', 1);
+  for (const patch of [
+    { commit: 'legacy' }, { currentPaths: [] }, { currentPaths: [1] }, { previousPaths: [1] },
+    { previousPaths: [' '] }, { currentPaths: [' '] }, { digest: [hash('旧')] },
+    { reconfirmedDecisionIds: [] }, { reconfirmedDecisionIds: ['GATE2-one'] },
+    { previousPaths: ['src/**'], reconfirmedDecisionIds: ['GATE2-one', 'GATE2-ONE'] },
+  ]) {
+    const invalid = structuredClone(item);
+    Object.assign(invalid.baseline!, patch);
+    const result = both(s, invalid);
+    expect(result.issues).toStrictEqual([{ code: 'paths_unknown' }]);
+    expect(result.monitoring).toStrictEqual({ comparison: 'unknown', definition: 'unknown' });
+  }
+});
+
+test('uses the plan of a simultaneous prerequisite and compares its review to the preceding round', () => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+  const s = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [a] };
+  const g1 = approval(s, 'gate1', 2);
+  const planned = { ...s, decisions: [a, g1] };
+  const design = { ...approval(planned, 'gate2', 2), formalTargets: [] };
+  expect(both(planned, design).validity).toBe('valid');
+  expect(both(planned, { ...design, proof: undefined }).issues).toStrictEqual([{ code: 'proof_changed' }]);
+  const invalid = { ...design, policyReview: { ...downgrade, previousDecisionId: g1.id } };
+  expect(both(planned, invalid).issues).toStrictEqual([
+    { code: 'undefined_reference', id: g1.id }, { code: 'policy_review_required', id: a.id },
+  ]);
+});
+
+test('checks explicit plan references against current inputs and allows design-only references', () => {
+  const g1 = { ...approval(snapshot, 'gate1', 1), questions: [question.id], incompleteness: [waiver.id] };
+  for (const scope of ['design', 'plan'] as const) {
+    const s = { ...snapshot,
+      questions: [{ ...file('qa/questions/Q-a.yaml', '回答'), value: { ...question, scope } }],
+      incompleteness: [{ ...file('qa/incompleteness/INC-a.yaml', '受容'), value: { ...waiver, scope } }],
+    };
+    expect(both(s, g1).issues).toStrictEqual(scope === 'plan' ? [{ code: 'inputs_changed' }] : []);
   }
 });
