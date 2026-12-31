@@ -471,10 +471,32 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       }
     }
     expect(parsePlan({ ...plan, tailoring: 'light-brief', requirements: requirements('High') }))
-      .toMatchObject({
+      .toEqual({
         ok: false,
-        problems: [{ code: 'light_brief_with_high_risk', pointer: '/tailoring' }],
+        problems: [{
+          code: 'light_brief_with_high_risk',
+          pointer: '/tailoring',
+          message: 'High リスクの要求を含む機能では light-brief を選択できません',
+        }],
       });
+  });
+
+  test.each([
+    [5, 'risk.level（Low）は算出値（High）より低くできません'],
+    [4, 'risk.level（Low）は算出値（Medium）より低くできません'],
+  ] as const)('rejects explicit Low at %i x 2 without migration advice', (impact, message) => {
+    const plan = parsePlan({
+      ...planSection52BillingCoupon(),
+      requirements: [{
+        id: 'SPEC-bill-01',
+        summary: '誤請求を防ぐ',
+        risk: { impact, probability: 2, level: 'Low' },
+      }],
+    });
+    expect(plan).toEqual({
+      ok: false,
+      problems: [{ code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level', message }],
+    });
   });
 
   test('rejects empty requirements, empty watchPaths, invalid risk scores, and unknown keys in parsePlan', () => {

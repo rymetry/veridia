@@ -499,7 +499,7 @@ test('recovers the original inline charter diagnostic from a sealed first-versio
   expect(await readFile(join(root, FEATURE), 'utf8')).toBe(source);
 });
 
-const legacyRiskFiles = {
+const omittedLevelFiles = {
   'qa/project.yaml': [
     'schemaVersion: 1',
     'valueProfile:',
@@ -511,8 +511,12 @@ const legacyRiskFiles = {
     'watchPaths: [src/pay/**]', 'tailoring: light-brief', 'requirements:',
     '  - id: REQ-1', '    summary: 二重請求を防ぐ', '    risk: { impact: 5, probability: 1 }',
     '  - id: REQ-2', '    summary: 誤請求を防ぐ', '    risk:',
-    '      impact: 5', '      probability: 1', '      level: Low',
+    '      impact: 5', '      probability: 1',
   ].join('\n'),
+};
+const legacyRiskFiles = {
+  ...omittedLevelFiles,
+  [FEATURE]: `${omittedLevelFiles[FEATURE]}\n      level: Low`,
 };
 
 test('reports the legacy Low declaration without editing it and accepts a user correction', async () => {
@@ -538,10 +542,19 @@ test('reports the legacy Low declaration without editing it and accepts a user c
   expect(await readFile(join(root, FEATURE), 'utf8')).toBe(corrected);
 });
 
-test('rebuilds sealed v2 Low counts for unchanged 5 x 1 requirements and reuses the v3 index', async () => {
-  const root = await workspaceWith(legacyRiskFiles);
+test.each([
+  { first: 'status', files: legacyRiskFiles, diagnostics: 1 },
+  { first: 'check', files: legacyRiskFiles, diagnostics: 1 },
+  { first: 'status', files: omittedLevelFiles, diagnostics: 0 },
+  { first: 'check', files: omittedLevelFiles, diagnostics: 0 },
+] as const)('$first rebuilds sealed v2 Low counts for 5 x 1 (diagnostics = $diagnostics)', async ({
+  first, files, diagnostics,
+}) => {
+  const root = await workspaceWith(files);
   const freshCheck = await checkWorkspaceWithIndex(root, { now });
   const freshStatus = await queryWorkspaceStatus(root, { now });
+  expect(freshCheck.diagnostics).toHaveLength(diagnostics);
+  expect(freshStatus.risks).toEqual({ High: 0, Medium: 2, Low: 0 });
   database(root, (db) => {
     db.exec("UPDATE meta SET value='2' WHERE key='EXTRACTOR_VERSION'");
     const row = db.prepare('SELECT metadata_json FROM files WHERE path=?').get(FEATURE);
@@ -549,19 +562,22 @@ test('rebuilds sealed v2 Low counts for unchanged 5 x 1 requirements and reuses 
     metadata.feature.risks = { High: 0, Medium: 0, Low: 2 };
     db.prepare("UPDATE files SET metadata_json=?, diagnostics_json='[]' WHERE path=?")
       .run(JSON.stringify(metadata), FEATURE);
-    for (const path of Object.keys(legacyRiskFiles)) {
+    for (const path of Object.keys(files)) {
       db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, path, '2'), path);
     }
   });
   const index = join(root, INDEX);
   const old = (await stat(index, { bigint: true })).ino;
-  await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(freshStatus);
-  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(freshCheck);
+  if (first === 'status') {
+    await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(freshStatus);
+  } else {
+    await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(freshCheck);
+  }
   const rebuilt = (await stat(index, { bigint: true })).ino;
   expect(rebuilt).not.toBe(old);
   database(root, (db) => {
     expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
-    for (const path of Object.keys(legacyRiskFiles)) {
+    for (const path of Object.keys(files)) {
       expect(db.prepare('SELECT seal_sha256 FROM files WHERE path=?').get(path))
         .toEqual({ seal_sha256: rowSeal(db, path) });
     }
@@ -569,7 +585,7 @@ test('rebuilds sealed v2 Low counts for unchanged 5 x 1 requirements and reuses 
   await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(freshCheck);
   await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(freshStatus);
   expect((await stat(index, { bigint: true })).ino).toBe(rebuilt);
-  for (const [path, content] of Object.entries(legacyRiskFiles)) {
+  for (const [path, content] of Object.entries(files)) {
     expect(await readFile(join(root, path), 'utf8')).toBe(content);
   }
 });
