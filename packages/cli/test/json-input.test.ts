@@ -50,7 +50,8 @@ test.each([
 ])('stdin rejects a non-text, non-byte chunk: $chunks', async ({ chunks }) => {
   const stdin = Readable.from(chunks);
   await expect(readJsonInput({ cwd: '', stdin }, 'stdin')).rejects.toMatchObject({
-    code: 'READ_FAILED', message: '標準入力を読み取れませんでした。', cause: expect.any(TypeError),
+    code: 'READ_FAILED', message: '標準入力を読み取れませんでした。',
+    cause: { name: 'TypeError', message: '標準入力には文字列か Uint8Array が必要です。' },
   });
 });
 
@@ -77,7 +78,8 @@ test.each(['stdin', 'inline'])('%s rejects raw lone surrogates but allows JSON e
   );
   for (const unit of ['\ud800', '\udfff']) {
     await expect(read('"' + unit + '"')).rejects.toMatchObject({
-      code: 'USAGE', message: '入力には UTF-8 の JSON を指定してください。', cause: expect.any(TypeError),
+      code: 'USAGE', message: '入力には UTF-8 の JSON を指定してください。',
+      cause: { name: 'TypeError', message: '入力に孤立サロゲートがあります。' },
     });
     await expect(read(JSON.stringify(unit))).resolves.toBe(unit);
   }
@@ -115,4 +117,9 @@ test.each(['{}', Buffer.from([0xff])])('a stream error takes priority over the p
   await expect(readJsonInput({ cwd: '', stdin }, 'stdin')).rejects.toMatchObject({
     code: 'READ_FAILED', message: '標準入力を読み取れませんでした。', cause,
   });
+});
+
+test('a later text chunk cannot replace a byte decoding error with a JSON syntax error', async () => {
+  const stdin = Readable.from([Buffer.from([0xff]), '{}']);
+  await expect(readJsonInput({ cwd: '', stdin }, 'stdin')).rejects.toMatchObject(invalidBytes);
 });
