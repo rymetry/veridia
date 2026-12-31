@@ -54,8 +54,9 @@ function serve(url: string) {
     request.emit('response', response);
     response.emit('data', bytes.subarray(0, 7));
     response.emit('data', bytes.subarray(7));
-    // 読み手が応答を受け取らないまま接続が閉じた場合も、待ち続けずに失敗させる。
-    if (!response.emit('end')) request.emit('error', new Error('ECONNRESET'));
+    // 全文受信後の切断を再現する。end を受けても処理が完了しなければ、切断で失敗する。
+    response.emit('end');
+    request.emit('error', new Error('ECONNRESET'));
   });
   return request;
 }
