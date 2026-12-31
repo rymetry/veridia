@@ -47,7 +47,9 @@ const OPENERS_BY_FILE = {
 const PUBLIC_ENTRY = '^@veridia/core$';
 /** core の中から見た、入口のあるファイル。src の直下にあるものだけを指す。 */
 const OWN_ENTRIES = '^(\\.\\.?/)+(src/)?(index|artifact-store|initialize-workspace)\\.ts$';
-const restrictOpeners = (allowed, entries = PUBLIC_ENTRY) => ({
+const FORMAL_ENTRY = '^@veridia/formal$';
+const SOLVER_ENTRY = '^(\\.\\.?/)+(src/)?(index|setup-solver)\\.ts$';
+const restrictOpeners = (allowed, entries = PUBLIC_ENTRY, solver = FORMAL_ENTRY) => ({
   'no-restricted-imports': [
     'error',
     {
@@ -62,6 +64,11 @@ const restrictOpeners = (allowed, entries = PUBLIC_ENTRY) => ({
           importNames: OPENERS.filter((opener) => !allowed.includes(opener)),
           message: '書き込みの入口は、決まったファイルだけが開く。',
         },
+        ...(solver ? [{
+          regex: solver,
+          importNames: ['setupSolver'],
+          message: 'ソルバの導入は Core のワークスペース検査を通す。',
+        }] : []),
       ],
     },
   ],
@@ -90,6 +97,15 @@ export default tseslint.config(
   {
     files: ['packages/core/src/**/*.ts'],
     rules: restrictOpeners([], `${PUBLIC_ENTRY}|${OWN_ENTRIES}`),
+  },
+  {
+    files: ['packages/core/src/prepare-solver.ts'],
+    rules: restrictOpeners([], `${PUBLIC_ENTRY}|${OWN_ENTRIES}`, null),
+  },
+  {
+    files: ['packages/formal/src/**/*.ts'],
+    ignores: ['packages/formal/src/index.ts'],
+    rules: restrictOpeners([], PUBLIC_ENTRY, `${FORMAL_ENTRY}|${SOLVER_ENTRY}`),
   },
   ...Object.entries(OPENERS_BY_FILE).map(([file, openers]) => ({
     files: [file],

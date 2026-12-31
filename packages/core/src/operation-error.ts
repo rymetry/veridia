@@ -1,11 +1,20 @@
+import type { SolverErrorReason } from '@veridia/formal';
+
 export type ErrorCode =
   | 'USAGE'
   | 'WORKSPACE_CONFLICT'
+  | 'SOLVER_CONFIG_INVALID'
+  | 'SOLVER_SETUP_FAILED'
   | 'READ_FAILED'
   | 'WRITE_FAILED'
   | 'SQLITE_LOCK_CONFLICT'
   | 'FEATURE_NOT_FOUND';
 export type ErrorDetails = {
+  readonly variable?: string;
+  readonly externalPath?: string;
+  readonly solverStatus?: 'solver_timeout' | 'solver_unknown' | 'solver_error';
+  readonly solverErrorReason?: SolverErrorReason;
+  readonly timeoutMs?: number;
   /** 失敗の原因になったもの。ワークスペースからの相対パス。 */
   readonly path?: string;
   /** 失敗する前に置き換え終えたファイル。 */

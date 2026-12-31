@@ -52,6 +52,7 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      - run: node tooling/install-z3.mjs
       - run: pnpm build
       - run: pnpm test
 

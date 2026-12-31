@@ -12,6 +12,7 @@ import {
 import { checkCommand } from './check-command.ts';
 import { completeOutput } from './complete-output.ts';
 import { initCommand } from './init-command.ts';
+import { setupSolverCommand } from './setup-solver-command.ts';
 import { statusCommand } from './status-command.ts';
 
 const EXIT_USAGE = 2;
@@ -37,6 +38,7 @@ const COMMANDS: readonly NamedCommand[] = [
     },
   }),
   { name: 'status', run: statusCommand },
+  { name: 'setup-solver', run: setupSolverCommand },
 ];
 
 /** コマンドの表から CLI を作る。できた CLI は例外を投げず、どの失敗も終了コードで返す。 */

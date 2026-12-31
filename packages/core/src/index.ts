@@ -44,3 +44,5 @@ export { readInputFile } from './input-file.ts';
 export type { ArtifactDirectory } from './layout.ts';
 export { managedPath, type ManagedPath } from './managed-path.ts';
 export { OperationError, type ErrorCode, type ErrorDetails } from './operation-error.ts';
+export { prepareSolver } from './prepare-solver.ts';
+export type { SetupSolverReport } from '@veridia/formal';
