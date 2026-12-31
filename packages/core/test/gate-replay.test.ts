@@ -167,3 +167,36 @@ test.each([
   const unrelated = { ...input, incompleteness: [other, source(selected.path, { ...waiver, ...patch })] };
   expect(both(unrelated, approval(unrelated, 'gate1', 1)).validity).toBe('valid');
 });
+
+test.each(['gate1', 'gate1+2'] as const)('distinguishes the positions of missing policy references in %s', gate => {
+  const earlier = approval(snapshot, 'gate1', 0);
+  const prior = approval(snapshot, 'gate1', 1);
+  const id = 'GATE1-missing';
+  const missing = { code: 'undefined_reference', id };
+  const mismatch = { code: 'policy_snapshot_mismatch' };
+  const primary = { ...downgrade, previousDecisionId: id };
+  const additional = { ...downgrade, previousDecisionId: prior.id, additionalDecisionIds: [id] };
+  const shifted = { ...additional, additionalDecisionIds: [earlier.id, id] };
+  for (const [policyReview, stored] of [[primary, additional], [additional, primary], [additional, shifted]] as const) {
+    const input = withFeature({ ...snapshot, decisions: [prior, earlier] }, { policyReview });
+    const record = approval(input, gate, 2);
+    expect(both(input, record).issues).toStrictEqual([missing]);
+    expect(both(input, { ...record, policyReview: stored }).issues).toStrictEqual([missing, missing, mismatch]);
+  }
+});
+
+test('checks a supplied baseline in a value-only history and permits absent monitoring data there', () => {
+  const { plan, design } = watched(['src/a.ts'], 'diagnostic').feature;
+  const input = { plan, design, gate: 'gate1' as const, nowMs: now, questions: [], charters: [], incompleteness: [] };
+  const check = (baseline: DecisionRecord['baseline']) =>
+    evaluateGatePlan({ ...input, decisionHistory: [first, { ...second, baseline }] }).issues;
+  expect(check(undefined)).toStrictEqual([]);
+  expect(check({ ...monitor(second), previousPaths: ['wrong/**'] })).toStrictEqual(required);
+});
+
+test('does not treat malformed single-field baselines as legacy identities', () => {
+  for (const baseline of [{ commit: ' ' }, { digest: '' }, { other: 'abc' }, { commit: 'abc', digest: 'old' }, { commit: 2 }]) {
+    const item = { ...second, baseline: baseline as DecisionRecord['baseline'] };
+    retry(narrowed, item, required);
+  }
+});

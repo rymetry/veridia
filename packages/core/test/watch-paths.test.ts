@@ -553,6 +553,7 @@ test('rejects dot segments formed by adjacent alternatives and character classes
   for (const part of [
     '@(..)', '@(.|..)', '{.,..}', '{x,.}.', '.@(x|.)', '{x,.}@(y|.)',
     '[.]', '.[.]', '[.][.]', '{x,.}[.]', '[.]@(x|.)', '.[!a]', '.[--0]',
+    '[.]?', '.?', '{x,.}?', '@(.|x)?',
   ]) {
     expect(reviewWatchPaths(watch, ['src/' + part + '/a.ts']), part).toStrictEqual(unknownPaths);
   }
@@ -600,4 +601,30 @@ test('requires a well formed recovery even with no readable legacy patterns', ()
   expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).toMatchObject({
     ok: true, matches: ['src/new.ts', 'src/old.ts'],
   });
+});
+
+test.each(['saved', 'previous'] as const)('snapshots the %s watch definition before reading its scope', kind => {
+  const id = 'GATE2-old';
+  const history = [{ id, baseline: { commit: 'old' } }];
+  const paths = ['src/**'];
+  const ids = [id];
+  const current = ['other/**'];
+  const reads = [0, 0, 0, 0];
+  function once(i: number) {
+    reads[i] = reads[i]! + 1;
+    return reads[i] === 1;
+  }
+  Object.defineProperty(paths, 0, { get: () => once(0) ? 'src/**' : 'elsewhere/**' });
+  Object.defineProperty(ids, 0, { get: () => once(1) ? id : 'GATE2-new' });
+  Object.defineProperty(current, 0, { get: () => once(2) ? 'other/**' : 'elsewhere/**' });
+  const baseline = { ...saved.baseline, previousPaths: paths, reconfirmedDecisionIds: ids,
+    get currentPaths() { return once(3) ? current : ['elsewhere/**']; } };
+  const record = { id: 'GATE2-current', baseline };
+  const review = kind === 'saved' ? reviewWatchPaths(watch, currentPaths, history, record)
+    : reviewWatchPaths(watch, currentPaths, [...history, record]);
+  if (!review.ok) expect.fail(review.reason);
+  expect(review.matches).toStrictEqual(kind === 'saved' ? ['other/a', 'src/new.ts', 'src/old.ts'] : ['other/a', 'src/new.ts']);
+  expect(review.baseline.previousPaths).toStrictEqual(kind === 'saved' ? ['src/**'] : ['other/**']);
+  expect(review.baseline.reconfirmedDecisionIds).toStrictEqual(kind === 'saved' ? [id] : undefined);
+  expect(reads).toStrictEqual([1, 1, 1, 1]);
 });
