@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { expect, test } from 'vitest';
+import { expect, expectTypeOf, test } from 'vitest';
 import {
   checkWorkspaceWithIndex,
   managedPath,
@@ -10,6 +10,7 @@ import {
 } from '@veridia/core';
 import { isNonBlankString, isValidId } from '@veridia/schema';
 import { readJsonInput } from '../src/json-input.ts';
+import { defineCommand, type NamedCommand, type Prepare } from '../src/command.ts';
 import { createCli, runCli } from '../src/run-cli.ts';
 import { contextFor, emptyWorkspace, parseLine, snapshot } from './streams.ts';
 
@@ -60,11 +61,13 @@ test.each(['boolean', 'string'] as const)('commands cannot redefine --json as %s
 test('shared option types keep per-command requiredness and cannot be changed after registration', async () => {
   const mode: { type: 'string' | 'boolean' } = { type: 'string' };
   const prepare = () => async () => result({});
-  const custom = createCli([
+  const shared = [
     { name: 'show', access: 'read', options: { mode }, prepare },
     { name: 'copy', access: 'write', directories: ['qa/questions'],
       options: { mode: { type: 'string', required: true } }, prepare },
-  ]);
+  ] as const;
+  expect(() => createCli(shared)).not.toThrow();
+  const custom = createCli(shared);
   mode.type = 'boolean';
   const cwd = await emptyWorkspace();
   for (const name of ['show', 'copy']) {
@@ -79,8 +82,8 @@ test('shared option types keep per-command requiredness and cannot be changed af
   });
 });
 
-const cli = createCli([
-  {
+const commands = [
+  defineCommand({
     name: 'record',
     access: 'write',
     directories: ['qa/questions'],
@@ -93,15 +96,18 @@ const cli = createCli([
       dry: { type: 'boolean' },
     },
     async prepare(context, { positional, options }) {
-      if (!positional || !isValidId(positional, 'question')) {
+      expectTypeOf(positional).toEqualTypeOf<string>();
+      expectTypeOf(options['operation-id']).toEqualTypeOf<string>();
+      expectTypeOf(options['review-hash']).toEqualTypeOf<string | undefined>();
+      if (!isValidId(positional, 'question')) {
         throw new OperationError('USAGE', '質問 ID が不正です。');
       }
       const operation = options['operation-id'];
-      if (typeof operation !== 'string' || !isNonBlankString(operation)) {
+      if (!isNonBlankString(operation)) {
         throw new OperationError('USAGE', '操作 ID が不正です。');
       }
       const file = options['audit-summary'];
-      const audit = typeof file === 'string' ? await readJsonInput(context, { file }) : null;
+      const audit = file !== undefined ? await readJsonInput(context, { file }) : null;
       return async (store) => {
         const path = managedPath(`qa/questions/${positional}.yaml`);
         const before = await store.read(path);
@@ -109,12 +115,13 @@ const cli = createCli([
         return result({ positional, options, audit, written });
       };
     },
-  },
-  {
+  }),
+  defineCommand({
     name: 'inspect',
     positional: 'optional',
     access: 'read',
     prepare({ cwd, now }, { positional }) {
+      expectTypeOf(positional).toEqualTypeOf<string | undefined>();
       if (positional !== undefined && !isValidId(positional, 'feature')) {
         throw new OperationError('USAGE', '機能 ID が不正です。');
       }
@@ -129,19 +136,20 @@ const cli = createCli([
         });
       };
     },
-  },
-  {
+  }),
+  defineCommand({
     name: 'parse',
-    access: 'none',
+    access: 'no-store',
     options: { input: { type: 'string', required: true } },
     async prepare(context, { options }) {
       const input = options.input;
-      if (typeof input !== 'string') throw new OperationError('USAGE', '入力が必要です。');
       const value = await readJsonInput(context, input === '-' ? 'stdin' : { file: input });
       return async (...artifacts) => result({ count: artifacts.length, value });
     },
-  },
-]);
+  }),
+];
+
+const cli: ReturnType<typeof createCli> = (argv, context) => createCli(commands)(argv, context);
 
 async function indexedWorkspace() {
   const cwd = await emptyWorkspace();
@@ -216,24 +224,29 @@ test('the writer receives the positional argument, operation ID, both hashes and
   expect((await readdir(cwd)).sort()).toEqual(['audit.json', 'qa']);
 });
 
-test('write access is limited to the declared directories', async () => {
-  const cwd = await emptyWorkspace();
-  const restricted = createCli([{
-    name: 'restricted', access: 'write', directories: ['qa/questions'],
-    prepare: () => async (store) => {
-      const before = await store.read(managedPath('qa/decisions/GATE1-pay.yaml'));
-      await store.apply({ writes: [{ before, bytes: Buffer.from('denied') }] });
-      return result({});
+test('write access stays limited to the registered directories across invocations', async () => {
+  const directories: ['qa/questions' | 'qa/decisions'] = ['qa/questions'];
+  const custom = createCli([{
+    name: 'restricted', access: 'write', directories,
+    prepare() {
+      directories[0] = 'qa/decisions';
+      return async (store) => {
+        const before = await store.read(managedPath('qa/decisions/GATE1-pay.yaml'));
+        return result({ written: await store.apply({ writes: [{ before, bytes: Buffer.from('no') }] }) });
+      };
     },
   }]);
-  expect(await invoke(restricted, cwd, ['restricted'])).toEqual({
-    code: 3, ok: false, command: 'restricted',
-    error: {
-      code: 'INTERNAL', details: {},
-      message: 'qa/decisions/GATE1-pay.yaml は、このコマンドが書いてよい場所ではありません。',
-    },
-  });
-  expect(await readdir(cwd)).toEqual([]);
+  const cwd = await emptyWorkspace();
+  for (let i = 0; i < 2; i++) {
+    expect(await invoke(custom, cwd, ['restricted'])).toEqual({
+      code: 3, ok: false, command: 'restricted',
+      error: {
+        code: 'INTERNAL', details: {},
+        message: 'qa/decisions/GATE1-pay.yaml は、このコマンドが書いてよい場所ではありません。',
+      },
+    });
+    expect(await readdir(cwd)).toEqual([]);
+  }
 });
 
 test('reader-only commands scan current data in memory without creating or updating an index', async () => {
@@ -351,4 +364,46 @@ test('a writer can use every declared root in the same change set', async () => 
     code: 0, command: 'batch', ok: true, data: { written: paths },
   });
   for (const path of paths) expect(await readFile(join(cwd, path), 'utf8')).toBe(path);
+});
+
+test('scope follows the declared option type even when it is a flag', async () => {
+  type Writer = Extract<NamedCommand, { access: 'write' }>;
+  expectTypeOf<[]>().not.toMatchTypeOf<Writer['directories']>();
+  expectTypeOf<Parameters<Awaited<ReturnType<Prepare<void>>>>>().toEqualTypeOf<[]>();
+  const custom = createCli([defineCommand({
+    name: 'probe', access: 'no-store',
+    options: { scope: { type: 'boolean' }, trace: { type: 'boolean', required: true } },
+    prepare(_, { options, positional }) {
+      expectTypeOf(positional).toEqualTypeOf<undefined>();
+      expectTypeOf(options.scope).toEqualTypeOf<boolean | undefined>();
+      expectTypeOf(options.trace).toEqualTypeOf<boolean>();
+      return async () => result(options);
+    },
+  })]);
+  expect(await invoke(custom, '', ['probe', '--scope', '--trace'])).toEqual({
+    code: 0, ok: true, command: 'probe', data: { scope: true, trace: true },
+  });
+});
+
+test('prepare and its reader share one cwd even if the caller supplies a getter', async () => {
+  const cwd = await emptyWorkspace();
+  const other = await emptyWorkspace();
+  const custom = createCli([{
+    name: 'show', access: 'read',
+    prepare: ({ cwd }) => async (reader) => result({
+      cwd, files: (await reader.list('qa/questions')).files,
+    }),
+  }]);
+  await mkdir(join(cwd, 'qa/questions'), { recursive: true });
+  await writeFile(join(cwd, 'qa/questions/Q-2.yaml'), 'data');
+  const context = contextFor(cwd);
+  const roots = [cwd, other];
+  const code = await custom(['show', '--json'], {
+    ...context,
+    get cwd() { return roots.shift() ?? other; },
+  });
+  expect(code).toBe(0);
+  expect(parseLine(context.stdout.text)).toEqual({
+    ok: true, command: 'show', data: { cwd, files: ['qa/questions/Q-2.yaml'] },
+  });
 });

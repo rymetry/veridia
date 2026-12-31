@@ -2,7 +2,13 @@ import { finished, type Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { openArtifactReader, openArtifactStore, OperationError, type ErrorDetails } from '@veridia/core';
 import { isValidId } from '@veridia/schema';
-import type { CliContext, NamedCommand, OptionDefinitions } from './command.ts';
+import {
+  defineCommand,
+  type CliContext,
+  type CommandArguments,
+  type NamedCommand,
+  type OptionDefinitions,
+} from './command.ts';
 import { checkCommand } from './check-command.ts';
 import { completeOutput } from './complete-output.ts';
 import { initCommand } from './init-command.ts';
@@ -19,9 +25,9 @@ type Cli = (argv: readonly string[], context: CliContext) => Promise<number>;
 
 const COMMANDS: readonly NamedCommand[] = [
   { name: 'init', run: initCommand },
-  {
+  defineCommand({
     name: 'check',
-    access: 'none',
+    access: 'no-store',
     options: { scope: { type: 'string' } },
     prepare(context, { options }) {
       if (options.scope !== undefined && !isValidId(options.scope, 'feature')) {
@@ -29,13 +35,14 @@ const COMMANDS: readonly NamedCommand[] = [
       }
       return () => checkCommand(context, options);
     },
-  },
+  }),
   { name: 'status', run: statusCommand },
 ];
 
 /** コマンドの表から CLI を作る。できた CLI は例外を投げず、どの失敗も終了コードで返す。 */
 export function createCli(commands: readonly NamedCommand[]): Cli {
-  return async (argv, context) => {
+  const registry = register(commands);
+  return async (input, context) => {
     // 取り出すたびに答えが変わる context でも、始めに見張った出力先だけを使う。
     const streams = attempt(() => ({ stdout: context.stdout, stderr: context.stderr }));
     if (!streams) return EXIT_FAILURE;
@@ -44,12 +51,16 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
     // 出力先は、コマンドが動いている間に壊れることもある。
     const watches: (() => void)[] = [];
     try {
-      const candidate = findCommand(commands, argv);
+      const argv = [...input];
+      const candidate = findCommand(registry, argv);
       json = wantsJsonOutput(argv, candidate);
       for (const stream of Object.values(streams)) watches.push(watch(stream, () => {}));
-      const { name, run } = await selectCommand(commands, argv, candidate.command, context);
-      command = name;
-      const { exitCode, data, text } = await run();
+      const selected = selectCommand(argv, candidate);
+      command = selected.command.name;
+      const { cwd, now, env, stdin } = context;
+      const { exitCode, data, text } = await execute(
+        selected.command, selected.args, { cwd, now, env, stdin, ...streams },
+      );
       const output = json ? JSON.stringify({ ok: exitCode === 0, command, data }) : text;
       return (await send(streams.stdout, output)) ? exitCode : EXIT_FAILURE;
     } catch (error) {
@@ -60,19 +71,50 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
   };
 }
 
-export const runCli = createCli(COMMANDS);
+export const runCli: Cli = (argv, context) => createCli(COMMANDS)(argv, context);
 
-function findCommand(commands: readonly NamedCommand[], argv: readonly string[]) {
-  const allOptions: OptionDefinitions = {};
-  for (const { options } of commands) Object.assign(allOptions, options);
-  const { positionals } = parseCommandArgs([...argv], allOptions, false);
-  const command = commands.find(({ name }) => name === positionals[0]);
-  return { command, allOptions };
+function register(commands: readonly NamedCommand[]) {
+  let entries: NamedCommand[];
+  try {
+    // 予備解析と本解析が常に同じ宣言を使うよう、各オプションを登録時に写す。
+    entries = commands.map((command) => {
+      const { options: declared, ...rest } = command;
+      const options = Object.fromEntries(
+        Object.entries(declared ?? {}).map(([key, option]) => [key, { ...option }] as const),
+      );
+      return rest.access === 'write'
+        ? { ...rest, options, directories: [...rest.directories] as const }
+        : { ...rest, options };
+    });
+  } catch (error) {
+    // 宣言自体を読めない場合も、呼び出し側の出力先に実行失敗を返す。
+    return { error };
+  }
+  const types = new Map<string, OptionDefinitions[string]>();
+  for (const command of entries) {
+    for (const [key, option] of Object.entries(command.options ?? {})) {
+      if (key === 'json') throw new TypeError('--json は共通オプションです。');
+      const previous = types.get(key);
+      if (previous && previous.type !== option.type) {
+        throw new TypeError(`--${key} の型がコマンド間で異なります。`);
+      }
+      types.set(key, option);
+    }
+  }
+  return { entries, allOptions: Object.fromEntries(types) };
+}
+
+function findCommand(registry: ReturnType<typeof register>, argv: readonly string[]) {
+  if ('error' in registry) throw registry.error;
+  const { entries, allOptions } = registry;
+  const { positionals } = parseCommandArgs(argv, allOptions, false);
+  const command = entries.find(({ name }) => name === positionals[0]);
+  return { command, allOptions, entries };
 }
 
 export function wantsJsonOutput(
   argv: readonly string[],
-  { command, allOptions } = findCommand(COMMANDS, argv),
+  { command, allOptions } = findCommand(register(COMMANDS), argv),
 ): boolean {
   const options = command ? command.options : allOptions;
   let expectsValue = false;
@@ -110,7 +152,9 @@ function describeFailure(error: unknown, { json, command }: Request): Failure {
   if (json) {
     return {
       code,
-      text: JSON.stringify({ ok: false, command, error: { code, message, details } }),
+      text: JSON.stringify({
+        ok: false, command: code === 'USAGE' ? null : command, error: { code, message, details },
+      }),
     };
   }
   const lines = [
@@ -121,26 +165,23 @@ function describeFailure(error: unknown, { json, command }: Request): Failure {
   return { code, text: lines.join('\n') };
 }
 
-async function selectCommand(
-  commands: readonly NamedCommand[],
+function selectCommand(
   argv: readonly string[],
-  command: NamedCommand | undefined,
-  context: CliContext,
+  { command, entries }: ReturnType<typeof findCommand>,
 ) {
   const { positionals, values, tokens } = parseCommandArgs(
-    [...argv],
+    argv,
     { ...command?.options, ...JSON_OPTION },
     true,
   );
-  const [name, positional, extra] = positionals;
+  const [, positional, extra] = positionals;
   if (
     !command ||
-    name !== command.name ||
     extra !== undefined ||
     (command.positional === undefined && positional !== undefined) ||
     (command.positional === 'required' && positional === undefined)
   ) {
-    const names = commands.map(({ name }) => name).join('|');
+    const names = entries.map(({ name }) => name).join('|');
     throw new OperationError('USAGE', `使い方: veridia ${names} [--json]`);
   }
   const seen = new Set<string>();
@@ -158,27 +199,31 @@ async function selectCommand(
   }
 
   const { json: _json, ...options } = values;
-  const args = { positional, options };
+  return { command, args: { positional, options } };
+}
+
+async function execute(command: NamedCommand, args: CommandArguments, context: CliContext) {
   switch (command.access) {
     case undefined:
-      return { name, run: () => command.run(context, options) };
-    case 'none':
-      return { name, run: await command.prepare(context, args) };
-    case 'read': {
+      return command.run(context, args.options);
+    case 'no-store': {
       const run = await command.prepare(context, args);
-      return { name, run: async () => run(await openArtifactReader(context.cwd)) };
+      return run();
+    }
+    case 'read': {
+      const { cwd } = context;
+      const run = await command.prepare(context, args);
+      return run(await openArtifactReader(cwd));
     }
     case 'write': {
+      const { cwd } = context;
       const run = await command.prepare(context, args);
-      return {
-        name,
-        run: async () => run(await openArtifactStore(context.cwd, command.directories)),
-      };
+      return run(await openArtifactStore(cwd, command.directories));
     }
   }
 }
 
-function parseCommandArgs(args: string[], options: OptionDefinitions, strict: boolean) {
+function parseCommandArgs(args: readonly string[], options: OptionDefinitions, strict: boolean) {
   try {
     return parseArgs({ args, options, strict, allowPositionals: true, tokens: true });
   } catch (error) {

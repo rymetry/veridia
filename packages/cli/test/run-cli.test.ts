@@ -217,11 +217,11 @@ test('an error reading command options before parsing is reported on stderr', as
   expect(context.stdout.text).toBe('');
 });
 
-const customCli = createCli([
+const customCli: ReturnType<typeof createCli> = (argv, context) => createCli([
   { name: 'copy', run: echoOptions, options: { target: { type: 'string' }, dry: { type: 'boolean' } } },
   { name: 'show', run: echoOptions, options: { adapter: { type: 'string' } } },
   { name: 'other', run: echoOptions },
-]);
+])(argv, context);
 
 test.each([
   [['--target', 'show', 'copy', '--dry', '--json'], 'copy', { target: 'show', dry: true }],

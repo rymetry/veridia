@@ -19,7 +19,6 @@ export type CommandResult = {
   readonly text: string;
 };
 export type CommandOptions = {
-  readonly scope?: string;
   readonly [option: string]: string | boolean | undefined;
 };
 export type Command = (context: CliContext, options?: CommandOptions) => Promise<CommandResult>;
@@ -29,28 +28,47 @@ export type OptionDefinitions = Readonly<Record<string, {
   readonly required?: boolean;
 }>>;
 
-type CommandArguments = {
-  readonly positional: string | undefined;
-  readonly options: CommandOptions;
+type Arity = 'required' | 'optional' | undefined;
+type Value<T> = T extends 'boolean' ? boolean : string;
+export type CommandArguments<O extends OptionDefinitions = OptionDefinitions, P extends Arity = Arity> = {
+  readonly positional: P extends 'required' ? string : P extends 'optional' ? string | undefined : undefined;
+  readonly options: {
+    readonly [K in keyof O]: Value<O[K]['type']> | (O[K]['required'] extends true ? never : undefined);
+  };
 };
 
-type Handler<T> = (artifacts: T) => Promise<CommandResult>;
-type Prepare<T> = (
+type Handler<T> = T extends void ? () => Promise<CommandResult> : (artifacts: T) => Promise<CommandResult>;
+export type Prepare<T, O extends OptionDefinitions = OptionDefinitions, P extends Arity = Arity> = (
   context: CliContext,
-  args: CommandArguments,
+  args: CommandArguments<O, P>,
 ) => Handler<T> | Promise<Handler<T>>;
 
-export type NamedCommand = {
+type PreparedCommand<O extends OptionDefinitions, P extends Arity> = {
   readonly name: string;
-  readonly options?: OptionDefinitions;
-  readonly positional?: 'required' | 'optional';
+  readonly options?: O;
+  readonly positional?: P;
 } & (
-  | { readonly access?: undefined; readonly positional?: never; readonly run: Command }
-  | { readonly access: 'none'; readonly prepare: Prepare<void> }
-  | { readonly access: 'read'; readonly prepare: Prepare<ArtifactReader> }
+  | { readonly access: 'no-store'; readonly prepare: Prepare<void, O, P> }
+  | { readonly access: 'read'; readonly prepare: Prepare<ArtifactReader, O, P> }
   | {
       readonly access: 'write';
-      readonly directories: readonly ArtifactDirectory[];
-      readonly prepare: Prepare<ArtifactStore>;
+      readonly directories: readonly [ArtifactDirectory, ...ArtifactDirectory[]];
+      readonly prepare: Prepare<ArtifactStore, O, P>;
     }
 );
+
+export type NamedCommand = PreparedCommand<OptionDefinitions, Arity> | {
+  readonly name: string;
+  readonly options?: OptionDefinitions;
+  readonly positional?: never;
+  readonly access?: never;
+  readonly run: Command;
+};
+
+/** 個々の宣言から引数型を推論し、検査後にだけ prepare を呼ぶ共通の表に載せる。 */
+export function defineCommand<const O extends OptionDefinitions = {}, P extends Arity = undefined>(
+  command: PreparedCommand<O, P>,
+): NamedCommand;
+export function defineCommand(command: NamedCommand): NamedCommand {
+  return command;
+}
