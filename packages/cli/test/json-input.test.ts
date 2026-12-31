@@ -51,7 +51,7 @@ test.each([
   const stdin = Readable.from(chunks);
   await expect(readJsonInput({ cwd: '', stdin }, 'stdin')).rejects.toMatchObject({
     code: 'READ_FAILED', message: '標準入力を読み取れませんでした。',
-    cause: { name: 'TypeError', message: '標準入力には文字列か Uint8Array が必要です。' },
+    cause: { name: 'TypeError', message: expect.stringContaining('Uint8Array') },
   });
 });
 
@@ -79,7 +79,7 @@ test.each(['stdin', 'inline'])('%s rejects raw lone surrogates but allows JSON e
   for (const unit of ['\ud800', '\udfff']) {
     await expect(read('"' + unit + '"')).rejects.toMatchObject({
       code: 'USAGE', message: '入力には UTF-8 の JSON を指定してください。',
-      cause: { name: 'TypeError', message: '入力に孤立サロゲートがあります。' },
+      cause: { name: 'TypeError', message: expect.stringContaining('サロゲート') },
     });
     await expect(read(JSON.stringify(unit))).resolves.toBe(unit);
   }

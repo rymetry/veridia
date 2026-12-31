@@ -88,6 +88,55 @@ test('registration rejects an option whose value parseArgs discards', () => {
     .toThrow(/--__proto__/);
 });
 
+test('registration rejects a non-enumerable required option alongside visible options', () => {
+  const options = { dry: { type: 'boolean' }, 'operation-id': { type: 'string', required: true } } as const;
+  Object.defineProperty(options, 'operation-id', { enumerable: false });
+  expect(() => createCli([{ name: 'record', options, run: async () => result({}) }]))
+    .toThrow(/--operation-id.*列挙/);
+});
+
+test('registration rejects an option literal that sets the prototype', () => {
+  const options = { __proto__: { type: 'string', required: true } } as const;
+  expect(() => createCli([{ name: 'record', options, run: async () => result({}) }]))
+    .toThrow(/プロトタイプ/);
+});
+
+test('a null-prototype option table preserves required options', async () => {
+  const options = { 'operation-id': { type: 'string', required: true } } as const;
+  Object.setPrototypeOf(options, null);
+  const record = defineCommand({
+    name: 'record', access: 'no-store', options,
+    prepare: (_, args) => async () => result(args.options),
+  });
+  expect(() => createCli([record])).not.toThrow();
+  const custom = createCli([record]);
+  expect(await invoke(custom, '', ['record'])).toEqual({
+    code: 2, ok: false, command: null,
+    error: { code: 'USAGE', message: '--operation-id を指定してください。', details: {} },
+  });
+  expect(await invoke(custom, '', ['record', '--operation-id', 'op'])).toEqual({
+    code: 0, ok: true, command: 'record', data: { 'operation-id': 'op' },
+  });
+});
+
+test('options named after Object methods are undefined when omitted and keep supplied values', async () => {
+  const custom = createCli([defineCommand({
+    name: 'show', access: 'no-store',
+    options: { constructor: { type: 'string' }, toString: { type: 'boolean' } },
+    prepare: (_, { options }) => async () => result({
+      missing: [options.constructor === undefined, options.toString === undefined],
+      options,
+    }),
+  })]);
+  expect(await invoke(custom, '', ['show'])).toEqual({
+    code: 0, ok: true, command: 'show', data: { missing: [true, true], options: {} },
+  });
+  expect(await invoke(custom, '', ['show', '--constructor', 'item', '--toString'])).toEqual({
+    code: 0, ok: true, command: 'show',
+    data: { missing: [false, false], options: { constructor: 'item', toString: true } },
+  });
+});
+
 test.each([
   ['type', { type: 'number' }],
   ['required', { type: 'boolean', required: 'false' }],
@@ -476,6 +525,7 @@ test('read and write access stay bound to the original workspace and declared ro
 test('a writer can use every declared root in the same change set', async () => {
   const cwd = await emptyWorkspace();
   const paths = ['qa/questions/Q-1.yaml', 'qa/decisions/GATE1-pay.yaml'];
+  expect(paths).toHaveLength(2);
   const custom = createCli([{
     name: 'batch', access: 'write', directories: ['qa/questions', 'qa/decisions'],
     prepare: () => async (store) => {
