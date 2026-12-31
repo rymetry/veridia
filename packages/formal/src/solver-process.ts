@@ -1,0 +1,261 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
+import { execPath, platform } from 'node:process';
+import { clearTimeout, setTimeout } from 'node:timers';
+import { buildChildEnv } from './solver-paths.ts';
+import type { ConfirmedSolverErrorReason, SolverEnvironment } from './types.ts';
+
+interface ProcessOptions {
+  readonly executable: string | null;
+  readonly args: string[];
+  readonly env: SolverEnvironment;
+  readonly tempDir: string;
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  readonly exit: { frame: string; marker: string };
+}
+
+type Failure = ConfirmedSolverErrorReason | 'solver_timeout';
+type ProcessResult<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      failure: Failure;
+      confirmed: boolean;
+      shutdown: boolean;
+      exitCode: number | null;
+      signal: string | null;
+    };
+
+interface Transport {
+  exchange(frame: string, marker: string): Promise<string>;
+  check(): void;
+  fail(reason: ConfirmedSolverErrorReason): never;
+}
+
+type State<T> =
+  | { kind: 'running' }
+  | { kind: 'shutdown'; value: T; acknowledged: boolean }
+  | { kind: 'reaping' }
+  | { kind: 'settled' };
+
+async function waitFor(event: Promise<void>): Promise<void> {
+  const elapsed = Promise.withResolvers<void>();
+  const timer = setTimeout(elapsed.resolve, 250);
+  await Promise.race([event, elapsed.promise]);
+  clearTimeout(timer);
+}
+
+// マーカー行が分割されても、検索し直すのは直前の末尾だけ。UTF-8 は応答が揃ってから復号する。
+function readFrame(marker: string, accept: (text: string) => void) {
+  const pattern = new RegExp(`\\n${marker}\\r?\\n`);
+  let markerSuffix = '\n';
+  const parts: Buffer[] = [];
+  return (chunk: Buffer) => {
+    const block = markerSuffix + chunk.toString('latin1');
+    const match = pattern.exec(block);
+    parts.push(chunk);
+    if (!match) {
+      // mutator-disable-next-line MethodExpression: マーカー未検出の接頭辞を再走査しても一致位置と応答は同じ。
+      markerSuffix = block.slice(-marker.length - 2);
+      return true;
+    }
+    if (/[^ \r\n\t]/.test(block.slice(match.index + match[0].length))) return false;
+    const bytes = Buffer.concat(parts);
+    const payload = bytes.subarray(0, bytes.length - block.length + match.index + 1);
+    const text = payload.toString('utf8');
+    if (!Buffer.from(text).equals(payload)) return false;
+    accept(text);
+    return true;
+  };
+}
+
+export async function runSolverProcess<T>(
+  options: ProcessOptions,
+  interact: (transport: Transport) => Promise<T>,
+): Promise<ProcessResult<T>> {
+  const env = buildChildEnv(options.env, options.tempDir, platform);
+  const deadline = performance.now() + options.timeoutMs;
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(options.executable ?? execPath, options.args, {
+      cwd: options.cwd, env, windowsHide: true,
+    });
+  } catch {
+    return {
+      ok: false, failure: 'spawn_failed', confirmed: true, shutdown: false,
+      exitCode: null, signal: null,
+    };
+  }
+
+  const result = Promise.withResolvers<ProcessResult<T>>();
+  const closed = Promise.withResolvers<void>();
+  const exited = Promise.withResolvers<void>();
+  const stopped = new Error('ソルバとの通信を終了しました。');
+  let state: State<T> = { kind: 'running' };
+  let pending: { read: ReturnType<typeof readFrame>; reject: (error: Error) => void } | undefined;
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let eof = false;
+  let confirmed = false;
+  let exitCode: number | null = null;
+  let signal: string | null = null;
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const remaining = Math.max(0, deadline - performance.now());
+  const timer = setTimeout(() => fail('solver_timeout'), Math.ceil(remaining));
+
+  function alive() {
+    return !confirmed && child.exitCode === null && child.signalCode === null;
+  }
+
+  function dispose() {
+    state = { kind: 'settled' };
+    clearTimeout(timer);
+    clearTimeout(grace);
+    child.off('spawn', start).off('exit', onExit).off('close', onClose);
+    child.stdout.off('data', onOutput).off('end', onEnd);
+    child.stderr.off('data', onDiagnostic);
+    // 破棄したパイプや回収できなかった子からも遅れて error が届く。
+    const ignore = () => {};
+    child.off('error', onError).on('error', ignore);
+    child.stdin.off('error', onInputError).on('error', ignore);
+    child.stdout.off('error', onReadError).on('error', ignore);
+    child.stderr.off('error', onReadError).on('error', ignore);
+  }
+
+  function fail(first: Failure | { cause: unknown }) {
+    if (state.kind === 'settled' || state.kind === 'reaping') return;
+    const shutdown = state.kind === 'shutdown';
+    state = { kind: 'reaping' };
+    pending?.reject(stopped);
+    pending = undefined;
+    void recover(first, shutdown);
+  }
+
+  async function recover(first: Failure | { cause: unknown }, shutdown: boolean) {
+    if (alive()) child.kill('SIGKILL');
+    await waitFor(closed.promise);
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+    await waitFor(exited.promise);
+    dispose();
+    if (!confirmed) child.unref();
+    if (typeof first === 'object') {
+      result.reject(confirmed ? first.cause : new Error('ソルバの終了を確認できません。', first));
+    } else {
+      result.resolve({ ok: false, failure: first, shutdown, confirmed, exitCode, signal });
+    }
+  }
+
+  function check() {
+    if (performance.now() > deadline) fail('solver_timeout');
+    if (state.kind !== 'running') throw stopped;
+  }
+
+  function onOutput(chunk: Buffer) {
+    stdoutBytes += chunk.length;
+    if (stdoutBytes > 16 * 1024 * 1024) return fail('output_limit_exceeded');
+    const valid = pending ? pending.read(chunk) : !/[^ \r\n\t]/.test(chunk.toString('latin1'));
+    if (!valid) fail('protocol_error');
+  }
+
+  function onDiagnostic(chunk: Buffer) {
+    stderrBytes += chunk.length;
+    if (stderrBytes > 1024 * 1024) fail('output_limit_exceeded');
+  }
+
+  function onEnd() {
+    eof = true;
+    if (state.kind !== 'shutdown' || !state.acknowledged) fail('premature_exit');
+  }
+
+  function onExit(code: number | null, by: string | null) {
+    confirmed = true;
+    exited.resolve();
+    exitCode = code;
+    signal = by;
+    clearTimeout(grace);
+    // exit の後に残りの stdout が届くので、終了マーカーの欠落は EOF で判定する。
+    if (state.kind === 'running') fail('premature_exit');
+    else if (code !== 0 || by !== null) fail('nonzero_exit');
+  }
+
+  function onClose(code: number | null, by: string | null) {
+    closed.resolve();
+    if (state.kind !== 'shutdown' || !confirmed || !eof) {
+      return fail('premature_exit');
+    }
+    if (code !== 0 || by !== null) return fail('nonzero_exit');
+    if (performance.now() > deadline) return fail('solver_timeout');
+    const { value } = state;
+    dispose();
+    result.resolve({ ok: true, value });
+  }
+
+  function onError() {
+    if (child.pid === undefined) {
+      confirmed = true;
+      exited.resolve();
+      fail('spawn_failed');
+    } else {
+      fail('premature_exit');
+    }
+  }
+
+  function onInputError(error: Error & { code?: string }) {
+    if (state.kind === 'shutdown' &&
+        (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED')) return;
+    fail('premature_exit');
+  }
+
+  function onReadError() {
+    fail('protocol_error');
+  }
+
+  function exchange(frame: string, marker: string) {
+    check();
+    const reply = Promise.withResolvers<string>();
+    const read = readFrame(marker, (text) => {
+      pending = undefined;
+      reply.resolve(text);
+    });
+    pending = { read, reject: reply.reject };
+    child.stdin.write(frame);
+    return reply.promise;
+  }
+
+  function shutdown(value: T) {
+    check();
+    if (!alive()) return fail('premature_exit');
+    state = { kind: 'shutdown', value, acknowledged: false };
+    const read = readFrame(options.exit.marker, (text) => {
+      if (/[^ \r\n\t]/.test(text)) return fail('protocol_error');
+      if (state.kind === 'shutdown') state.acknowledged = true;
+      pending = undefined;
+    });
+    pending = { read, reject: () => {} };
+    // 全体の期限は起動時のタイマーが引き続き監視する。終了猶予は生存中だけ適用する。
+    grace = setTimeout(() => {
+      if (alive()) fail(performance.now() >= deadline ? 'solver_timeout' : 'shutdown_timeout');
+    }, 1_000);
+    child.stdin.end(options.exit.frame);
+  }
+
+  function start() {
+    void interact({
+      exchange, check,
+      fail(reason) {
+        fail(reason);
+        throw stopped;
+      },
+    }).then(shutdown).catch((cause: unknown) => fail({ cause }));
+  }
+
+  child.on('error', onError).once('exit', onExit).once('close', onClose);
+  child.stdin.on('error', onInputError);
+  child.stdout.on('error', onReadError).on('data', onOutput).once('end', onEnd);
+  child.stderr.on('error', onReadError).on('data', onDiagnostic);
+  child.once('spawn', start);
+  return result.promise;
+}

@@ -41,6 +41,16 @@ export default {
   allowedSeverity: 'error',
   forbidden: [
     {
+      name: 'resolver-never-spawns-or-writes-cache',
+      comment: 'ソルバ探索からプロセス起動やキャッシュ書込へ直接・間接を問わず到達させない。',
+      severity: 'error',
+      from: { path: '^packages/formal/src/resolve-solver\\.ts$' },
+      to: {
+        path: '^packages/formal/src/(solver-process|runner|solver-cache|setup-solver)\\.ts$',
+        reachable: true,
+      },
+    },
+    {
       name: 'only-store-touches-files',
       comment: '安全な書き込みを通らない経路を作らせない。',
       severity: 'error',
