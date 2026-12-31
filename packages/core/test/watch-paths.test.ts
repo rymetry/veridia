@@ -605,7 +605,7 @@ test('requires a well formed recovery even with no readable legacy patterns', ()
 
 test.each(['saved', 'previous'] as const)('snapshots the %s watch definition before reading its scope', kind => {
   const id = 'GATE2-old';
-  const history = [{ id, baseline: { commit: 'old' } }];
+  const history = [{ id, decidedAt: '2026-02-01T00:00Z', baseline: { commit: 'old' } }];
   const paths = ['src/**'];
   const ids = [id];
   const current = ['other/**'];
@@ -619,7 +619,7 @@ test.each(['saved', 'previous'] as const)('snapshots the %s watch definition bef
   Object.defineProperty(current, 0, { get: () => once(2) ? 'other/**' : 'elsewhere/**' });
   const baseline = { ...saved.baseline, previousPaths: paths, reconfirmedDecisionIds: ids,
     get currentPaths() { return once(3) ? current : ['elsewhere/**']; } };
-  const record = { id: 'GATE2-current', baseline };
+  const record = { id: 'GATE2-current', decidedAt: '2026-02-02T00:00Z', baseline };
   const review = kind === 'saved' ? reviewWatchPaths(watch, currentPaths, history, record)
     : reviewWatchPaths(watch, currentPaths, [...history, record]);
   if (!review.ok) expect.fail(review.reason);

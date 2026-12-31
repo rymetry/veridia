@@ -89,11 +89,11 @@ export function consistentReferences(
   targets: DecisionRecord['formalTargets'], record: DecisionRecord,
 ) {
   const ids = new Set<string>(record.defeaters);
-  for (const target of targets ?? []) for (const id of target.requirements) ids.add(id);
+  targets?.forEach(target => target.requirements.forEach(id => ids.add(id)));
   for (const item of [...questions, ...incompleteness, ...charters]) {
-    for (const id of item.requirements ?? []) ids.add(id);
+    item.requirements?.forEach(id => ids.add(id));
   }
-  for (const entry of incompleteness) for (const id of entry.defeaters ?? []) ids.add(id);
+  for (const entry of incompleteness) entry.defeaters?.forEach(id => ids.add(id));
   return new Set(Array.from(ids, normalizeId)).size === ids.size;
 }
 

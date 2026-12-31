@@ -7,9 +7,11 @@ import { decisionRounds } from './decision-rounds.ts';
 import { assessArtifacts, inspectFeature, multipleModels, type PriorPlans } from './gate-conditions.ts';
 import { belongsToGate, canonicalJson, includesPlanInputs, planHash, recordedInputs, sha256, type GateInputs } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
-import { advancePolicy, checkPolicyReview, emptyPolicyHistory } from './policy-review.ts';
+import { advancePolicy, assessPolicy, emptyPolicyHistory } from './policy-review.ts';
 import { consistentEnvelope, consistentReferences, decisionReferenceChecker, type FeatureInputs } from './requirement-lifecycle.ts';
-import { advanceWatch, canConfirmWatch, emptyWatchHistory, isLegacyBaseline, isWatchBaseline, type WatchHistory } from './watch-paths.ts';
+import {
+  advanceWatch, canConfirmWatch, emptyWatchHistory, isLegacyBaseline, isWatchBaseline, snapshotBaseline, type WatchHistory,
+} from './watch-paths.ts';
 
 export interface PriorDecisions extends PriorPlans {
   readonly watch: WatchHistory;
@@ -24,8 +26,8 @@ export type Slot =
       readonly prior: PriorDecisions;
       readonly references: {
         readonly artifacts: readonly GateIssue[];
-        readonly policy: readonly GateIssue[];
-        readonly prerequisite: readonly GateIssue[];
+        readonly policy: ReturnType<typeof assessPolicy> | undefined;
+        readonly prerequisite: GateIssue | undefined;
       };
       readonly audit: ReturnType<typeof readAudit>;
       readonly eligible: boolean;
@@ -48,14 +50,7 @@ export function readAudit(raw: DecisionAudit | undefined, hashes: DecisionRecord
 
 function snapshotDecision(source: DecisionRecord) {
   const { audit: raw, ...fields } = source;
-  if (fields.baseline) {
-    const baseline = { ...fields.baseline };
-    for (const key of ['previousPaths', 'currentPaths', 'reconfirmedDecisionIds'] as const) {
-      const paths = baseline[key];
-      if (Array.isArray(paths)) baseline[key] = paths.slice();
-    }
-    fields.baseline = baseline;
-  }
+  if (fields.baseline) fields.baseline = snapshotBaseline(fields.baseline);
   const audit = readAudit(raw, fields.inputHashes);
   const decision = 'audit' in source ? { ...fields, audit: audit.audit } : fields;
   return { decision, audit };
@@ -222,16 +217,15 @@ export function decisionHistory(
     const { prerequisiteDecisionId } = decision;
     const formalTargets = decision.gate === 'gate2' ? appliedPlan?.formalTargets : decision.formalTargets;
     const artifacts = references(decision);
-    const policy = decision.policyReview
-      ? checkPolicyReview({ formalTargets, policyReview: decision.policyReview }, prior.policies) : [];
+    const policy = decision.policyReview && assessPolicy({ formalTargets, policyReview: decision.policyReview }, prior.policies);
     const target = prerequisiteDecisionId === undefined ? undefined : resolvePlan(prerequisiteDecisionId, true);
-    const prerequisite = target && 'code' in target ? [target] : [];
+    const prerequisite = target && 'code' in target ? target : undefined;
     // 一括決裁の採用には基準点の連続性も必要。旧形式と値だけの計画検査では既存の方針を引き継ぐ。
     const { gate, baseline } = decision;
     const watchEligible = gate !== 'gate1+2' || (baseline === undefined && !sources) ||
       (baseline && isLegacyBaseline(baseline)) || canConfirmWatch(prior.watch, baseline);
-    const eligible = watchEligible && !duplicates.length && !artifacts.length && !policy.length &&
-      !prerequisite.length && !audit.issues.length && consistent(decision, appliedPlan);
+    const eligible = watchEligible && !duplicates.length && !artifacts.length && !policy?.issues.length &&
+      !policy?.references.size && !prerequisite && !audit.issues.length && consistent(decision, appliedPlan);
     return { conflict, source, decision, prior, references: { artifacts, policy, prerequisite }, audit, eligible };
   }
 

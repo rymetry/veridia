@@ -36,8 +36,6 @@ export function glob(pattern: string) {
     const chars: Step[] = [];
     const tokens = part.match(/\[[^\[\]\\]+\]|\{[^{}]*\}|@\([^()]*\)|[?*+!@]\(|./gsu);
     if (!tokens) return;
-    // 選択肢は空文字を許さないため、相対要素になり得るのは最大2トークン。
-    let singleDots = 0;
     const explicitDot = tokens[0]!.includes('.');
     for (const token of tokens) {
       if (token === '*') chars.push(token);
@@ -50,7 +48,6 @@ export function glob(pattern: string) {
         } catch {
           return;
         }
-        if (explicitDot && range.test('.')) singleDots++;
         chars.push((char, i, next) => {
           if (range.test(char)) next.add(i + 1);
         });
@@ -59,8 +56,6 @@ export function glob(pattern: string) {
           : token.startsWith('@(') ? token.slice(2, -1).split('|') : [token];
         if (token.startsWith('{') && choices.length < 2) return;
         if (token !== '(' && token !== ')' && choices.some((text) => !text || /[{}()\[\]\\*?]/.test(text))) return;
-        if (tokens.length === 1 && choices.includes('..')) return;
-        if (choices.includes('.')) singleDots++;
         const alternatives = choices.map((text) => [...text]);
         chars.push((_, i, next, name) => {
           for (const text of alternatives) {
@@ -69,7 +64,8 @@ export function glob(pattern: string) {
         });
       }
     }
-    if (tokens.length <= 2 && singleDots === tokens.length) return;
+    // .* など可変長の隠しファイル指定を保ち、固定長の選択肢・文字クラス・? は実際の照合規則で調べる。
+    if (explicitDot && !chars.includes('*') && (accepts(['.'], chars) || accepts(['.', '.'], chars))) return;
     segments.push((name, i, next) => {
       if (name.startsWith('.') && !explicitDot) return;
       if (accepts([...name], chars)) next.add(i + 1);

@@ -26,8 +26,8 @@ export function advancePolicy(
 ): { policies: PolicyHistory; applied: boolean } {
   const unknown = new Set(history.unknown);
   for (const record of approvals) {
-    const { issues, brokenReference } = assessPolicy(record, history);
-    if (!record.formalTargets || brokenReference) {
+    const { issues, references } = assessPolicy(record, history);
+    if (!record.formalTargets || references.size) {
       unknown.add(record.id);
     } else if (!blocked && !issues.length) {
       return {
@@ -45,10 +45,15 @@ export function advancePolicy(
 type PolicyPlan = Pick<FeaturePlan, 'policyReview' | 'formalTargets'>;
 
 export function checkPolicyReview(plan: PolicyPlan, history: PolicyHistory): GateIssue[] {
-  return assessPolicy(plan, history).issues;
+  const { references, issues } = assessPolicy(plan, history);
+  return [...references.values(), ...issues];
 }
 
-function assessPolicy(
+export function policyDecisionIds(review: PolicyReview) {
+  return [review.previousDecisionId, ...(review.additionalDecisionIds ?? [])];
+}
+
+export function assessPolicy(
   plan: PolicyPlan,
   { previousPlans, resolvePlan, unknown, lastReview }: PolicyHistory,
 ) {
@@ -72,26 +77,25 @@ function assessPolicy(
     }
   }
   const issues: GateIssue[] = [];
+  const references = new Map<number, GateIssue>();
   const outstanding = new Set(affected);
   const referencedTargets = new Set<string>();
   if (review) {
-    const references = [review.previousDecisionId, ...(review.additionalDecisionIds ?? [])];
     const through = previousPlans.at(-1);
-    for (const id of references) {
+    for (const [position, id] of policyDecisionIds(review).entries()) {
       const decision = resolvePlan(id);
       if ('code' in decision) {
-        issues.push(decision);
+        references.set(position, decision);
         continue;
       }
       if (!through || decision.outcome === 'rejected' || compareTimestamps(decision.decidedAt, through.decidedAt) > 0) {
-        issues.push({ code: 'undefined_reference', id });
+        references.set(position, { code: 'undefined_reference', id });
         continue;
       }
       for (const target of decision.formalTargets ?? []) referencedTargets.add(targetId(target));
       if (known.size || !review.mappings.length) outstanding.delete(id);
     }
   }
-  const brokenReference = issues.length > 0;
   for (const id of outstanding) issues.push({ code: 'policy_review_required', id });
   if (review) {
     const canReusePriorMappings = !affected.size && lastReview && canonicalJson(lastReview) === canonicalJson(review);
@@ -121,7 +125,7 @@ function assessPolicy(
     }
     for (const id of invalid) issues.push({ code: 'policy_mapping_invalid', id });
   }
-  return { issues, brokenReference };
+  return { issues, references };
 }
 
 function sameRequirements(expected: readonly string[], actual: unknown): boolean {

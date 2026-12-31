@@ -10,6 +10,7 @@ import type { GateDecisionValidity, GateIssue } from './gate-issue.ts';
 import { checkGateTime } from './gate-plan.ts';
 import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
 import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDecisions, type Slot } from './decision-history.ts';
+import { policyDecisionIds } from './policy-review.ts';
 import { checkMonitoring, reviewWatch, type MonitoringResult, type WatchSnapshot, type WatchReview } from './watch-paths.ts';
 
 export interface GateSnapshot extends GateInputs {
@@ -71,23 +72,28 @@ function assess(
   return { ...selected, ...evaluation, issues, audit, proof };
 }
 
-function appendReferences(issues: GateIssue[], references: Extract<Slot, { conflict: false }>['references']) {
-  const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
-  // 計画と決裁で同じ方針を検査した分と、既報の ID 重複だけをまとめる。
-  const reported = new Map<string, number>();
-  for (const issue of issues) {
-    const id = key(issue);
-    reported.set(id, (reported.get(id) ?? 0) + 1);
+function appendReferences(
+  issues: GateIssue[], { artifacts, policy, prerequisite }: Extract<Slot, { conflict: false }>['references'],
+  reviewed?: DecisionRecord['policyReview'],
+) {
+  // ID の重複は定義ごと、方針の参照は同じ欄・同じ配列位置を再検査したときだけまとめる。
+  const duplicates = new Set(issues.filter(issue => issue.code === 'duplicate_id').map(issue => issue.id));
+  function append(issue: GateIssue) {
+    if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
   }
-  function append(issue: GateIssue, shared: boolean) {
-    const id = key(issue);
-    const count = reported.get(id);
-    if (count && (shared || issue.code === 'duplicate_id')) reported.set(id, count - 1);
-    else issues.push(issue);
+  for (const issue of artifacts) append(issue);
+  if (policy) {
+    const ids = reviewed && policyDecisionIds(reviewed);
+    for (const [position, issue] of policy.references) {
+      if (ids?.[position] !== issue.id) append(issue);
+    }
+    const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
+    const reported = new Set(issues.map(key));
+    for (const issue of policy.issues) {
+      if (!reported.has(key(issue))) issues.push(issue);
+    }
   }
-  for (const issue of references.artifacts) append(issue, false);
-  for (const issue of references.policy) append(issue, true);
-  for (const issue of references.prerequisite) append(issue, false);
+  if (prerequisite) append(prerequisite);
   return issues;
 }
 
@@ -108,7 +114,8 @@ function latest(
     if (audit && !issues.some(({ code }) => code === 'audit_inputs_changed')) issues.push({ code: 'audit_inputs_changed' });
     issues.push({ code: 'inputs_changed' });
   }
-  appendReferences(issues, references);
+  const { plan } = snapshot.feature;
+  appendReferences(issues, references, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined);
   if (gate !== 'gate2' && !policyMatches(decision, snapshot.feature.plan)) {
     issues.push({ code: 'policy_snapshot_mismatch' });
   }

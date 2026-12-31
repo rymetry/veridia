@@ -70,10 +70,19 @@ export function isWatchBaseline(value: DecisionBaseline | undefined): value is W
     (reconfirmedDecisionIds === undefined || validRecovery(previousPaths, reconfirmedDecisionIds));
 }
 
+export function snapshotBaseline(value: DecisionBaseline): DecisionBaseline {
+  const baseline = { ...value };
+  for (const key of ['previousPaths', 'currentPaths', 'reconfirmedDecisionIds'] as const) {
+    const paths = baseline[key];
+    if (Array.isArray(paths)) baseline[key] = paths.slice();
+  }
+  return baseline;
+}
+
 export function isLegacyBaseline(value: DecisionBaseline): boolean {
-  const keys = Object.keys(value);
-  if (keys.length !== 1) return false;
-  const identity = keys[0] === 'commit' ? value.commit : keys[0] === 'digest' ? value.digest : undefined;
+  const [key, extra] = Object.keys(value);
+  if (extra !== undefined || (key !== 'commit' && key !== 'digest')) return false;
+  const identity = value[key];
   return typeof identity === 'string' && isNonBlankString(identity);
 }
 
@@ -156,6 +165,10 @@ export function reviewWatch(
 
 type DatedApproval = Approval & { readonly decidedAt: string };
 
+function snapshotApproval({ id, decidedAt, baseline }: Approval): Approval {
+  return { id, decidedAt, baseline: baseline && snapshotBaseline(baseline) };
+}
+
 /**
  * Gate 2・一括承認を時刻順で評価する。時刻の省略は全件同刻の場合だけ許す。
  * saved の再照合は、承認時に保存した旧・新両方のパターンで行う。
@@ -163,10 +176,12 @@ type DatedApproval = Approval & { readonly decidedAt: string };
 export function reviewWatchPaths(
   snapshot: WatchSnapshot,
   currentPaths: readonly string[],
-  previous: readonly Approval[] = [],
-  saved?: Approval,
+  approvals: readonly Approval[] = [],
+  recorded?: Approval,
 ): WatchReview {
   if (snapshot.environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
+  const previous = approvals.map(snapshotApproval);
+  const saved = recorded && snapshotApproval(recorded);
   const savedAt = saved?.decidedAt;
   if (savedAt !== undefined && !isIsoTimestampWithTimezone(savedAt)) return { ok: false, reason: 'paths_unknown' };
   const ids = new Set<string>();
