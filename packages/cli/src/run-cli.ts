@@ -6,6 +6,7 @@ import type { CliContext, Command, CommandOptions } from './command.ts';
 import { checkCommand } from './check-command.ts';
 import { completeOutput } from './complete-output.ts';
 import { initCommand } from './init-command.ts';
+import { setupSolverCommand } from './setup-solver-command.ts';
 import { statusCommand } from './status-command.ts';
 
 const EXIT_USAGE = 2;
@@ -27,6 +28,7 @@ const COMMANDS: readonly NamedCommand[] = [
   { name: 'init', run: initCommand },
   { name: 'check', run: checkCommand, options: { scope: { type: 'string' } } },
   { name: 'status', run: statusCommand },
+  { name: 'setup-solver', run: setupSolverCommand },
 ];
 
 /** コマンドの表から CLI を作る。できた CLI は例外を投げず、どの失敗も終了コードで返す。 */

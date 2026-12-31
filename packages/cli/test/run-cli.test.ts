@@ -3,7 +3,9 @@ import { createWriteStream } from 'node:fs';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import { expectSolverExit } from '../../../tooling/expect-solver-exit.ts';
+import * as core from '@veridia/core';
 import { OperationError } from '@veridia/core';
 import type { Command, CliContext } from '../src/command.ts';
 import { createCli, runCli } from '../src/run-cli.ts';
@@ -109,7 +111,7 @@ test.each([
   },
 );
 
-const USAGE = '使い方: veridia init|check|status [--json]';
+const USAGE = '使い方: veridia init|check|status|setup-solver [--json]';
 
 test.each([[[]], [['unknown']], [['init', 'extra']], [['check', './scope']], [['']]])(
   'a wrong command is a usage error: %j',
@@ -689,4 +691,137 @@ test.each<[string, number, (stream: Writable, done: () => void) => void]>([
   end(slow, finish);
   await settle();
   expect(results).toEqual([code]);
+});
+
+test('setup-solver returns a negative report without installing or touching qa', async () => {
+  const cwd = await emptyWorkspace();
+  const context = contextFor(cwd);
+  const env = { TMPDIR: cwd, VERIDIA_SOLVER_INSTALL: '0', HOME: cwd };
+  const code = await runCli(['setup-solver', '--json'], { ...context, env });
+  expect(code).toBe(1);
+  expect(context.stderr.text).toBe('');
+  expect(parseLine(context.stdout.text)).toEqual({
+    ok: false, command: 'setup-solver', data: {
+      status: 'solver_not_found', solver: null, smoke: null,
+      cache: { directory: join(cwd, '.veridia'), action: 'skipped' },
+      attempts: [
+        { stage: 'native', source: 'path', status: 'not_found' },
+        { stage: 'workspace', source: 'workspace', status: 'not_found' },
+        { stage: 'cache', source: 'cache-wasm', status: 'not_found' },
+      ],
+    },
+  });
+  const text = contextFor(cwd);
+  expect(await runCli(['setup-solver'], { ...text, env })).toBe(1);
+  expect(text.stdout.text).toBe('ソルバ診断\tsolver_not_found\nキャッシュ\tskipped\nZ3 が見つかりません。\n');
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test.each(['--scope', '--invalid', 'extra'])('setup-solver rejects %s without side effects', async (arg) => {
+  const cwd = await emptyWorkspace();
+  const result = await runJson(cwd, 'setup-solver', arg, '--json');
+  expect(result).toMatchObject({
+    code: 2, stderr: '', output: { ok: false, command: null, error: { code: 'USAGE', details: {} } },
+  });
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test('setup-solver rejects explicit cache overlap even when native Z3 is available', async () => {
+  const cwd = await emptyWorkspace();
+  const context = contextFor(cwd);
+  const externalPath = join(cwd, 'QA', 'not-created');
+  const env = { TMPDIR: cwd, PATH: process.env.PATH, VERIDIA_CACHE_DIR: externalPath };
+  expect(await runCli(['setup-solver', '--json'], { ...context, env })).toBe(3);
+  expect(parseLine(context.stdout.text)).toEqual({
+    ok: false, command: 'setup-solver', error: {
+      code: 'SOLVER_CONFIG_INVALID', message: expect.stringMatching(/qa/),
+      details: { variable: 'VERIDIA_CACHE_DIR', externalPath },
+    },
+  });
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test('setup-solver reports the native solver as text and JSON', async () => {
+  const cwd = await emptyWorkspace();
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: cwd,
+    VERIDIA_SOLVER_INSTALL: '0' };
+  const context = contextFor(cwd);
+  expect(await runCli(['setup-solver', '--json'], { ...context, env })).toBe(0);
+  const { data } = parseLine(context.stdout.text);
+  expect(data).toMatchObject({
+    status: 'ready', solver: { kind: 'native', version: expect.stringMatching(/^\d+\./) },
+    cache: { action: 'not_needed' }, smoke: { passed: true },
+  });
+  const text = contextFor(cwd);
+  expect(await runCli(['setup-solver'], { ...text, env })).toBe(0);
+  expect(text.stdout.text).toBe(
+    `ソルバ診断\tready\nキャッシュ\tnot_needed\nZ3\tnative\t${data.solver.version}\t${data.solver.location}\n`,
+  );
+  expect(await readdir(cwd)).toEqual([]);
+});
+
+test('does not install into the default cache under QA or a conflicting workspace', async () => {
+  const cwd = await emptyWorkspace();
+  const context = contextFor(cwd);
+  const HOME = join(cwd, 'QA');
+  const env = { HOME, TMPDIR: cwd };
+  expect(await runCli(['setup-solver', '--json'], { ...context, env })).toBe(3);
+  expect(parseLine(context.stdout.text)).toEqual({
+    ok: false, command: 'setup-solver', error: {
+      code: 'WORKSPACE_CONFLICT', message: expect.stringContaining('qa'),
+      details: { externalPath: join(HOME, '.veridia') },
+    },
+  });
+  expect(await readdir(cwd)).toEqual([]);
+  const file = join(cwd, 'qa');
+  await writeFile(file, 'untouched');
+  const conflict = contextFor(cwd);
+  expect(await runCli(['setup-solver', '--json'], {
+    ...conflict, env: { TMPDIR: cwd, HOME: cwd },
+  })).toBe(3);
+  expect(parseLine(conflict.stdout.text)).toMatchObject({
+    ok: false, command: 'setup-solver', error: { code: 'WORKSPACE_CONFLICT', details: { path: 'qa' } },
+  });
+  expect(await readdir(cwd)).toEqual(['qa']);
+  expect(await readFile(file, 'utf8')).toBe('untouched');
+});
+
+test('reports invalid settings, a missing home and explicit solver timeouts separately', async () => {
+  const cwd = await emptyWorkspace();
+  for (const [env, code, details] of [
+    [{ VERIDIA_SOLVER_INSTALL: 'no' }, 'SOLVER_CONFIG_INVALID', { variable: 'VERIDIA_SOLVER_INSTALL' }],
+    [{}, 'SOLVER_SETUP_FAILED', {}],
+    [
+      { VERIDIA_Z3_PATH: process.execPath, VERIDIA_SOLVER_TIMEOUT_MS: '1' },
+      'SOLVER_CONFIG_INVALID',
+      { variable: 'VERIDIA_Z3_PATH', externalPath: process.execPath, solverStatus: 'solver_timeout', timeoutMs: 1 },
+    ],
+  ] as const) {
+    const context = contextFor(cwd);
+    const result = runCli(['setup-solver', '--json'], { ...context, env: { TMPDIR: cwd, ...env } });
+    const exit = await expectSolverExit(result, 1);
+    expect(exit).toBe(3);
+    expect(parseLine(context.stdout.text)).toEqual({
+      ok: false, command: 'setup-solver', error: { code, message: expect.stringMatching(/./), details },
+    });
+    expect(await readdir(cwd)).toEqual([]);
+  }
+});
+
+test('prints a missing version and sanitizes diagnostics when the handshake fails', async () => {
+  const cwd = await emptyWorkspace();
+  const prepare = vi.spyOn(core, 'prepareSolver').mockResolvedValueOnce({
+    status: 'solver_error',
+    solver: { stage: 'native', kind: 'native', source: 'path', location: '/opt/z3', version: null },
+    cache: { action: 'not_needed', directory: null }, attempts: [],
+    smoke: { passed: false, reason: 'handshake_failed', message: '応答が不正です。\n終了' },
+  });
+  try {
+    expect(await run(cwd, 'setup-solver')).toStrictEqual({
+      code: 1, stderr: '',
+      stdout: 'ソルバ診断\tsolver_error\nキャッシュ\tnot_needed\nZ3\tnative\t-\t/opt/z3\n応答が不正です。\\n終了\n',
+    });
+  } finally {
+    prepare.mockRestore();
+  }
 });

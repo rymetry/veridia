@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join, parse, posix, relative, sep } from 'node:path';
+import paths, { basename, dirname, isAbsolute, join, normalize, parse, posix, relative, sep } from 'node:path';
 import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
-import { TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
+import { STANDARD_DIRECTORIES, TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
 import { interrupted, OperationError } from './operation-error.ts';
 
@@ -379,4 +379,127 @@ export async function createArtifactStore(
       }
     },
   };
+}
+
+function contains(parent: string, candidate: string): boolean {
+  const path = relative(parent, candidate);
+  return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
+}
+
+async function resolveCachePath(path: string, writing: boolean): Promise<string> {
+  const { root } = parse(path);
+  for (let ancestor = path; ancestor !== root; ancestor = dirname(ancestor)) {
+    let real: string;
+    try {
+      real = await nodeFileOps.resolve(ancestor);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error &&
+          (error.code === 'ENOENT' || error.code === 'ENOTDIR')) continue;
+      throw error;
+    }
+    if (writing && await nodeFileOps.kind(real) !== 'directory') {
+      throw new OperationError('WORKSPACE_CONFLICT', 'キャッシュ先がディレクトリではありません。', {
+        externalPath: ancestor,
+      });
+    }
+    if (writing && !await nodeFileOps.leadsTo(real, ancestor)) {
+      throw new OperationError('WORKSPACE_CONFLICT', 'キャッシュ先が変更されました。', {
+        externalPath: ancestor,
+      });
+    }
+    return join(real, relative(ancestor, path));
+  }
+  return path;
+}
+
+async function protectedDirectories(root: string) {
+  const paths = new Set([join(root, 'qa')]);
+  async function variants(parent: string, name: string) {
+    const matches = (await nodeFileOps.names(parent)).filter((entry) => entry.toLowerCase() === name);
+    for (const entry of matches) {
+      const path = join(parent, entry);
+      const real = await nodeFileOps.resolve(path).catch((cause: unknown) => {
+        throw new OperationError('WORKSPACE_CONFLICT', '管理対象の実パスを確認できません。', {
+          path: relative(root, path).split(sep).join('/'),
+        }, { cause });
+      });
+      paths.add(real);
+      if (name === 'qa' && await nodeFileOps.kind(real) === 'directory') {
+        await variants(real, 'generated');
+      }
+    }
+  }
+  await variants(root, 'qa');
+  return paths;
+}
+
+export function solverTempCandidates(
+  env: Readonly<Record<string, string | undefined>>,
+  paths: typeof posix,
+) {
+  const system = env.SystemRoot ?? env.SYSTEMROOT;
+  const fallback = paths === posix ? '/tmp' : system && paths.join(system, 'Temp');
+  return [env.TMPDIR, env.TEMP, env.TMP, fallback];
+}
+
+export async function inspectWorkspaceSolverPaths(
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const root = await nodeFileOps.resolve(cwd);
+  const protectedRoots = await protectedDirectories(root);
+  function inside(path: string): boolean {
+    return relative(root, path).split(sep)[0]?.toLowerCase() === 'qa' ||
+      [...protectedRoots].some((qa) => contains(qa, path));
+  }
+
+  async function checkCache(cacheRoot: string, writing: boolean) {
+    const base = normalize(cacheRoot);
+    for (const path of [base, join(base, 'solver'), join(base, 'solver/generations')]) {
+      const real = await resolveCachePath(path, writing);
+      if (inside(real) || inside(path) || (path !== base &&
+          [...protectedRoots].some((qa) => contains(real, qa)))) {
+        throw new OperationError(
+          writing ? 'WORKSPACE_CONFLICT' : 'SOLVER_CONFIG_INVALID',
+          'ソルバのキャッシュと qa が重なります。',
+          writing ? { externalPath: path } : { variable: 'VERIDIA_CACHE_DIR', externalPath: path },
+        );
+      }
+    }
+  }
+  const explicit = env.VERIDIA_CACHE_DIR;
+  if (explicit && isAbsolute(explicit) && !explicit.includes('\0')) await checkCache(explicit, false);
+
+  async function beforeCacheWrite(cacheRoot: string) {
+    const reader = await openIndexReader(root);
+    for (const path of STANDARD_DIRECTORIES) {
+      await reader.hasDirectory(path);
+      const parent = posix.dirname(path);
+      const sibling = (await nodeFileOps.names(join(root, parent))).find(
+        (entry) => entry !== basename(path) && entry.toLowerCase() === basename(path),
+      );
+      if (sibling) {
+        throw new OperationError('WORKSPACE_CONFLICT', '管理対象ディレクトリの綴りが違います。', {
+          path: posix.join(parent, sibling),
+        });
+      }
+    }
+    await checkCache(cacheRoot, true);
+  }
+
+  for (const path of solverTempCandidates(env, paths)) {
+    if (!path || !isAbsolute(path) || path.includes('\0')) continue;
+    try {
+      const real = await nodeFileOps.resolve(path);
+      if (!inside(real) && !inside(path) && await nodeFileOps.kind(real) === 'directory') {
+        return { tempDir: real, beforeCacheWrite };
+      }
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error &&
+          ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(String(error.code)))) throw error;
+    }
+  }
+  throw new OperationError('SOLVER_CONFIG_INVALID', 'qa の外に一時ディレクトリがありません。', {
+    variable: 'TMPDIR',
+  });
 }

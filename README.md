@@ -5,7 +5,7 @@
 `veridia` は、AI 時代のソフトウェア開発における2大品質リスクである **「AI 同士の共倒れ（仕様の読み違い共有・循環オラクル汚染）」** と **「テストケース肥大化による人間レビューの形骸化・仕様風化」** を同時に解決するための品質管理・価値判断基盤です。
 
 > [!NOTE]
-> **現在のフェーズ**: Phase 0 です。TypeScript モノレポ（`packages/` の schema・formal・core・cli）と、`veridia init`・`veridia check`・`veridia status` を実装しています。Z3 による形式検算・決裁・ブリーフ出力などのコマンドと、`core-assets/`・`plugins/` は未実装です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
+> **現在のフェーズ**: Phase 0 です。TypeScript モノレポ（`packages/` の schema・formal・core・cli）と、`veridia init`・`veridia check`・`veridia status`・`veridia setup-solver` を実装しています。Z3 による形式検算・決裁・ブリーフ出力などのコマンドと、`core-assets/`・`plugins/` は未実装です（ロードマップは[マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md)を参照）。
 
 ## ビジョンと設計の柱
 
@@ -74,6 +74,8 @@ flowchart TB
 
 - Node.js 24（CI 標準。CLI 自体は Node.js `>=22.13.0` で動く）
 - `pnpm@10.8.0`（`package.json` の `packageManager` で固定）
+- 実ソルバテストには `PATH` 上のネイティブ Z3 が必要です。Linux x64、Windows x64、macOS arm64 では `node tooling/install-z3.mjs` で公式配布物の SHA-256 を確認して一時ディレクトリに展開できます。表示されたディレクトリを `PATH` の先頭に追加してください。
+- WASM の配布物を検証するテストは初回に npm レジストリからアーカイブを取得し、ロックファイルの SHA-512 と照合します。再実行時は `node_modules/.cache/solver-archives/` の検証済みファイルを使います。
 
 ### セットアップと検証コマンド
 
@@ -120,6 +122,20 @@ bash .github/scripts/install-pre-push.sh --check
 差分実行でも、事前に `packages/` 配下の全テストのカバレッジを収集します。手元の前回の結果から、ある変異を検出していたテストがすべて削除・改名されたと分かる場合は、差分外でもその変異を調べ直し、合否に含めます。差分と再検査がともに 0 件なら成功します。全体実行では 0 件は失敗です。
 
 どちらの実行でも、時間切れや例外だけで止まった変異は、ほかのテストで検出できるかを確かめ直します。その後も検出漏れ（`Survived`・`NoCoverage`）、時間切れ、組み込みの例外だけによる検出、検出理由の記録漏れ、理由のない除外が 1 件でもあれば、終了コードは非 0 になります。
+
+### Z3 の動作を確認する
+
+信頼できるワークスペースで次のコマンドを実行します。
+
+```bash
+node packages/cli/dist/veridia.mjs setup-solver --json
+```
+
+`PATH` 上の Z3、ワークスペースの `z3-solver`、ユーザーキャッシュの順に探し、最初の候補でモデル値とクエリ間の分離を検査します。`VERIDIA_Z3_PATH` に実行ファイルの絶対パスを指定すると、そのファイルだけを使います。検査時間の上限は既定で 10 秒です。`VERIDIA_SOLVER_TIMEOUT_MS` でミリ秒単位に変更できます。
+
+候補がない場合は、固定版の WASM と依存パッケージを npm から取得し、既定ではホーム直下の `.veridia/solver/generations/` に保存します。`VERIDIA_CACHE_DIR` で `.veridia` に代わる絶対パスを指定できます。自動導入を止めるには `VERIDIA_SOLVER_INSTALL=0` を設定します。
+
+終了コードは検査成功が `0`、未検出や検算異常が `1`、使い方の誤りが `2`、設定不正や導入失敗が `3` です。`ready` はソルバの疎通とスモーク検算の成功を示します。
 
 ### `veridia init` を試す
 
