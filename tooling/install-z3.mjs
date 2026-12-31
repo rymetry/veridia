@@ -27,7 +27,8 @@ const cwd = await mkdtemp(join(tmpdir(), 'native-z3-'));
 await writeFile(join(cwd, 'z3.zip'), bytes);
 const windows = process.platform === 'win32';
 if (windows) {
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Expand-Archive z3.zip .'], { cwd });
+  // PATH 上の GNU tar と区別し、ZIP を展開できる Windows 付属の bsdtar を使う。
+  execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-xf', 'z3.zip'], { cwd });
 } else {
   execFileSync('unzip', ['-q', 'z3.zip'], { cwd });
 }
