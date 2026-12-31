@@ -288,12 +288,56 @@ test('keeps the reviewed plan and monitor on the same definition as the approval
   expect(evaluateGateDecisions({ ...changing(), decisions: [record] }, now).gate2.validity).toBe('valid');
 });
 
-test('reports missing current patterns without losing the saved comparison', () => {
+test.each([null, undefined])('keeps the saved comparison with %s as the current definition', watchPaths => {
   const current = { ...plan };
-  Object.assign(current, { watchPaths: null });
+  Object.assign(current, { watchPaths });
   const input = { ...snapshot, feature: { ...snapshot.feature, plan: current } };
   const check = () => both(input, approval(snapshot, 'gate1+2', 1));
   expect(check).not.toThrow();
   expect(check().monitoring).toStrictEqual({ definition: 'unknown', comparison: 'match' });
   expect(check().issues).toStrictEqual([{ code: 'paths_unknown' }]);
+});
+
+test('rejects an unreadable recovery scope without losing the saved code comparison', () => {
+  const input = watched(['src/a.ts']);
+  const old = { ...approval(input, 'gate1+2', 1), baseline: { commit: 'old' } };
+  function retryWith(previousPaths: string[]) {
+    const recovery = { previousPaths, reconfirmedDecisionIds: [old.id] };
+    return { ...input, decisions: [old], watch: { ...input.watch, recovery } };
+  }
+  const record = approval(retryWith(['src/a.ts']), 'gate1+2', 2);
+  for (const pattern of ['src/.?', 'src/[.]/a.ts', 'src/../x', 'src/@(unclosed']) {
+    const next = retryWith(['src/a.ts', pattern]);
+    expect(reviewGate(next, now, 'gate1+2').watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+    expect(evaluateGateCandidate(next, now, record)).toStrictEqual({
+      decision: record, validity: 'unverified', issues: [{ code: 'paths_unknown' }],
+      monitoring: { comparison: 'match', definition: 'unknown' },
+    });
+    expect(evaluateGateDecisions({ ...next, decisions: [old, record] }, now).gate2.validity).toBe('valid');
+  }
+});
+
+test.each(['questions', 'incompleteness'] as const)('binds the same %s path for selection and approval', field => {
+  const files = {
+    questions: [source('qa/questions/Q-1.yaml', question),
+      source('qa/questions/Q-2.yaml', { ...question, id: 'Q-other', scope: 'design' } as const)],
+    incompleteness: [source('qa/incompleteness/INC-1.yaml', waiver),
+      source('qa/incompleteness/INC-2.yaml', { ...waiver, id: 'INC-other', scope: 'design' } as const)],
+  };
+  const input = { ...snapshot, ...files };
+  const selected = files[field][0]!;
+  const other = files[field][1]!;
+  const record = approval(input, 'gate1', 1);
+  const inputHashes = { ...record.inputHashes, [other.path]: record.inputHashes[selected.path]! };
+  delete inputHashes[selected.path];
+  const wrong = { ...record, inputHashes };
+  function changing() {
+    let reads = 0;
+    const entry = { ...selected, get path() { return reads++ ? other.path : selected.path; } };
+    return { ...input, [field]: [entry, other] };
+  }
+  expect(reviewGate(changing(), now, 'gate1').inputHashes).toStrictEqual(record.inputHashes);
+  expect(evaluateGateCandidate(changing(), now, record).validity).toBe('valid');
+  expect(evaluateGateCandidate(changing(), now, wrong).issues).toStrictEqual([{ code: 'inputs_changed' }]);
+  expect(evaluateGateDecisions({ ...changing(), decisions: [wrong] }, now).gate1.validity).toBe('stale');
 });

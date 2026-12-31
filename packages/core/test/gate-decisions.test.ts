@@ -1116,6 +1116,8 @@ test.each(['gate2', 'gate1+2'] as const)('checks the injected initial Git scope 
     for (const [input, definition, code] of [
       [git('unknown'), 'unknown', 'paths_unknown'],
       [git([]), 'unknown', 'paths_unknown'],
+      [git(['src/[.]/a.ts']), 'unknown', 'paths_unknown'],
+      [git(['src/**', 'src/@(unclosed']), 'unknown', 'paths_unknown'],
       [git(['lib/**']), 'reconfirmation_required', 'baseline_changed'],
     ] as const) {
       expect(evaluateGateCandidate(input, now, record)).toStrictEqual({

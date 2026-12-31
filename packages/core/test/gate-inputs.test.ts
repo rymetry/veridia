@@ -178,3 +178,13 @@ test('rejects stale answer digests and reused operation IDs, including the curre
   expect(assess([version('then'), version('then')])).toStrictEqual([{ code: 'operation_id_reused', id: question.id }]);
   expect(assess([version('now')])).toStrictEqual([{ code: 'operation_id_reused', id: question.id }]);
 });
+
+test.each(['feature', 'charter'])('uses the initial %s name for both uniqueness and proof hashes', field => {
+  let reads = 0;
+  const selected = related.charters[0]!;
+  const other = related.charters[1]!;
+  const input = field === 'feature'
+    ? { ...related, feature: { ...related.feature, get path() { return reads++ ? 'qa/other' : related.feature.path; } } }
+    : { ...related, charters: [{ ...selected, get path() { return reads++ ? other.path : selected.path; } }, other] };
+  expect(selectGateInputs(input, 'proof')).toStrictEqual(selectGateInputs(related, 'proof'));
+});
