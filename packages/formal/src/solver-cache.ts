@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:https';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -94,7 +94,8 @@ export async function installSolver(
   const directory = join(cacheRoot, 'solver', 'generations');
   const id = randomUUID();
   const staging = join(directory, `.tmp-${id}`);
-  const destination = join(directory, GENERATION_PREFIX + id);
+  const generation = GENERATION_PREFIX + id;
+  const destination = join(directory, generation);
   try {
     await mkdir(directory, { recursive: true });
     await mkdir(staging);
@@ -119,6 +120,12 @@ export async function installSolver(
       };
       await writeFile(join(staging, 'ready.json'), JSON.stringify(ready), { flag: 'wx' });
       await verifyStage3Generation(staging);
+      // 公開名は一時名より長い。再利用時と同じ実パスで、展開物（ASCII 限定）の最長パスを OS に確認する。
+      const longest = Object.keys(files).reduce((a, b) => a.length > b.length ? a : b);
+      await lstat(join(await realpath(directory), generation, longest)).catch((error: unknown) => {
+        // 公開前なので、ファイルがまだ存在しないことだけは正常。
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      });
       await rename(staging, destination);
       return { ...cacheCandidate(destination), version: result.version };
     }

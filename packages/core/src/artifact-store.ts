@@ -478,9 +478,9 @@ export async function inspectWorkspaceSolverPaths(
     // ルートを保ちつつ末尾の区切りを除き、lstat がリンク自体を調べられるようにする。
     const base = paths.resolve(cacheRoot);
     for (const path of [base, join(base, 'solver'), join(base, 'solver/generations')]) {
-      const real = await resolveCachePath(path, writing);
-      if (inside(real) || inside(path) || (path !== base &&
-          [...protectedRoots].some((qa) => contains(real, qa)))) {
+      const overlaps = (candidate: string) => inside(candidate) || (path !== base &&
+        [...protectedRoots].some((qa) => contains(candidate, qa)));
+      if (overlaps(path) || overlaps(await resolveCachePath(path, writing))) {
         throw new OperationError(
           writing ? 'WORKSPACE_CONFLICT' : 'SOLVER_CONFIG_INVALID',
           'ソルバのキャッシュと qa が重なります。',
