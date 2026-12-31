@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { DecisionRecord, WatchBaseline } from '@veridia/schema';
-import { evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot } from '../src/index.ts';
+import { evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot } from '../src/index.ts';
 import { allFiles, approval, both, downgrade, reviewedPaths, watched, withFeature } from './gate-approval-fixtures.ts';
 import { file, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
 
@@ -248,4 +248,52 @@ test('does not suppress a recorded reference when the retired plan is no longer 
   expect(both(input, approval(input, 'gate1', 1)).issues).toStrictEqual([
     { code: 'feature_retired', id: plan.featureId }, { code: 'undefined_reference', id },
   ]);
+});
+
+test('uses the same Git scope for review and checking a combined candidate', () => {
+  const input = watched(['src/a.ts']);
+  const current = { kind: 'git', source: 'HEAD', previousPaths: ['src/a.ts'] } as const;
+  const candidate = approval({ ...input, watch: { ...input.watch, environment: current } }, 'gate1+2', 1);
+  function changing(previousPaths: readonly string[] | 'unknown') {
+    let reads = 0;
+    const watch = { ...input.watch, get environment() { return reads++ ? current : { ...current, previousPaths }; } };
+    return { ...input, watch };
+  }
+  expect(reviewedPaths(changing(['src/**'])).matches).toStrictEqual(allFiles);
+  let reads = 0;
+  const outer = { ...input, get watch() {
+    return { ...input.watch, environment: reads++ ? current : { kind: 'unknown' as const } };
+  } };
+  expect(evaluateGateCandidate(outer, now, candidate).issues).toStrictEqual([{ code: 'environment_unknown' }]);
+  for (const [scope, code] of [[['src/**'], 'baseline_changed'], ['unknown', 'paths_unknown']] as const) {
+    const result = evaluateGateCandidate(changing(scope), now, candidate);
+    expect(result.validity).toBe('unverified');
+    expect(result.issues).toStrictEqual([{ code }]);
+  }
+});
+
+test('keeps the reviewed plan and monitor on the same definition as the approval inputs', () => {
+  const input = watched(['src/**']);
+  const record = approval(input, 'gate1+2', 1);
+  function changing() {
+    let reads = 0;
+    const paths = ['src/**'];
+    Object.defineProperty(paths, 0, { get: () => reads++ ? 'src/a.ts' : 'src/**' });
+    return { ...input, feature: { ...input.feature, plan: { ...input.feature.plan, watchPaths: paths } } };
+  }
+  const review = reviewGate(changing(), now, 'gate1+2');
+  expect(review.watch).toStrictEqual(reviewedPaths(input));
+  expect(review.plan.watchPaths).toStrictEqual(['src/**']);
+  expect(evaluateGateCandidate(changing(), now, record).validity).toBe('valid');
+  expect(evaluateGateDecisions({ ...changing(), decisions: [record] }, now).gate2.validity).toBe('valid');
+});
+
+test('reports missing current patterns without losing the saved comparison', () => {
+  const current = { ...plan };
+  Object.assign(current, { watchPaths: null });
+  const input = { ...snapshot, feature: { ...snapshot.feature, plan: current } };
+  const check = () => both(input, approval(snapshot, 'gate1+2', 1));
+  expect(check).not.toThrow();
+  expect(check().monitoring).toStrictEqual({ definition: 'unknown', comparison: 'match' });
+  expect(check().issues).toStrictEqual([{ code: 'paths_unknown' }]);
 });

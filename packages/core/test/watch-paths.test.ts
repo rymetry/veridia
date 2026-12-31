@@ -667,3 +667,21 @@ test.each(['Git', 'recovery', 'current'] as const)('binds the first %s scope to 
   expect(pathReads).toBe(1);
   expect(idReads).toBe(kind === 'recovery' ? 1 : 0);
 });
+
+test('uses the initial environment for both scope and comparison method', () => {
+  const git = { kind: 'git', source: 'base', previousPaths: oldPaths } as const;
+  const initial = reviewWatchPaths({ files, environment: git }, currentPaths);
+  let reads = 0;
+  expect(reviewWatchPaths({ files, get environment() { return reads++ ? raw : git; } }, currentPaths))
+    .toStrictEqual(initial);
+  let kinds = 0;
+  const environment = { ...git, get kind() { return kinds++ ? 'non_git' : 'git'; } } as WatchEnvironment;
+  expect(reviewWatchPaths({ files, environment }, currentPaths)).toStrictEqual(initial);
+});
+
+test('uses one file name for validation, selection and hashing', () => {
+  let reads = 0;
+  const entry = { ...files[0]!, get path() { return reads++ ? 'qa/other' : 'src/new.ts'; } };
+  expect(reviewWatchPaths({ ...watch, files: [entry] }, currentPaths))
+    .toStrictEqual(reviewWatchPaths(watch, currentPaths));
+});
