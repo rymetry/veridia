@@ -315,5 +315,5 @@ husky や lefthook のような hook の管理ツールを使う場合は、下�
 
 [Apache License 2.0](./LICENSE)（`Apache-2.0`）
 
-著作権表示は [NOTICE](./NOTICE) に、CLI に組み込んだ `zod` と `yaml` のライセンスは [THIRD_PARTY_LICENSES](./THIRD_PARTY_LICENSES) に記載しています。
-ビルドした CLI を配布するときは、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES` を同梱してください。
+著作権表示は [NOTICE](./NOTICE) に、CLI に組み込んだ `zod` と `yaml` のライセンスは [THIRD_PARTY_NOTICES](./THIRD_PARTY_NOTICES) に記載しています。
+ビルドした CLI を配布するときは、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES` を同梱してください。
