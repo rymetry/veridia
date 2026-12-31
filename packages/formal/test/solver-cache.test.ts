@@ -116,10 +116,25 @@ async function changeOneByte(path: string) {
   }
 }
 
+test('does not download or publish when generations cannot be listed', async () => {
+  await mkdir(generations, { recursive: true });
+  const list: (path: string) => Promise<string[]> = readdir;
+  vi.mocked(list).mockImplementation(async (path) => {
+    if (path === generations) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return fs.readdir(path);
+  });
+  await expect(setup()).resolves.toMatchObject({
+    ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining('EACCES'),
+  });
+  expect(get).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(await fs.readdir(generations)).toStrictEqual([]);
+});
+
 test('reports the unreadable dependency and removes staging on a nested I/O failure', async () => {
   const list: (path: string) => Promise<string[]> = readdir;
   vi.mocked(list).mockImplementation(async (path) => {
-    if (basename(path) === 'node_modules') return fs.readdir(path);
+    if (basename(dirname(path)) !== 'node_modules') return fs.readdir(path);
     throw Object.assign(new Error('EIO: ' + path), { code: 'EIO' });
   });
   await expect(installSolver(cache, smoke)).resolves.toMatchObject({

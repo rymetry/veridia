@@ -69,6 +69,64 @@ test.each(['explicit', 'write'])('rejects an overlong cache path inside qa on %s
   expect(await readdir(cwd)).toStrictEqual([]);
 });
 
+function simulatePathLimit(overlong: string) {
+  // OS ごとに上限が異なるため、上限を超えたパスだけ検査できない状態を再現する。
+  const { resolve, kind } = nodeFileOps;
+  const error = Object.assign(new Error('ENAMETOOLONG'), { code: 'ENAMETOOLONG' });
+  vi.spyOn(nodeFileOps, 'resolve').mockImplementation(async (path) => {
+    if (path === overlong) throw error;
+    return resolve(path);
+  });
+  vi.spyOn(nodeFileOps, 'kind').mockImplementation(async (path) => {
+    if (path === overlong) throw error;
+    return kind(path);
+  });
+}
+
+test.each(['workspace', 'qa'])('rejects an overlong cache path via a %s alias', async (via) => {
+  const { cwd, cache, env } = await fixture();
+  const qa = join(cwd, 'qa');
+  await mkdir(qa);
+  await symlink(via === 'qa' ? qa : cwd, cache, 'junction');
+  const target = join(cache, via === 'qa' ? 'nested' : 'qa/nested');
+  simulatePathLimit(target);
+  await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: target }))
+    .rejects.toMatchObject({
+      code: 'SOLVER_CONFIG_INVALID', details: { variable: 'VERIDIA_CACHE_DIR', externalPath: target },
+    });
+  const { beforeCacheWrite } = await inspectWorkspaceSolverPaths(cwd, env);
+  await expect(beforeCacheWrite(target)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { externalPath: target },
+  });
+  expect(await readdir(qa)).toStrictEqual([]);
+});
+
+test('allows an overlong cache path outside qa when only generations exceeds the limit', async () => {
+  const { cwd, cache, env } = await fixture();
+  await mkdir(join(cache, 'solver'), { recursive: true });
+  simulatePathLimit(join(cache, 'solver', 'generations'));
+  const { beforeCacheWrite } = await inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: cache });
+  await expect(beforeCacheWrite(cache)).resolves.toBeUndefined();
+  expect(await readdir(join(cache, 'solver'))).toStrictEqual([]);
+});
+
+test('rejects a cache path inside qa even when a link points outside', async () => {
+  const { cwd, cache, env } = await fixture();
+  await mkdir(join(cwd, 'qa'));
+  await mkdir(cache);
+  const link = join(cwd, 'qa', 'reference');
+  await symlink(cache, link, 'junction');
+  await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: link }))
+    .rejects.toMatchObject({
+      code: 'SOLVER_CONFIG_INVALID', details: { variable: 'VERIDIA_CACHE_DIR', externalPath: link },
+    });
+  const { beforeCacheWrite } = await inspectWorkspaceSolverPaths(cwd, env);
+  await expect(beforeCacheWrite(link)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { externalPath: link },
+  });
+  expect(await readdir(cache)).toStrictEqual([]);
+});
+
 test.each(['QA', 'qa/Generated', 'qa/generated/Briefs'])(
   'rejects case variants only on install: %s', async (path) => {
     const { cwd, cache, env } = await fixture();
