@@ -175,7 +175,7 @@ function historicalEvidence(
     }
     if (gate !== 'gate2' && !policyMatches(record, plan)) return false;
     if (gate !== 'gate1' && isWatchBaseline(baseline) &&
-        canonicalJson(baseline.currentPaths) !== canonicalJson(plan.watchPaths)) return false;
+        canonicalJson([baseline.currentPaths]) !== canonicalJson([plan.watchPaths])) return false;
     const { evaluation, charterIssues, planWaivers, designWaivers } = inspectFeature({
       plan, design: matches ? design : undefined, gate, ...recovered, at: record.decidedAt,
     });

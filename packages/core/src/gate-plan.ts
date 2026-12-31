@@ -1,7 +1,7 @@
 import type { DecisionRecord, GateKind } from '@veridia/schema';
 import { decisionHistory, featureInputs } from './decision-history.ts';
 import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
-import { belongsToGate, selectGateInputs, type GateInputs } from './gate-inputs.ts';
+import { belongsToGate, readGateInputs, selectSnapshotInputs, type GateInputs } from './gate-inputs.ts';
 import type { FeatureInputs } from './requirement-lifecycle.ts';
 
 export type { GatePlanEvaluation } from './gate-conditions.ts';
@@ -24,6 +24,14 @@ export function checkGateTime(nowMs: number): void {
   if (!Number.isSafeInteger(nowMs)) throw new RangeError('基準時刻が不正です');
 }
 
+function planInputs(request: GatePlanInput | GatePlanSnapshot) {
+  if ('feature' in request) {
+    const sources = readGateInputs(request);
+    return { input: featureInputs(sources), sources, records: request.decisions };
+  }
+  return { input: request, records: request.decisionHistory ?? [] };
+}
+
 /**
  * 履歴参照には全機能・全 scope の資料を渡す。今回の検査対象はここで選ぶ。
  * 決裁と同じ履歴検査には GateInputs と decisions を渡す。値だけでは過去の質問・台帳・
@@ -34,14 +42,13 @@ export function evaluateGatePlan(
 ): GatePlanEvaluation {
   const { gate, nowMs } = request;
   checkGateTime(nowMs);
-  const input = 'feature' in request ? featureInputs(request) : request;
+  const { input, sources, records } = planInputs(request);
   const { featureId } = input.plan;
-  const { prior } = 'feature' in request ? decisionHistory(request.decisions, input, request)
-    : decisionHistory(request.decisionHistory ?? [], input);
+  const { prior } = decisionHistory(records, input, sources);
   const planOnly = gate === 'gate1';
   return assessGatePlan({
     plan: input.plan, design: input.design, gate, at: nowMs,
-    hashes: 'feature' in request ? selectGateInputs(request, gate).inputHashes : undefined,
+    hashes: sources && selectSnapshotInputs(sources, gate).inputHashes,
     questions: input.questions.filter(q => belongsToGate(q, featureId, planOnly)),
     incompleteness: input.incompleteness.filter(inc => belongsToGate(inc, featureId, planOnly)),
     charters: planOnly ? [] : input.charters.filter(c => c.feature === featureId),

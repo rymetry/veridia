@@ -5,7 +5,7 @@ import {
   type GateKind,
   type ProofIdentity,
 } from '@veridia/schema';
-import { canonicalJson, selectGateInputs, type GateInputs, type SelectedGateInputs } from './gate-inputs.ts';
+import { canonicalJson, readGateInputs, selectSnapshotInputs, type GateInputs, type SelectedGateInputs } from './gate-inputs.ts';
 import type { GateDecisionValidity, GateIssue } from './gate-issue.ts';
 import { checkGateTime } from './gate-plan.ts';
 import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
@@ -41,12 +41,9 @@ export interface GateReview extends SelectedGateInputs, GatePlanEvaluation {
   readonly prerequisiteDecisionId: string | undefined;
 }
 
-// 履歴・計画ハッシュ・監視の各検査で同じ監視定義を参照する。
-function readGate({ feature, project, questions, incompleteness, charters, decisions, watch, proof }: GateSnapshot): GateSnapshot {
-  const { plan, path, bytes, design } = feature;
-  const current = { ...plan };
-  if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
-  return { project, feature: { path, bytes, plan: current, design }, questions, incompleteness, charters, decisions, watch, proof };
+function readGate(input: GateSnapshot): GateSnapshot {
+  const { decisions, watch, proof } = input;
+  return { ...readGateInputs(input), decisions, watch, proof };
 }
 
 function history(snapshot: GateSnapshot) {
@@ -120,7 +117,7 @@ function latest(
     return { validity: 'invalid', decision, issues: appendReferences([{ code: 'rejected' }, ...prior.duplicates], slot) };
   }
   const { gate } = decision;
-  const selected = selectGateInputs(snapshot, gate);
+  const selected = selectSnapshotInputs(snapshot, gate);
   const { issues, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
   if (canonicalJson(decision.inputHashes) !== canonicalJson(selected.inputHashes)) {
     if (audit && !issues.some(({ code }) => code === 'audit_inputs_changed')) issues.push({ code: 'audit_inputs_changed' });
@@ -204,7 +201,7 @@ export function reviewGate(
   checkGateTime(nowMs);
   const snapshot = readGate(input);
   const { prior, gate1 } = history(snapshot);
-  const selected = selectGateInputs(snapshot, gate);
+  const selected = selectSnapshotInputs(snapshot, gate);
   const review = assess(snapshot, gate, nowMs, prior, readAudit(audit, selected.inputHashes), selected);
   const { plan, design } = snapshot.feature;
   const watch = gate === 'gate1' ? undefined : reviewWatch(snapshot.watch, plan.watchPaths, prior.watch);

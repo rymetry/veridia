@@ -246,7 +246,8 @@ export function checkMonitoring(
     : review.baseline.digest === baseline.digest ? 'match' : 'drift';
   const scope = candidate ? previousScope(snapshot, history) : baseline;
   const currentPaths = readList(patterns);
-  const definition = !scope || !currentPaths?.length || !currentPaths.every(glob) ? 'unknown'
+  const definition = !scope || (candidate && !scope.previousPaths.every(glob)) ||
+    !currentPaths?.length || !currentPaths.every(glob) ? 'unknown'
     : continuous(history, baseline) && baseline.previousPaths.every(glob) &&
       canonicalJson([currentPaths, scope.previousPaths]) === canonicalJson([baseline.currentPaths, baseline.previousPaths])
       ? 'unchanged' : 'reconfirmation_required';

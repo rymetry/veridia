@@ -336,7 +336,8 @@ test.each(['questions', 'incompleteness'] as const)('binds the same %s path for 
     const entry = { ...selected, get path() { return reads++ ? other.path : selected.path; } };
     return { ...input, [field]: [entry, other] };
   }
-  expect(reviewGate(changing(), now, 'gate1').inputHashes).toStrictEqual(record.inputHashes);
+  const expected = Object.assign(Object.create(null), record.inputHashes);
+  expect(reviewGate(changing(), now, 'gate1').inputHashes).toStrictEqual(expected);
   expect(evaluateGateCandidate(changing(), now, record).validity).toBe('valid');
   expect(evaluateGateCandidate(changing(), now, wrong).issues).toStrictEqual([{ code: 'inputs_changed' }]);
   expect(evaluateGateDecisions({ ...changing(), decisions: [wrong] }, now).gate1.validity).toBe('stale');

@@ -155,7 +155,25 @@ export function belongsToGate(record: QuestionRecord | IncompletenessRecord, fea
   return record.feature === featureId && (!planOnly || record.scope === 'plan');
 }
 
-export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof'): SelectedGateInputs {
+// 同一の読取結果を履歴・パス衝突・ハッシュ・監視の全検査で共有する。
+export function readGateInputs({ feature, project, questions, incompleteness, charters }: GateInputs): GateInputs {
+  function readFile<T>({ path, bytes, value }: SourceFile & { readonly value: T }) {
+    return { path, bytes, value };
+  }
+  const { plan, path, bytes, design } = feature;
+  const current = { ...plan };
+  if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
+  return {
+    project, feature: { path, bytes, plan: current, design },
+    questions: questions.map(readFile), incompleteness: incompleteness.map(readFile), charters: charters.map(readFile),
+  };
+}
+
+export function selectGateInputs(input: GateInputs, target: GateKind | 'proof'): SelectedGateInputs {
+  return selectSnapshotInputs(readGateInputs(input), target);
+}
+
+export function selectSnapshotInputs(snapshot: GateInputs, target: GateKind | 'proof'): SelectedGateInputs {
   const { feature, project } = snapshot;
   const { plan, path, bytes } = feature;
   const planOnly = target === 'gate1';
