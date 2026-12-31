@@ -258,7 +258,7 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       requirements: [
         {
           id: 'REQ-1',
-          summary: 'impact 5 x probability 1 は安全弁の境界外なので Low',
+          summary: 'impact 5 x probability 1 は安全弁により Medium',
           risk: { impact: 5, probability: 1 },
         },
       ],
@@ -268,7 +268,7 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       expect(omittedLevel.value.requirements[0]?.risk).toEqual({
         impact: 5,
         probability: 1,
-        effectiveLevel: 'Low',
+        effectiveLevel: 'Medium',
       });
       expect(Object.hasOwn(omittedLevel.value.requirements[0]!.risk, 'level')).toBe(false);
     }
@@ -446,6 +446,57 @@ describe('feature schemas: parsePlan and parseDesign', () => {
         { code: 'invalid_value', pointer: '/requirements/1/risk' },
       ]);
     }
+  });
+
+  test('guides migration only for explicit Low at 5 x 1 and preserves Medium and High', () => {
+    const plan = planSection52BillingCoupon();
+    const risk = { impact: 5, probability: 1 };
+    const requirements = (level: string) => [
+      { id: 'SPEC-bill-01', summary: '誤請求を防ぐ', risk: { ...risk, level } },
+    ];
+    expect(parsePlan({ ...plan, requirements: requirements('Low') })).toEqual({
+      ok: false,
+      problems: [{
+        code: 'risk_level_below_computed',
+        pointer: '/requirements/0/risk/level',
+        message: 'risk.level（Low）は算出値（Medium）より低くできません。level を省略するか、Medium または High に変更してください。High では light-brief を選べません',
+      }],
+    });
+
+    for (const level of ['Medium', 'High']) {
+      const parsed = parsePlan({ ...plan, requirements: requirements(level) });
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.value.requirements[0]?.risk).toEqual({ ...risk, level, effectiveLevel: level });
+      }
+    }
+    expect(parsePlan({ ...plan, tailoring: 'light-brief', requirements: requirements('High') }))
+      .toEqual({
+        ok: false,
+        problems: [{
+          code: 'light_brief_with_high_risk',
+          pointer: '/tailoring',
+          message: 'High リスクの要求を含む機能では light-brief を選択できません',
+        }],
+      });
+  });
+
+  test.each([
+    [5, 'risk.level（Low）は算出値（High）より低くできません'],
+    [4, 'risk.level（Low）は算出値（Medium）より低くできません'],
+  ] as const)('rejects explicit Low at %i x 2 without migration advice', (impact, message) => {
+    const plan = parsePlan({
+      ...planSection52BillingCoupon(),
+      requirements: [{
+        id: 'SPEC-bill-01',
+        summary: '誤請求を防ぐ',
+        risk: { impact, probability: 2, level: 'Low' },
+      }],
+    });
+    expect(plan).toEqual({
+      ok: false,
+      problems: [{ code: 'risk_level_below_computed', pointer: '/requirements/0/risk/level', message }],
+    });
   });
 
   test('rejects empty requirements, empty watchPaths, invalid risk scores, and unknown keys in parsePlan', () => {

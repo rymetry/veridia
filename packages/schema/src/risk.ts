@@ -39,7 +39,7 @@ export function isRiskScore(value: unknown): value is RiskScore {
 }
 
 export function computeRiskLevel(impact: RiskScore, probability: RiskScore): RiskLevel {
-  if (impact === 5 && probability >= 2) return 'High';
+  if (impact === 5) return probability === 1 ? 'Medium' : 'High';
   const score = impact * probability;
   if (score >= 12) return 'High';
   if (score >= 6) return 'Medium';
@@ -56,7 +56,7 @@ export function evaluateRisk(
   declaredLevel?: RiskLevel,
 ): RiskEvaluationResult {
   const score = impact * probability;
-  const safeguarded = impact === 5 && probability >= 2;
+  const safeguarded = impact === 5;
   const computedLevel = computeRiskLevel(impact, probability);
   const effectiveLevel = declaredLevel ?? computedLevel;
   if (isRiskLevelBelowComputed(computedLevel, effectiveLevel)) {

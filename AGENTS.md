@@ -7,7 +7,7 @@
   - **中流（開発層責務）**: コード内部の単体・結合・PBT・変異テストは `@tanstack/oracles` や `Hypothesis` 等の開発層ツールに委ね、`veridia` 側で二重管理や逆結合を作らない。
   - **下流（`veridia` 責務）**: ブラックボックスシステム検証（Vitest 契約・Playwright・`e2e.com`）、SBTM 探索的テスト、証跡封印、出荷決裁。
 - **技術構成（目標スタック）**: `pnpm@10.8.0` / 開発 Node 24・ランタイム Node >=22.13 / TypeScript モノレポ / Z3 短命隔離サブプロセス / 派生キャッシュ `node:sqlite` / Vitest / `@mizchi/mutator` / ローカル MCP サーバー不使用（単一 CLI ＋ 3プラットフォーム Thin Plugins ＋ `veridia ui`）。
-- **現在フェーズ**: Phase 0。モノレポ基盤（schema・formal・core・cli）、`ArtifactStore`、`veridia init` まで実装済み。残りは GitHub Issues のチケット順に進める。
+- **現在フェーズ**: Phase 0。モノレポ基盤（schema・formal・core・cli）、`ArtifactStore`、`veridia init`・`veridia check`・`veridia status`、`node:sqlite` による派生インデックスまで実装済み。残りは GitHub Issues のチケット順に進める。
 - **参照ドキュメント**:
   - 設計・層境界・パッケージ依存・Non-Goals・ハードガードレールを判断するとき → [docs/architecture/overview.md](docs/architecture/overview.md)
   - 全体方針・4ゲート体系・スキーマ案・ロードマップ・設計合意を確認するとき → [docs/plans/2026-12-27-veridia-architecture-and-plan.md](docs/plans/2026-12-27-veridia-architecture-and-plan.md)
@@ -34,7 +34,7 @@ CI（[ci.yml](.github/workflows/ci.yml)）と同じ検証を、以下のコマ�
 
 | 検証 | コマンド | 実行条件 |
 |---|---|---|
-| 変異テスト | `pnpm mutation:diff` | 判定条件や例外処理の変更時、テストの削除時に推奨。Node 24 で実行する（`pnpm build` の後）。PR 作成前の必須検証には含めず、CI でも実行しない |
+| 変異テスト | `pnpm mutation:diff` | 判定条件や例外処理の変更時、テストの削除時に推奨。Node 24 で実行する（`pnpm build` の後）。PR 作成前の必須検証には含めず、CI でも実行しない。対象 Issue の受入条件に指定があれば、当該変更のローカル検証として実行し、結果を PR に記録する |
 
 - **差分の実行**: `origin/main` から変更した部分を調べる。比較先を変えるときは `pnpm mutation:diff <ref>` を使う。既定値を含め、比較先が単一のコミットに解決できなければ、mutator の起動前に失敗する。検出していたテストがすべてなくなった変異は、手元の前回の結果を使えるときだけ、差分の外でも調べ直して合否に含める。差分と差分外の再検査がともに0件なら成功する。
 - **除外**: 等価な変異は、`// mutator-disable-next-line <変異名>: <理由>` で除外する。次の行にある同じ名前の変異がすべて除外されるので、等価でない変異が混ざっていないことを確かめる。

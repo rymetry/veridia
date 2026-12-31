@@ -212,21 +212,23 @@ test('an omitted scope leaves the options of a custom command empty', async () =
 const echoOptions: Command = async (_, options) => ({ exitCode: 0, data: { options }, text: '' });
 
 test('an error reading command options before parsing is reported on stderr', async () => {
-  const cli = createCli([{
+  const command = {
     name: 'copy', run: echoOptions,
     get options(): never { throw new Error('options unavailable'); },
-  }]);
+  };
+  expect(() => createCli([command])).not.toThrow();
+  const cli = createCli([command]);
   const context = contextFor(await emptyWorkspace());
   expect(await cli(['copy'], context)).toBe(3);
   expect(context.stderr.text).toBe('INTERNAL: options unavailable\n');
   expect(context.stdout.text).toBe('');
 });
 
-const customCli = createCli([
+const customCli: ReturnType<typeof createCli> = (argv, context) => createCli([
   { name: 'copy', run: echoOptions, options: { target: { type: 'string' }, dry: { type: 'boolean' } } },
   { name: 'show', run: echoOptions, options: { adapter: { type: 'string' } } },
   { name: 'other', run: echoOptions },
-]);
+])(argv, context);
 
 test.each([
   [['--target', 'show', 'copy', '--dry', '--json'], 'copy', { target: 'show', dry: true }],
