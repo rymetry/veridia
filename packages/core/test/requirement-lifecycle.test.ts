@@ -221,3 +221,14 @@ test('rejects ambiguous decision targets regardless of snapshot order but matche
     validity: 'stale', issues: [{ code: 'undefined_reference', id: foreign.id }],
   });
 });
+
+test('allows historical models to reference retired requirements after the feature is archived', () => {
+  const document = { ...raw, requirements: [], retired: { requirements: ['REQ-a'] },
+    designModes: [structured, inline, external], structuredModel: {}, exploratoryCharters: { 'SES-in': {} } };
+  const plan = parsed(parsePlan(document));
+  const design = parsed(parseDesign(document));
+  for (const gate of ['gate1', 'gate2', 'gate1+2'] as const) {
+    expect(evaluateGatePlan({ plan, design, gate, nowMs: now, questions: [], incompleteness: [], charters: [charter] }).issues)
+      .toStrictEqual([{ code: 'feature_retired', id: plan.featureId }]);
+  }
+});

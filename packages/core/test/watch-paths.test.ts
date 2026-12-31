@@ -486,3 +486,47 @@ test('treats missing identities and mixed timestamps as unknown even during a sa
   expect(review()).toStrictEqual(unknownPaths);
   expect(reviewWatchPaths(watch, currentPaths, [{}], saved)).toStrictEqual(unknownPaths);
 });
+
+test('distinguishes an empty Git declaration from an explicitly new feature', () => {
+  for (const source of ['base', 'HEAD'] as const) {
+    const environment = { kind: 'git', source, previousPaths: [] } as const;
+    expect(reviewWatchPaths({ files, environment }, currentPaths)).toStrictEqual(unknownPaths);
+  }
+});
+
+test('rejects ambiguous watch identities, including the saved record and recovery references', () => {
+  const first = { ...previous, id: 'GATE12-Order', decidedAt: '2026-02-01T00:00Z' };
+  const second = { id: 'GATE12-order', decidedAt: '2026-02-02T00:00Z', baseline: { ...saved.baseline, previousPaths: oldPaths } };
+  expect(reviewWatchPaths(watch, currentPaths, [first, second])).toStrictEqual(unknownPaths);
+  expect(reviewWatchPaths(watch, currentPaths, [first], second)).toStrictEqual(unknownPaths);
+  for (const id of ['GATE1-x', 'GATE3-x', '']) {
+    const recovery = { previousPaths: oldPaths, reconfirmedDecisionIds: [id] };
+    expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, [{ id }])).toStrictEqual(unknownPaths);
+    expect(reviewWatchPaths(watch, currentPaths, [], { ...saved, id })).toStrictEqual(unknownPaths);
+  }
+});
+
+test('distinguishes malformed code paths from invalid patterns and an unknown environment', () => {
+  for (const path of ['/a', 'src//a.ts', 'src/', './a.ts', 'src/./a', 'src/..', 'src/../a.ts', 'src/\0']) {
+    expect(reviewWatchPaths({ ...watch, files: [file(path, 'x')] }, ['**/*']))
+      .toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  }
+  expect(reviewWatchPaths(watch, ['src/\0'])).toStrictEqual(unknownPaths);
+  const env = { ...watch, environment: { kind: 'unknown' } as const };
+  for (const records of [[{}], [{ decidedAt: 'bad' }], [{ id: 'GATE1-a' }]]) {
+    expect(reviewWatchPaths(env, currentPaths, records, { baseline: { digest: 'old' } }))
+      .toStrictEqual({ ok: false, reason: 'environment_unknown' });
+  }
+});
+
+test('reports partial saved and historical watch records without throwing', () => {
+  for (const patch of [{ previousPaths: undefined }, { method: undefined }, { method: 'other' },
+    { digest: undefined }, { currentPaths: null }, { previousPaths: 'bad' }]) {
+    const partial = Object.assign({}, saved, { baseline: { ...saved.baseline, ...patch } });
+    for (const run of [() => reviewWatchPaths(watch, currentPaths, [partial]),
+      () => reviewWatchPaths(watch, currentPaths, [], partial)]) {
+      expect(run).not.toThrow();
+      expect(run()).toStrictEqual(unknownPaths);
+    }
+  }
+});
