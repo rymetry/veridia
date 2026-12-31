@@ -590,6 +590,11 @@ test('checks saved timestamps against every prior design approval', () => {
 test('requires a well formed recovery even with no readable legacy patterns', () => {
   const id = 'GATE2-old';
   const history = [{ id }];
+  const malformed: typeof watch = { ...watch };
+  Object.assign(malformed, { recovery: null });
+  const check = () => reviewWatchPaths(malformed, currentPaths, history);
+  expect(check).not.toThrow();
+  expect(check()).toStrictEqual(unknownPaths);
   for (const patch of [{ previousPaths: undefined }, { previousPaths: 'src' }, { previousPaths: [1] },
     { reconfirmedDecisionIds: id }, { reconfirmedDecisionIds: null }, { reconfirmedDecisionIds: undefined }]) {
     const recovery = { previousPaths: oldPaths, reconfirmedDecisionIds: [id] };
@@ -631,7 +636,9 @@ test.each(['saved', 'previous'] as const)('snapshots the %s watch definition bef
 
 test('rejects invalid current watch lists without coercion or exceptions', () => {
   for (const value of ['old', null, undefined, Array<string>(1), [3]]) {
-    expect(reviewWatchPaths(watch, value as string[])).toStrictEqual(unknownPaths);
+    const check = () => reviewWatchPaths(watch, value as string[]);
+    expect(check).not.toThrow();
+    expect(check()).toStrictEqual(unknownPaths);
   }
 });
 

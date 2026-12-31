@@ -73,22 +73,26 @@ function assess(
 }
 
 function appendReferences(
-  issues: GateIssue[], { artifacts, policy, prerequisite }: Extract<Slot, { conflict: false }>['references'],
+  issues: GateIssue[], slot: Extract<Slot, { conflict: false }>,
   reviewed?: DecisionRecord['policyReview'],
 ) {
-  // ID の重複は定義ごと、方針の参照は同じ欄・同じ配列位置を再検査したときだけまとめる。
-  const duplicates = new Set(issues.filter(issue => issue.code === 'duplicate_id').map(issue => issue.id));
+  const { artifacts, policy, prerequisite } = slot.references;
+  const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
+  const reported = new Set(issues.map(key));
+  for (const issue of artifacts) {
+    if (issue.code !== 'duplicate_id' || !reported.delete(key(issue))) issues.push(issue);
+  }
+  // 決裁 ID の重複は定義から一度だけまとめる。計画の別欄で報告した参照とは相殺しない。
+  const duplicates = new Set(slot.prior.duplicates.map(issue => issue.id));
   function append(issue: GateIssue) {
     if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
   }
-  for (const issue of artifacts) append(issue);
   if (policy) {
     const ids = reviewed && policyDecisionIds(reviewed);
+    ids?.forEach(id => duplicates.delete(id));
     for (const [position, issue] of policy.references) {
       if (ids?.[position] !== issue.id) append(issue);
     }
-    const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
-    const reported = new Set(issues.map(key));
     for (const issue of policy.issues) {
       if (!reported.has(key(issue))) issues.push(issue);
     }
@@ -103,9 +107,9 @@ function latest(
 ): GateResult {
   if (!slot) return { validity: 'none', issues: [] };
   if (slot.conflict) return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
-  const { prior, references, decision } = slot;
+  const { prior, decision } = slot;
   if (decision.outcome === 'rejected') {
-    return { validity: 'invalid', decision, issues: appendReferences([{ code: 'rejected' }, ...prior.duplicates], references) };
+    return { validity: 'invalid', decision, issues: appendReferences([{ code: 'rejected' }, ...prior.duplicates], slot) };
   }
   const { gate } = decision;
   const selected = selectGateInputs(snapshot, gate);
@@ -115,7 +119,7 @@ function latest(
     issues.push({ code: 'inputs_changed' });
   }
   const { plan } = snapshot.feature;
-  appendReferences(issues, references, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined);
+  appendReferences(issues, slot, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined);
   if (gate !== 'gate2' && !policyMatches(decision, snapshot.feature.plan)) {
     issues.push({ code: 'policy_snapshot_mismatch' });
   }

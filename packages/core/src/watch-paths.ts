@@ -52,9 +52,11 @@ function isDesignId(id: string) {
   return typeof id === 'string' && (isValidDecisionIdForGate(id, 'gate2') || isValidDecisionIdForGate(id, 'gate1+2'));
 }
 
-function validPatterns(paths: unknown): paths is readonly string[] {
-  // every は疎な配列の空き要素を飛ばすため、欠落も検査できる配列にする。
-  return Array.isArray(paths) && Array.from(paths).every(path => typeof path === 'string' && isNonBlankString(path));
+// getter と疎配列を含む外部の値を一度だけ読み、検査した列を照合と返却にも使う。
+function readList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return;
+  const entries: unknown[] = Array.from(value);
+  if (entries.every((entry): entry is string => typeof entry === 'string' && isNonBlankString(entry))) return entries;
 }
 
 function validRecovery(paths: readonly string[], ids: readonly string[]): boolean {
@@ -63,11 +65,12 @@ function validRecovery(paths: readonly string[], ids: readonly string[]): boolea
 }
 
 export function isWatchBaseline(value: DecisionBaseline | undefined): value is WatchBaseline {
-  if (!value || typeof value !== 'object' || 'commit' in value) return false;
+  if (!value || Object.hasOwn(value, 'commit')) return false;
   const { previousPaths, currentPaths, method, digest, reconfirmedDecisionIds } = value;
-  return validPatterns(previousPaths) && validPatterns(currentPaths) && currentPaths.length > 0 &&
-    (method === 'raw' || method === 'git') && typeof digest === 'string' && isSha256Hex(digest) &&
-    (reconfirmedDecisionIds === undefined || validRecovery(previousPaths, reconfirmedDecisionIds));
+  const previous = readList(previousPaths);
+  if (!previous || !readList(currentPaths)?.length) return false;
+  return (method === 'raw' || method === 'git') && typeof digest === 'string' && isSha256Hex(digest) &&
+    (reconfirmedDecisionIds === undefined || validRecovery(previous, reconfirmedDecisionIds));
 }
 
 export function snapshotBaseline(value: DecisionBaseline): DecisionBaseline {
@@ -141,15 +144,17 @@ function previousScope({ recovery, environment }: WatchSnapshot, history: WatchH
   if (!history.confirmed && environment.kind === 'git') {
     const fromGit = environment.previousPaths;
     if (fromGit !== 'new') {
-      if (!validPatterns(fromGit) || !fromGit.length) return;
-      paths = [...new Set([...paths, ...fromGit])];
+      const previous = readList(fromGit);
+      if (!previous?.length) return;
+      paths = [...new Set([...paths, ...previous])];
     }
   }
   if (recovery !== undefined) {
-    if (!recovery || !validPatterns(recovery.previousPaths) ||
-        !validRecovery(recovery.previousPaths, recovery.reconfirmedDecisionIds) ||
-        !continuous({ ...history, paths }, recovery)) return;
-    return { previousPaths: recovery.previousPaths, reconfirmedDecisionIds: history.unknown };
+    const previousPaths = readList(recovery?.previousPaths);
+    const reconfirmedDecisionIds = readList(recovery?.reconfirmedDecisionIds);
+    if (!previousPaths || !reconfirmedDecisionIds || !validRecovery(previousPaths, reconfirmedDecisionIds) ||
+        !continuous({ ...history, paths }, { previousPaths, reconfirmedDecisionIds })) return;
+    return { previousPaths, reconfirmedDecisionIds: history.unknown };
   }
   if (history.unknown.length) return;
   return { previousPaths: paths };
@@ -212,7 +217,7 @@ export function reviewWatchPaths(
 
 export function checkMonitoring(
   snapshot: WatchSnapshot,
-  currentPaths: readonly string[],
+  patterns: readonly string[],
   history: WatchHistory,
   { baseline }: Approval,
   candidate: boolean,
@@ -228,7 +233,8 @@ export function checkMonitoring(
   const comparison = !review.ok ? 'unknown' : review.baseline.method !== baseline.method ? 'method_changed'
     : review.baseline.digest === baseline.digest ? 'match' : 'drift';
   const scope = candidate ? previousScope(snapshot, history) : baseline;
-  const definition = !scope || !validPatterns(currentPaths) || !currentPaths.length || !currentPaths.every(glob) ? 'unknown'
+  const currentPaths = readList(patterns);
+  const definition = !scope || !currentPaths?.length || !currentPaths.every(glob) ? 'unknown'
     : continuous(history, baseline) && baseline.previousPaths.every(glob) &&
       canonicalJson([currentPaths, scope.previousPaths]) === canonicalJson([baseline.currentPaths, baseline.previousPaths])
       ? 'unchanged' : 'reconfirmation_required';
@@ -240,18 +246,19 @@ export function checkMonitoring(
 
 function measure(
   snapshot: WatchSnapshot,
-  currentPaths: readonly string[],
+  requested: readonly string[],
   previous: WatchScope | undefined,
 ): WatchReview {
   const { environment, files, workspacePrefix = '' } = snapshot;
   if (environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
   if (files === 'unavailable') return { ok: false, reason: 'code_unavailable' };
-  if (!previous) return { ok: false, reason: 'paths_unknown' };
+  const currentPaths = readList(requested);
+  if (!previous || !currentPaths?.length) return { ok: false, reason: 'paths_unknown' };
   const { previousPaths, reconfirmedDecisionIds } = previous;
   const scope = reconfirmedDecisionIds ? { previousPaths, reconfirmedDecisionIds } : { previousPaths };
   const method = environment.kind === 'non_git' ? 'raw' : 'git';
   const patterns = [...scope.previousPaths, ...currentPaths].map(glob);
-  if (!currentPaths.length || !patterns.every((match) => match !== undefined) ||
+  if (!patterns.every((match) => match !== undefined) ||
       !/^(?:(?!\.{1,2}\/)[^/\0]+\/)*$/.test(workspacePrefix)) {
     return { ok: false, reason: 'paths_unknown' };
   }

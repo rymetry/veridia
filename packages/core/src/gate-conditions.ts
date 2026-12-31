@@ -135,8 +135,9 @@ export function inspectFeature(input: GateConditions, history?: PriorPlans) {
     return { id, level: result.ok ? result.value.effectiveLevel : result.computedLevel };
   });
   if (history && gate !== 'gate2') {
+    const duplicates = new Set(history.duplicates.map(issue => issue.id));
     for (const issue of checkPolicyReview(plan, history.policies)) {
-      if (issue.code !== 'duplicate_id' || !history.duplicates.some(({ id }) => id === issue.id)) issues.push(issue);
+      if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
     }
   }
 
