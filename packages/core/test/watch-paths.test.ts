@@ -628,3 +628,35 @@ test.each(['saved', 'previous'] as const)('snapshots the %s watch definition bef
   expect(review.baseline.reconfirmedDecisionIds).toStrictEqual(kind === 'saved' ? [id] : undefined);
   expect(reads).toStrictEqual([1, 1, 1, 1]);
 });
+
+test('rejects invalid current watch lists without coercion or exceptions', () => {
+  for (const value of ['old', null, undefined, Array<string>(1), [3]]) {
+    expect(reviewWatchPaths(watch, value as string[])).toStrictEqual(unknownPaths);
+  }
+});
+
+test.each(['Git', 'recovery', 'current'] as const)('binds the first %s scope to both matches and digest', kind => {
+  const id = 'GATE2-old';
+  const old = [{ id, baseline: { commit: 'old' } }];
+  function run(paths: string[], ids: string[]) {
+    if (kind === 'Git') {
+      return reviewWatchPaths({ files, environment: { kind: 'git', source: 'base', previousPaths: paths } }, currentPaths);
+    }
+    if (kind === 'recovery') {
+      return reviewWatchPaths({ ...watch, recovery: { previousPaths: paths, reconfirmedDecisionIds: ids } }, currentPaths, old);
+    }
+    return reviewWatchPaths(watch, paths);
+  }
+  const expected = run(['src/**'], [id]);
+  expect(expected).toMatchObject({ ok: true, matches: ['src/new.ts', 'src/old.ts'] });
+  const paths = ['src/**'];
+  const ids = [id];
+  let pathReads = 0;
+  let idReads = 0;
+  Object.defineProperty(paths, 0, { get: () => pathReads++ ? 'src/new.ts' : 'src/**' });
+  Object.defineProperty(ids, 0, { get: () => idReads++ ? 'GATE2-changed' : id });
+  const actual = run(paths, ids);
+  expect(actual).toStrictEqual(expected);
+  expect(pathReads).toBe(1);
+  expect(idReads).toBe(kind === 'recovery' ? 1 : 0);
+});

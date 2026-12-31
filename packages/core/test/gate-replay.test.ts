@@ -200,3 +200,52 @@ test('does not treat malformed single-field baselines as legacy identities', () 
     retry(narrowed, item, required);
   }
 });
+
+test.each(['gate1', 'gate1+2'] as const)('retains ambiguous policy references at distinct positions for %s', gate => {
+  const earlier = approval(snapshot, 'gate1', 0);
+  const id = 'GATE1-ambiguous';
+  const duplicate = { code: 'duplicate_id', id };
+  const primary = { ...downgrade, previousDecisionId: id };
+  const additional = { ...downgrade, previousDecisionId: earlier.id, additionalDecisionIds: [id] };
+  const repeated = { ...primary, additionalDecisionIds: [id] };
+  for (const owner of ['FEAT-other', plan.featureId]) {
+    const decisions = [earlier, { ...earlier, id, feature: owner }, { ...earlier, id, feature: 'FEAT-third' }];
+    const input = withFeature({ ...snapshot, decisions }, { policyReview: primary });
+    const record = approval(input, gate, 1);
+    expect(both(input, record).issues).toStrictEqual([duplicate]);
+    for (const policyReview of [additional, repeated]) {
+      expect(both(input, { ...record, policyReview }).issues)
+        .toStrictEqual([duplicate, duplicate, { code: 'policy_snapshot_mismatch' }]);
+    }
+    const bothFields = withFeature(input, { policyReview: repeated });
+    expect(reviewGate(bothFields, now, gate).issues).toStrictEqual([duplicate, duplicate]);
+    expect(both(bothFields, approval(bothFields, gate, 1)).issues).toStrictEqual([duplicate, duplicate]);
+  }
+});
+
+test('keeps policy obligations distinct by both decision ID and diagnosis', () => {
+  const missing = 'GATE1-missing';
+  const policyReview = { ...downgrade, previousDecisionId: missing };
+  const input = { ...watched(['src/**'], 'required'), decisions: [first, { ...first, feature: 'FEAT-other' }] };
+  const record = { ...approval(input, 'gate1', 2), formalTargets: second.formalTargets, policyReview };
+  expect(both(input, record).issues).toStrictEqual([
+    { code: 'duplicate_id', id: first.id }, { code: 'undefined_reference', id: missing },
+    ...required, { code: 'policy_snapshot_mismatch' },
+  ]);
+  const other = { ...first, id: 'GATE12-other' };
+  const reviewed = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [first, other] };
+  const changed = { ...approval(reviewed, 'gate1', 2), policyReview: { ...downgrade, previousDecisionId: other.id } };
+  expect(both(reviewed, changed).issues).toStrictEqual([
+    { code: 'policy_review_required', id: other.id }, ...required, { code: 'policy_snapshot_mismatch' },
+  ]);
+});
+
+test('does not suppress a recorded reference when the retired plan is no longer assessed', () => {
+  const id = 'GATE1-missing';
+  const input = withFeature(snapshot, {
+    requirements: [], retired: { requirements: ['REQ-a'] }, policyReview: { ...downgrade, previousDecisionId: id },
+  });
+  expect(both(input, approval(input, 'gate1', 1)).issues).toStrictEqual([
+    { code: 'feature_retired', id: plan.featureId }, { code: 'undefined_reference', id },
+  ]);
+});
