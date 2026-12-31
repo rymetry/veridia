@@ -9,10 +9,10 @@
 
 ## ビジョンと設計の柱
 
-- **Tier 1 極小化と価値判断への集中**: 人間が読み・判断・保守する正本（Tier 1）を「価値プロファイルとリスク配分」「機能別の前提制約・基底ケース（Anchor 2〜3点）・メタモルフィック関係（MR 3〜5本）・高リスク反証（Defeater）」「質問回答・欠陥裁定・探索方針」「不完全さ受容・Waiver 台帳」の4点（1機能あたり数十行）に限定します。詳細なテストケース展開・境界値・Shift-Left ブリーフ・論証ツリー（Tier 2）は Z3 と決定論エンジンが自動導出します。
+- **判断に集中できる仕様管理**　価値とリスク、要求と出典、設計、質問と回答、残るリスクの受容、決裁を正本（Tier 1）として保守します。形式モデルでは Anchor 2〜3点・MR 3〜5本を目安にし、各1件以上で上限は設けません。目安を下回る場合はレビューで根拠を確認します。詳細なシナリオは正本から導出します。
 - **循環オラクル防止と中立事実観察**: 既存実装の挙動を無批判に正解化することを禁じ、中立観察ロール（`observe-behavior`）と独立コンテキストの敵対的チェッカー（Maker-Checker 分離）で仕様の隙間や基準の妥当性を検証します。
 - **4ゲート × Assurance 2.0**: ISO/IEC/IEEE 29119-2、ISTQB、Staats オラクル理論、Assurance 2.0（Defeater 反証・不完全さの自覚的受容と再評価期限 `revisitAt`）、直交欠陥分類（ODC）に基づき、**Gate 1（計画・Tailoring）→ Gate 2（仕様・オラクル妥当性）→ Gate 3（異常時のみの動的制御）→ Gate 4（完了・不完全さ受容・ODC 評価）** で品質プロセスを統括します。
-- **MCP 不使用の「単一高速 CLI ＋ Thin Plugins ＋ `veridia ui`」**: ローカル `stdio` MCP サーバーや暗黙の常駐デーモンを排し、人間・AI エージェント（Claude Code / OpenAI Codex / Google Antigravity）・Git Hook・CI・ローカル Web UI の全員が同一の単一 CLI / コアエンジン（`<600KB` コア、Z3 短命隔離サブプロセス）を呼び出します。
+- **MCP 不使用の「単一高速 CLI ＋ Thin Plugins ＋ `veridia ui`」**: ローカル `stdio` MCP サーバーや暗黙の常駐デーモンを排し、人間・AI エージェント（Claude Code / OpenAI Codex / Google Antigravity）・Git Hook・CI・ローカル Web UI の全員が同一の単一 CLI / コアエンジン（CLI コア JS 本体のみ `<600KB` 目標、Z3 短命隔離サブプロセス）を呼び出します。
 - **チーム運用と4層風化防止**: 機能単位の凝集ファイル＋運用イベント単位の個別ファイル分割、`CODEOWNERS` による決裁統制に加え、`watchPaths` ドリフト検査と Waiver 期限検査をエージェント Hook・ローカル `pre-push`・`veridia ui` / `status`・リモート CI の4層で実行します。
 
 ## 上流・中流・下流の3層補完構造
@@ -55,14 +55,14 @@ flowchart TB
     G2 -->|"Track 1: 実装指針・境界シード出力"| BRIEF
     G2 -->|"Track 2: システム検証テストウェア導出"| BB
     G2 -->|"Track 2: 探索チャーター導出"| SBTM
-    ESC -.->|"Anchor/MR 1行追加・Tailoring改善"| G1
+    ESC -.->|"流出分析・根拠の更新と再承認"| G1
 ```
 
 ## ドキュメント一覧
 
 | ドキュメント | 内容 |
 |---|---|
-| [マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md) | 最終方針・全体アーキテクチャ・宣言的 Z3 スキーマ・11スキル構成・段階的実装ロードマップ（正本） |
+| [マスター計画書](docs/plans/2026-12-27-veridia-architecture-and-plan.md) | 最終方針・全体アーキテクチャ・宣言的 Z3 スキーマ・7スキル・4ロール構成・段階的実装ロードマップ（正本） |
 | [アーキテクチャ概要](docs/architecture/overview.md) | 3層責務境界・リポジトリ資産境界・パッケージ依存方向・ランタイム設計方針・Non-Goals・禁止ルール |
 | [ドメイン用語集](GLOSSARY.md) | Tier 1/2、4ゲート、Anchor/MR、Defeater、CanonicalResult 等の正式用語定義 |
 | [コントリビューションガイド](CONTRIBUTING.md) | ブランチ運用・Conventional Commits・Pull Request 方針 |
@@ -157,6 +157,8 @@ node <このリポジトリ>/packages/cli/dist/veridia.mjs status [--json]
 両コマンドは `qa/` を変更しません。Git が追跡するファイルが `.veridia/` にあると停止します。キャッシュの無視設定を確認できないときは、メモリ上で検査します。
 
 `.veridia/index.sqlite` は再構築用に予約しています。他のデータを保存しないでください。キャッシュがない場合、破損した場合、抽出規則の版が変わった場合は、Tier 1 と既存の Tier 2 から自動で再構築します。別用途と識別できる SQLite DB は保護しますが、ヘッダーが壊れていると置換することがあります。実行中に外部ツールからキャッシュを作成・変更したり、破損した DB を開いたままにしたりすると、その DB も置換されることがあります。
+
+今後、#9 で `status` に承認の有効性と失効理由を追加し、#10 で監視対象の変更と期限を確認する予定です。承認前の `review`（#38）は読み取り専用とし、`decide` で承認するときに限って `--review-hash` を必須にします。
 
 `SQLITE_LOCK_CONFLICT`（終了コード 3）が出たら、使用中の処理が終了してから再実行してください。排他用の `.veridia/index.lock` は正常終了後も 0 バイトで残ります。
 

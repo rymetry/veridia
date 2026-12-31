@@ -2,6 +2,7 @@
 
 - **作成日**: 2026-12-27
 - **プロジェクト名**: **`veridia`** — 統合ソフトウェア品質管理 × ニューロシンボリック価値判断基盤
+- **Step 2 合意**　[親仕様 #4](https://github.com/rymetry/veridia/issues/4) と同期。以下は実装目標で、現在使えるコマンドは [README](../../README.md) を参照。
 - **ベース基盤・思想継承**:
   - **開発リポジトリ基盤**: `rymetry/repo-template`（`pnpm@10.8.0` / Node 24 / SHA ピン留め CI / `@mizchi/mutator` / 開発安全 Hooks）
   - **QA ガバナンス思想継承**: `jam0824/ai_test_management_skills` の核心規律（循環オラクル禁止、推測の質問化、Maker-Checker 分離、中立事実観察、中間層素通り禁止トレーサビリティ、SBTM/PROOF/FEW HICCUPPS、本番環境保護）※旧 Python 版の Markdown 表 DB 構造・旧 186 テスト互換縛りは刷新
@@ -17,15 +18,15 @@
 ### 1.1 5つの基本設計原則
 
 1. **人間のレビュー対象（Tier 1）の極小化と価値判断への集中**:
-   人間・チームが50件の自然言語テストケースを目視検算する運用を廃止する。人間が読み・判断・保守する正本（Tier 1）は **「①価値プロファイルとリスク配分」「②機能別の前提制約・基底ケース（Anchor 2〜3点）・関係式（MR 3〜5本）・高リスク反証（Defeater）」「③質問回答・欠陥裁定・探索チャーター方針」「④不完全さ受容・Waiver 台帳」** の4点（1機能あたり数十行）に厳格限定し、残りの詳細ケース展開・境界値表・テストデータ・論証ツリー（Tier 2）は Z3 と決定論エンジンが自動導出する。
+   価値・配分、要求と出典、設計・反証、質問・台帳・決裁を判断単位で保守する。機能あたりの行数を制限せず、機械的に展開できるシナリオは Tier 2 へ分ける。
 2. **「4ゲート × Assurance 2.0」による正直な品質ガバナンス**:
-   「カバレッジ100%＝完全」という錯覚を排し、**プロセスの妥当性（Tailoring & ODC）**、**導出した基準自体の妥当性（Defeater 反証 & Z3 一意性反駁）**、および **不完全さの自覚的受容（モデルの捨象前提・未検証領域と有効期限 `revisitAt` の明示管理）** を第一級のデータとして扱う。
+   Tailoring・ODC、形式化した範囲の検算、独立監査と人間の決裁を組み合わせる。形式検算が通っても、業務要件の解釈や未モデル化領域の正しさは保証できない。
 3. **上流・中流・下流の美しい3層補完（車輪の再発明ゼロ）**:
    `veridia` は **上流（言語非依存の仕様検算・価値判断・Shift-Left 引き渡し）** と **下流（ブラックボックスシステム検証・探索的テスト・証跡封印・出荷決裁）** を担い、**中流（コード内部の単体・結合・PBT・ミューテーションテスト実行）** は `@tanstack/oracles`（TS）や `Hypothesis`（Python）等の既存開発ツールへ Shift-Left ブリーフとして一方通行で引き渡す。開発コードのテストファイルと QA 基盤の二重管理・逆結合を作らない。
 4. **MCP サーバーを廃した「単一高速 CLI ＋ Thin Plugins ＋ `veridia ui`」構成**:
    常駐 `stdio` MCP サーバーやバックグラウンドデーモンを持たず、人間・AI エージェント（Claude Code / OpenAI Codex / Google Antigravity）・Git Hook・CI・ローカル Web UI の全員が同一の単一 CLI / コアエンジンを呼び出すシンプルで壊れない構造を採る。
 5. **チーム開発・非 Node リポジトリ・CI 非依存の継続メンテナンス**:
-   機能単位の凝集ファイル分割と運用イベント単位の個別ファイル分割で並列ブランチの Git マージ競合をゼロ化し、GitHub `CODEOWNERS` で決裁権限を統制する。また `watchPaths` ドリフト検査と Waiver 期限検査を「エージェント Hook・ローカル Git `pre-push`・UI 起動時・リモート CI」の4層で動かし、仕様と品質資産の風化を防ぐ。
+   機能とイベントごとにファイルを分け、競合を検出する。決裁とその根拠を CODEOWNERS とブランチ規則で保護し、ローカルでもドリフトを検知する。
 
 ### 1.2 明確な Non-Goals（作らないもの）
 
@@ -45,8 +46,8 @@ flowchart TB
     subgraph UP["① 上流：仕様・リスク・形式検算レイヤ（veridia Core — 言語非依存）"]
         REQ["要求・仕様整理 / 既存システム事実観察 (observe-behavior)"]
         G1["Gate 1: 価値ルーブリック・リスク評価・Tailoring・検証配分"]
-        Z3["宣言的ルール AST (変数軸 + 前提制約 + Anchor 2〜3点 + MR 3〜5本)<br>Z3 静的証明: 隙間(SAT) / 衝突(UNSAT) / 曖昧さ(f1≠f2) / 境界ペア逆算"]
-        G2["Gate 2: 仕様境界裁定 & 独立レッドチーム Defeater 反証決裁"]
+        Z3["宣言的 AST・Anchor・MR<br>必須検算（空虚な MR も検出）と独立した任意診断"]
+        G2["Gate 2: 承認前レビュー・必要な独立監査・反証の裁定"]
         REQ --> G1 --> Z3 --> G2
     end
 
@@ -67,7 +68,7 @@ flowchart TB
 
     G2 -->|"Track 1: 実装指針出力"| BRIEF
     G2 -->|"Track 2: システム検証導出"| BB & SBTM
-    ESC -.->|"Anchor/MR 1行追加・Tailoring改善"| G1
+    ESC -.->|"流出分析・根拠更新・再承認"| G1
 ```
 
 ### 2.2 システム構成図（ランタイム・データ・3プラットフォーム境界）
@@ -80,16 +81,16 @@ flowchart LR
         AGY["Google Antigravity<br>plugin.json + rules/AGENTS.md + skills/ + PreToolUse Hook"]
     end
 
-    subgraph CLI_CORE["veridia 単一エンジン（Node 22.13+/24・コア <600KB・デーモンレス）"]
-        CLI["veridia CLI (--json 対応)<br>check / prove / emit / ingest / drift-check / seal-run / status"]
-        SOLVER["Z3 短命隔離サブプロセス（ハードタイムアウト付）<br>1. OS native z3 (SMT-LIB2) → 2. workspace z3-solver → 3. ~/.veridia cache"]
+    subgraph CLI_CORE["veridia（Node 22.13+/24・CLI コア JS のみ 600KB 未満が目標）"]
+        CLI["veridia CLI (--json)<br>check / prove / evaluate-loop / review / decide / emit / impact"]
+        SOLVER["Z3 短命隔離プロセス<br>OS native → workspace WASM → 検証済みキャッシュ"]
         SQLITE[".veridia/index.sqlite (gitignore)<br>node:sqlite 派生検索キャッシュ (WAL + busy_timeout)"]
         UI["veridia ui（明示起動ローカルWeb UI）<br>& veridia report --static（CI PRプレビュー出力）"]
     end
 
     subgraph REPO["チーム Git リポジトリ（qa/）& 外部証跡ストレージ"]
-        T1["Tier 1: 人間の判断正本（極小・高凝集）<br>project.yaml / features/*.yaml / decisions/* (CODEOWNERS)<br>incompleteness/* / questions/* / defects/* / exploratory/*.md"]
-        T2["Tier 2: 機械導出レイヤ（linguist-generated / 人間レビュー不要）<br>generated/shift-left/*.md / generated/fixtures/*.json"]
+        T1["Tier 1: 人間の判断正本（極小・高凝集）<br>project.yaml / features/*.yaml / decisions/*<br>incompleteness/* / questions/* / defects/* / exploratory/*.md"]
+        T2["Tier 2: generated/（機能 ID 単位）<br>proofs/・briefs/・specs/"]
         RUNS["マイルストーン封印ラン: runs/RUN-*/ (summary + manifest.sha256)<br>※大容量動画・トレースは S3/R2/CI Artifacts URI+SHA256 参照"]
     end
 
@@ -108,17 +109,23 @@ flowchart LR
 
 | ゲート | タイミング | 人間が決裁する価値判断（Tier 1） | 機械（Z3 / CLI / Red-Team）が事前提供する判断材料 |
 |---|---|---|---|
-| **Gate 1**<br>計画・テーラリング | 着手・計画時 | 1. **品質価値プロファイル**（何の失敗を最悪とみなすか）の確定<br>2. **プロセス強度（Tailoring）** の選択（`formal-critical` / `standard-e2e` / `exploratory-first` / `light-brief`）<br>3. リスク別 **検証投資・技法配分** と S.M.A.R.T. `EXIT` 基準の承認 | ・リスク乗算の非対称安全弁（`impact == 5 && probability >= 2 → High` 強制）<br>・期限到来済み Waiver / 不完全さ台帳（`revisitAt`）の自動警告<br>・`redteam-auditor` によるリスク見落とし・過小テーラリング指摘 |
-| **Gate 2**<br>仕様・オラクル妥当性 | 分析・設計完了時<br>*(※低リスクはGate 1と一括決裁可)* | 1. AI が拡張したドメイン状態軸・前提制約・**Anchor（2〜3点）・MR（3〜5本）** の妥当性承認<br>2. Z3 が検出した **隙間（`SAT`）・衝突（`UNSAT`）・曖昧さ（`f1≠f2`）** のビジネス裁定<br>3. `High` リスク項目の **Defeater（反証疑念）** に対する消去または不完全さ受容判断 | ・Z3 による網羅性・無矛盾性・非退化（一意性）・死んだルール（到達不能条件）の数学的検査結果と具体反例<br>・`redteam-auditor` による「この Anchor＋MR を全て満たしてもなおユーザーが損をする壊れ方（モデルと現実の乖離）」の反証提示 |
+| **Gate 1** 計画 | 設計前 | 価値、EXIT 基準、リスク、検証配分、保証方針、見送りと安全網 | 計画と plan の質問・台帳、必要な監査を検査。設計や証明は求めない |
+| **Gate 2** 設計 | 設計完了時 | 原要求との対応、未記載の仮定、反例、Defeater と受容 | 対象ごとの検算、全 scope の質問・台帳、監査、前提決裁を照合 |
 | **Gate 3**<br>モニタリング＆動的制御 | **実行中の異常発火時のみ**<br>*(平常時は停止しない)* | 実行継続・スコープ変更・探索チャーター追加・上流差し戻し・環境中断のいずれかを判断 | **自動発火トリガー**：①上流仕様変更による承認失効（`stale`）、②中断基準ヒット／`runner_infra` 連続障害、③リスク予測と乖離した欠陥集中、④`e2e.com` 回帰でのライブ LLM 自己修復（`modelCalls > 0`）発生 |
 | **Gate 4**<br>完了・不完全さ受容・ODC評価 | 出荷・マイルストーン判定時 | 1. **不完全さ受容台帳（Accepted Incompleteness & Waivers）** と再評価期限（`revisitAt`）の合意<br>2. 出荷可否（`Go` / `Conditional-Go` / `No-Go`）の最終決裁<br>3. ODC 分析に基づく次サイクルへのプロセス改善判断 | ・構造化 `EXIT` 条件と実測メトリクスの機械突合<br>・`evidence-auditor` による高リスク Pass 実測証跡・SBTM デブリーフ監査<br>・自動合成された Assurance サマリーと ODC（`Source × Trigger`）集計表 |
 
 ### 3.1 保守肥大化防止（Anti-Bloat）と Shift-Right 流出還流ルール
 
-- **リスク比例原則と自動合成**: 明示的な Defeater 洗い出しは `High` リスク項目のみ必須とし、`Medium / Low` リスクは `project.yaml` の共通前提を自動継承する。肯定側の保証論証ツリーはグラフと Z3／実行結果から 100% 自動合成し、手書き文書保守を発生させない。
+4軸は独立に判定する。一括は全要求 Low かつ非 formal-critical に限る。Gate 2・一括では formal-critical または formal-z3-mr 利用時に証明、High の各要求に Defeater の裁定を要する。独立監査は Gate 1 では formal-critical、Gate 2・一括では formal-critical、standard-e2e、Medium 以上の exploratory-first で必須。任意でも実施済みの監査の重大指摘を無視しない。
+
+5×1 は最低 Medium（確率の根拠がなければ計画質問へ）、5×2 以上は High。手動引き下げは禁止。High を含む light-brief は拒否する。最高実効リスクが Medium で light-brief の場合に限り、対象要求・軽量化理由・見送り範囲・代替検証を計画に必須とする。この組み合わせで impact=5 の要求には、その要求を覆う `scope: plan` の承認済み・期限内の `INC-*`（代替安全網・`revisitAt` 付き）を機械的に要求する。他の見送りの重要性は人間・監査者が判断し、重要なら同様に受容を記録する。
+
+#35 では既存 5×1 の明示 Low を移行診断付きで拒否し、省略時は再計算する。正本を自動修正せず、`EXTRACTOR_VERSION` を更新して派生索引を再構築する。
+
+- High の各要求に提起した Defeater はすべて解消または期限内の承認済み台帳で受容する。Medium / Low だけの未裁定は警告。Gate 4 で出荷可否を改めて判断する。
 - **本番／後工程流出バグの峻別還流（`veridia record-escape`）**: リリース後に不具合が見つかった際、エンジンは不完全さ受容台帳と自動照合し、以下の2つを明確に区別する。
   1. **受容済み不完全さ領域での発生**: 「既知のトレードオフの顕在化」として記録し、次サイクルで受容閾値を引き上げるかだけを判断する（プロセス失敗と混同しない）。
-  2. **検証済み主張領域からの流出**: 「導出基準（オラクル）またはプロセスの盲点」としてフラグを立て、ODC の `Source × Trigger` を記録した上で、該当機能の Tier 1 に **Anchor または MR を1行追加** して下流テストデータ・ブリーフを一括再生成する。
+  2. **検証済み主張領域からの流出**　ODC の `Source × Trigger` と盲点を記録する。原要求を再確認し、必要な軸・Anchor・MR・探索方針等を直す。いずれの経路でも正本変更時は影響する検算・監査・決裁をやり直してから再生成する。
 
 ---
 
@@ -133,10 +140,10 @@ flowchart LR
 2. **リスク分析＆テスト計画（→ Gate 1）**:
    ISO/IEC 25010（機能適合性・セキュリティ・性能効率性・アクセシビリティ等）を含むリスクを評価し、Tailoring プロファイル・検証配分・S.M.A.R.T. 終了基準を定める。
 3. **テスト分析（*What to test*）**:
-   AI のオープンワールド知識で未記載のライフサイクル・状態軸（ロール降格、論理削除、期限切れ、同時更新、モバイル割り込み等）を候補提示し、テスト条件を抽出する。形式化対象では Z3 で未定義セル（`SAT`）とルール衝突（`UNSAT`）を洗い出し、`Q-*` で仕様の穴を塞ぐ。
+   未記載の状態・権限・同時更新・期限などを洗い出す。隙間・衝突・空虚な前提は診断の意味で区別し、根拠のない補完を避けて質問する。
 4. **テスト設計（*How to test* → Gate 2）**:
    以下の **3つの設計モード** を対象特性に応じて適用する。
-   - **モードA［形式・代数モード：`formal-z3-mr`］**: 権限（RBAC）、料金・税・クーポン計算、複合検索・ページング、在庫・状態不変条件に適用。宣言的 AST で「前提制約＋Anchor（2〜3点）＋MR（3〜5本）」を定義し、Z3 で一意性確認と境界反転ペア（例：`out(x1) ≠ out(x2)` となる `4999円 / 5000円`）の自動逆算を行う。
+   - **モードA `formal-z3-mr`**　料金・税・割引など、宣言した軸と前提に限って検算する。RBAC は固定ロール・操作・所有者の判定に限り、任意の継承は含めない。複合検索は単一要素の適合、件数・ページ境界まで。複数結果の順序・欠落・重複や更新中の整合性は別途検証する。
    - **モードB［構造モデルモード：`structured-model`］**: 画面遷移フローや多因子設定マトリクスに適用。状態遷移表・デシジョンテーブル・組合せモデルを宣言し、遷移パス／セル網羅ケースを機械導出する。
    - **モードC［定性・探索モード：`exploratory-sbtm`］**: UX 操作感、レイアウト崩れ、実機OS割り込み、AI 応答の自然さ等に適用。SBTM チャーター（狙い・時間枠・FEW HICCUPPS 観点）と ISO 25010 非機能チェックリストを設計する。
 5. **テスト実装（Dual-Track 分岐）**:
@@ -154,7 +161,7 @@ flowchart LR
 ```text
 <target-project>/
 ├─ .gitattributes                         # qa/generated/** linguist-generated=true（PR自動折りたたみ）
-├─ .github/CODEOWNERS                     # /qa/decisions/** @org/qa-leads @org/product-owners
+├─ .github/CODEOWNERS                     # 決裁とその根拠・運用設定を保護
 ├─ .veridia/                              # ★ gitignore 対象（ローカル派生キャッシュ）
 │  └─ index.sqlite                        # node:sqlite 自動同期RDB（WAL + busy_timeout=5000）
 └─ qa/
@@ -162,7 +169,7 @@ flowchart LR
    ├─ features/                           # Tier 1: 機能／モジュール単位の凝集ファイル（並列開発で競合しない）
    │  ├─ billing-coupon.yaml              # watchPaths, REQ/SPEC, RISK配分, 宣言的Z3モデル(Anchor/MR), Defeater
    │  └─ rbac-document.yaml
-   ├─ exploratory/                        # Tier 1: 探索チャーター & 1周ごとのリアルタイム探索メモ (YAML frontmatter + MD)
+   ├─ exploratory/                        # Tier 1: 探索チャーターのみ
    │  └─ SES-rbac-01.md
    ├─ questions/                          # Tier 1: 1件1ファイル分割（複数人同時起票・回答でも競合ゼロ）
    │  └─ Q-a8f3c1.yaml
@@ -171,21 +178,27 @@ flowchart LR
    ├─ incompleteness/                     # Tier 1: 不完全さ受容・Waiver台帳（revisitAt 期限・代替安全網必須）
    │  └─ INC-72b0e4.yaml
    ├─ decisions/                          # Tier 1: Gate 1〜4 決裁記録（対象ファイルSHA-256ハッシュ + CODEOWNERS保護）
-   │  └─ GATE2-billing-coupon.yaml
-   ├─ runs/                               # マイルストーン封印ランのみ Git 記録（日常PR CIはCI Artifactsのみ）
+   │  └─ GATE2-<uniqueId>.yaml            # 決裁ごとに一意
+   ├─ runs/                               # Phase 2: マイルストーン封印ラン
    │  └─ RUN-20261227-150000-f91a/
    │     ├─ summary.json                  # CanonicalResult 集計 (envKey, executionMode, modelCalls 含む)
    │     ├─ run-info.json                 # git commit, veridia version, modelId(不明時unknown), environment
    │     └─ manifest.sha256               # 封印ハッシュ（大容量動画・トレースは外部URI + SHA256を記録）
    └─ generated/                          # ★ Tier 2: 機械導出レイヤ（人間編集禁止・いつでも再生成可能）
-      ├─ proofs/billing-coupon.proof.json # Z3 検算証明結果 & 導出された境界・代表ケースJSON
-      ├─ briefs/billing-coupon.brief.md   # PR/チケット貼付用 Shift-Left ブリーフ (@tanstack/oracles ひな形含)
-      └─ specs/billing-coupon.scenarios.md# 人間閲覧用の自然言語テストシナリオ表
+      ├─ proofs/<featureId>.proof.json    # 必須結果・保証方針・境界導出
+      ├─ briefs/<featureId>.brief.md      # Shift-Left ブリーフ
+      └─ specs/<featureId>.scenarios.md   # 自然言語シナリオ表
 ```
+
+`qa/exploratory/*.md` は既存チャーターの互換パス。SBTM 探索実行記録は Phase 2 で別ディレクトリに分け、名称はその時点で決める。Sealed Run は別の成果物で、Phase 2 に `qa/runs/RUN-*/` の2階層へ対応し、レイアウト・走査・索引・属性（qa 基準の `/runs/** -text`）を移行する。
+
+利用側の `.github/CODEOWNERS` で `/qa/features/**`、`/qa/questions/**`、`/qa/exploratory/**`、`/qa/project.yaml`、`/qa/incompleteness/**`、`/qa/decisions/**` を保護し、所有者定義・検証 CI 自体にも保護を設定する。ブランチ規則で承認を必須にし、変更後の古い承認を取り消す。個人・ローカルでは自己記録と本人性の限界を示す。権限者1名の場合も PR 作成者の自己承認には頼れない。同一行に複数所有者を置くといずれかの承認で足りるため、PO と QA の双方が必要なら別々に強制する。PR 承認と Gate 決裁は別々に必要。
+
+決裁は一意なファイル名で追記し、同一質問への回答は比較と置換の間も排他する。操作 ID と内容で再試行を識別し、正本確定後の SQLite 同期・標準出力の失敗や中断でも二重記録しない。同じ ID で異なる内容は拒否する。
 
 ### 5.2 Tier 1 機能ファイル＆宣言的形式ルール AST の具体イメージ（`qa/features/billing-coupon.yaml`）
 
-任意の JS コード実行を排除し、ネイティブ `z3`（SMT-LIB2）と `z3-solver`（WASM）の双方へ決定論コンパイルでき、`veridia ui` 上でそのまま人間向けカードとして表示できる宣言的スキーマを採用する。
+以下は #12 以降の提案構文を使った未承認の例。現行の入力例や正常系フィクスチャには使わない。`RISK-SPEC-bill-01` は要求 ID から導出する。
 
 ```yaml
 schemaVersion: 1
@@ -198,7 +211,8 @@ tailoring: formal-critical
 
 requirements:
   - id: SPEC-bill-01
-    summary: 小計5,000円以上で送料無料（500円免除）、割引後下限は0円とする
+    summary: 送料判定と割引の順序を確認する
+    source: { ref: "料金要件", version: "1", text: "小計5,000円以上で送料無料、通常送料500円" }
     risk:
       impact: 5          # 金額誤請求（価値ルーブリック最上位）
       probability: 3
@@ -208,106 +222,150 @@ requirements:
       shiftLeftTarget: tanstack-oracles
       systemVerification: [vitest-contract, playwright]
 
+designModes:
+  - mode: formal-z3-mr
+    requirements: [SPEC-bill-01]
 formalModel:
   variables:
     subtotal: { type: Int, min: 1, max: 10000000 }
     discountRate: { type: Int, min: 0, max: 100 }
+  helpers:
+    discounted: # 残額切り捨ては解釈。未裁定
+      args: [s, r]
+      expr: { op: div, args: [{ op: "*", args: [s, { op: "-", args: [100, r] }] }, 100] }
   functions:
     payableTotal:
       args: [subtotal, discountRate]
       returns: Int
-      # 仕様ルール定義（Z3 隙間・矛盾・境界逆算の対象）
+      requirements: [SPEC-bill-01]
       rules:
         - id: RULE-free-ship
-          when: { op: ">=", args: [{ op: "discounted", args: ["subtotal", "discountRate"] }, 5000] }
-          then: { op: "discounted", args: ["subtotal", "discountRate"] }
+          when: { op: ">=", args: [{ call: discounted, args: [subtotal, discountRate] }, 5000] }
+          then: { call: discounted, args: [subtotal, discountRate] }
         - id: RULE-paid-ship
-          when: { op: "<", args: [{ op: "discounted", args: ["subtotal", "discountRate"] }, 5000] }
-          then: { op: "+", args: [{ op: "discounted", args: ["subtotal", "discountRate"] }, 500] }
-  helpers:
-    discounted:
-      args: [s, r]
-      expr: { op: "div", args: [{ op: "*", args: ["s", { op: "-", args: [100, "r"] }] }, 100] }
-
-  anchors: # 退化解 f(x)=0 を排除する基底具体例（2〜3点）
-    - id: ANC-01
-      desc: クーポンなし4,999円は送料500円加算で5,499円
-      input: { subtotal: 4999, discountRate: 0 }
-      expected: 5499
-    - id: ANC-02
-      desc: クーポンなし5,000円は送料無料で5,000円
-      input: { subtotal: 5000, discountRate: 0 }
-      expected: 5000
-    - id: ANC-03
-      desc: 100%割引時は小計0円扱いで送料500円のみ（または無料かの仕様境界ピン留め）
-      input: { subtotal: 5000, discountRate: 100 }
-      expected: 500
-
-  metamorphicRelations: # 入力空間全体を拘束する関係式（3〜5本）
+          when: { op: "<", args: [{ call: discounted, args: [subtotal, discountRate] }, 5000] }
+          then: { op: "+", args: [{ call: discounted, args: [subtotal, discountRate] }, 500] }
+  anchors:
+    - { id: ANC-01, function: payableTotal, input: [4999, 0], expected: 5499 }
+    - { id: ANC-02, function: payableTotal, input: [5000, 0], expected: 5000 }
+    - { id: ANC-03, function: payableTotal, input: [5000, 100], expected: 500 } # 仮定
+  metamorphicRelations:
     - id: MR-no-coupon-penalty
-      desc: 有効な割引クーポンを適用した結果、適用前より支払総額が増えてはならない（※送料閾値跨ぎの逆転バグ検知！）
-      forall: [subtotal, r1, r2]
-      where: { op: "<", args: ["r1", "r2"] }
+      forall: { s: subtotal, r1: discountRate, r2: discountRate }
+      where: { op: "<", args: [r1, r2] }
       assert:
         op: "<="
         args:
-          - { call: [payableTotal, "subtotal", "r2"] }
-          - { call: [payableTotal, "subtotal", "r1"] }
-
-defeaters: # Highリスクのみ必須：基準自体の妥当性反証
+          - { call: payableTotal, args: [s, r2] }
+          - { call: payableTotal, args: [s, r1] }
+defeaters:
   - id: DEF-bill-01
-    doubt: "MR-no-coupon-penalty が小計5,000円・5%割引（割引後4,750円＋送料500円＝5,250円＞5,000円）で実際に反例（UNSAT違反）を出すか？送料判定基準が割引前か割引後か仕様確認が必要"
-    resolution: resolved_by_spec_update # Z3が即座に反例 subtotal=5000, r2=5 を検出し、ビジネス裁定へ接続
+    requirements: [SPEC-bill-01]
+    doubt: "送料判定を割引後にすると割引で支払額が増えないか"
+    # 未裁定。解消時に resolution とその根拠 rationale を併記する。
 ```
 
-*(注目点：上記の例では Z3 を回した瞬間に `MR-no-coupon-penalty` と `RULE-paid-ship` が `subtotal=5000, discountRate=5` で衝突（5,000円の商品に5%クーポンを使うと支払額が5,250円に増えてしまう仕様バグ！）することを実装前にミリ秒で自動摘出できる。)*
+5,000円で割引率を 0% から 5% に変えると、支払額は 5,000円から 4,750 + 500 = 5,250円に増える。違反探索が SAT となる `mr_violation` の反例である。どの規則を変えるかは人間が裁定する。
+
+#### 形式化の対象と演算
+
+`requirements[]` の出典・版・原文は既存データを読める任意項目。Tier 1 に記録した内容の追加・変更・削除を追跡し、外部取得は行わない。`formal-z3-mr` 対象要求だけは追跡不足なら承認用ハッシュを発行しない。非形式要求は記載分を表示・束縛し、欠落は注意に留める。混在時も要求単位で判定する。light-brief でも形式化した要求は例外にしない。
+
+要求ごとに `allocation.formalZ3Mr`、`designModes[].requirements`、`formalModel` の対象と実際のルール・検査を照合する。原文・回答 ID とルール、Anchor、MR を双方向に追え、明言と解釈を区別できるようにする。未配分・孤立・過大な保証表示を検出し、非形式部分は見送り理由と代替経路（構造・探索・開発層など）を示す。全要求の形式化は強制しない。
+
+整数リテラルは安全整数、中間値は任意精度、安全域外の結果は正規化した十進文字列で交換する。SMT-LIB の Euclidean `div` / `mod`（−3 と 2 なら商 −2、余り 1）を使う。定数ゼロは起動前、動的なゼロは前提と分岐・呼出経路を満たす到達可能な箇所で拒否する。`forall` の別名は型付き軸を参照し、各入力に範囲と前提を継承する。ヘルパーは純粋・非再帰・非循環、任意コードは評価しない。ルールは順不同で、重複成立は同じ出力の場合だけ許す。
+
+Anchor と MR は各1件以上、上限なし。目安と正常系フィクスチャは Anchor 2〜3点・MR 3〜5本。2点未満または3本未満では `review` と `redteam-auditor` が不足の理由と残るリスクを明示確認し、目安未満だけで失格にしない。
+
+#### 必須検算と任意診断
+
+標準の必須8種は `syntax_or_type_error`、`vacuous_domain`、`coverage_gap`、`rule_conflict`、`anchor_mismatch`、`vacuous_mr`、`mr_violation`、`dead_rule`。各 MR の `where` と各入力の前提を同時に満たす組がなければ `vacuous_mr`。違反探索が UNSAT でも空虚な成功を認めない。領域・条件・到達性の存在検査は SAT が正常、反例探索は SAT が欠陥。生の SAT / UNSAT を一律の合否にしない。
+
+`non_unique` は `required` の対象だけ9種目に含める。正本と承認対象の方針から検査種別ごとの期待対象（REQ / SPEC・関数・ルールと組・Anchor・MR の ID）を再導出し、`executedChecks` と対象別結果の完全一致を照合する。欠落・余分・重複・誤対応・違反・unknown・timeout・実行異常は `complete` にしない。未証明を仕様違反や成功に読み替えない。
+
+`non_unique` はルール本体を使わず、前提・全 Anchor・全 MR をそれぞれ満たす独立な2関数について、有効な x で `f1(x) != f2(x)` となるかを問う。SAT なら具体例を示す。UNSAT で一意といえるのは解の存在も確認できた場合だけ。候補対でも全域で制約を満たし差があれば非一意の証拠になる。候補切れや仕様変異の生存ゼロは、有限全数検査または健全な証明がない限り未証明とする。一意でも業務上の正しさは保証しない。
+
+AI が提案し、人間が Gate 1（一括時はその計画部分）で形式モデルごとに `required` / `diagnostic` を明示承認する。必要なら要求・対象関数まで指定する。判断基準は独立した Anchor と MR だけで出力を一意に特定する必要性。High や formal-critical から自動選択しない。未指定は承認不可。降格には理由・失う保証・代替検証を記録し、Gate 1 を再承認する。
+
+通常の `prove` は #8 の寿命上限内で機能ごとに短命プロセス1回。純粋検査後、必須検算の全件を先に実行し、確定可能なら `checkpoint()` を1回だけ呼ぶ。事前の unknown などで確定できないときは呼ばない。確定は合格を意味しない。合格時だけ残り時間を `after_checkpoint` の境界導出に充てる。確定結果は `result.committed` のみを採用し、`termination_unconfirmed` なら破棄する。終了確認済みで境界だけが時間切れなら必須結果を維持し、境界は `incomplete` とする。
+
+`prove --diagnostics-only` は #8 の `runQueryBatch` が返す `BatchRunResult` を使って別予算で実行する。必須検算の再実行・`checkpoint()`・境界導出は不要。結果はオンデマンド出力のみ。任意診断について公開 `proof.json` に置くのは保証方針だけで、実行有無・成否・結果を含めず、ダイジェスト・完全性・承認・emit を変えない。業務上の曖昧さが判明した場合は別途 `Q-*` として記録し、未解決なら承認を止める。
+
+各条件で他軸を固定し、条件が反転する最短距離を `d_cond`、さらに出力が異なるものを `d_out` とする。`d_out` が1なら `derived_adjacent`、有限で1より大きければ `derived_non_adjacent`（より近い同出力ペアがあっても同じ）。異出力ペアが存在しないと証明でき、条件反転があれば `condition_flip_same_output`、条件反転もなければ `proven_no_single_axis_pair`。必要な存在・不存在・最小性が未確定なら `incomplete`。同距離では変化軸の宣言順、固定軸の値、変化軸の小さい値の順で選び、列挙は宣言順とする。探索方式は固定しない。 境界だけの未完了は設計承認を妨げないが、emit は拒否する。
+
+#### 承認前の照合
+
+[Step 1 の料金スパイク](https://github.com/rymetry/veridia/issues/4#issuecomment-8246813863) ではネイティブと WASM の判定が全178試行で一致した。macOS での固定条件（5回、起動から終了まで）の中央値は 46.8 ms と 707.9 ms で、特に WASM の起動コストを見込む。条件④・⑦の汎用2関数の直接探索は 2.5 秒で時間切れになった。これらは性能保証や製品の時間制限ではない。
+
+101円を5%引きすると残額は95.95円。送料500円込みで、残額切り捨てなら595円、切り上げなら596円（差額1円）。割引額の切り捨てでも596円になる。根拠のない丸めを強い MR と Anchor にも入れると、一意性を含めて通過した。人間も出力単独では見逃し、計算過程・仮定・別解差額・原要求の未記載を並べて初めて検出した。盲検での検出率は未測定。正しい丸めは未裁定として質問へ戻す。
+
+`veridia review <featureId> --gate <gate1|gate2|gate1+2> [--audit-summary <json-or-file>] [--json]` は正本を読むだけとし、SQLite・証明・決裁を更新しない。対象要求・原文・版・人間の回答と根拠・明記か解釈か・ルール／Anchor／MR の対応、計画・リスク・保証範囲外・未裁定・期限・反例・前回との差を示す。旧内容を復元できなければ比較不能と表示し、ハッシュから差分を推測しない。
+
+#12 の評価器を接続後は AST の展開、中間値、端数の発生箇所、丸めの対象・順序・方向、記録済み仮定・別解と差額、原要求に未記載と指摘された点を並べる。未記録・未確認も区別する。CLI は記録と計算を決定論的に提示する。#20 のスキルが原文の未記載点を抽出し、`redteam-auditor` はモデルを見る前に別コンテキストで独立期待値と曖昧点を作り、その後に突合する。
+
+承認用 `reviewHash` は版・機能・Gate・現在の入力集合と値・配分・保証方針・前提決裁・証明識別値・監査要約・提示した判断材料に束縛する。#37 と #38 で証明識別欄を予約し、不要・未接続・不完全・有効を区別する。`decide` は `--outcome approved` のときだけ `--review-hash` を必須とし、同じ監査入力で書込直前に再計算して照合する。不一致・競合はファイルも DB も変更せず拒否する。`rejected` は省略可。ハッシュは本人性・熟読の証明にはならない。
 
 ### 5.3 鮮度管理（`stale` 自動伝播）と 4層マルチポイント風化防止
 
-1. **承認の自動失効（Split-Brain 防止）**: `qa/decisions/GATE*.yaml` は承認時点の対象 Tier 1 ファイルの SHA-256 ハッシュを保持する。上流仕様・Anchor・MR が1文字でも変更されると、下流の生成物と承認状態は自動的に `stale` へ降格し、再検算・差分確認が完了するまで Gate 4 を通過できない。
-2. **CI に依存しない4層風化防止トリガー（`veridia drift-check`）**:
-   `watchPaths` に該当するソースコードが変更されたにもかかわらず Tier 1 仕様の確認が行われていないドリフトや、`incompleteness/*.yaml` の有効期限 `revisitAt` 到来を、以下の4箇所すべてで同一コマンド（実行時間 `<30ms`）により検知する。
-   - **① エージェント Hook**: セッション開始時および `git commit` / PR 作成コマンド実行前のローカル即時通知
+Gate 1 は機能パスと計画部分（版・ID・題名・watchPaths・Tailoring・要求・出典・配分・保証方針・軽量化判断）の正規化 JSON、関連する plan の Q / INC の生バイトを束縛。書式だけの変更や設計追記では失効しない。Gate 2・一括・公開証明は機能ファイル全体、関連する全 scope の Q / INC と外部チャーターをパスと生バイトの SHA-256 で束縛する。決裁自身は除く。関連ファイルの追加・削除・改名・1文字変更で当該対象の公開証明・監査・決裁・生成物を失効させる。無関係な機能には波及させない。
+
+`qa/project.yaml` はセクションごとの正規化ハッシュを使う。`schemaVersion` は解釈に依存する全成果物、`valueProfile` は Gate 1 と関連判断、`commonAssumptions` は計画・関連証明・監査・決裁・生成物、`exitCriteria` は Gate 1 と Gate 4 に束縛し、前提承認の失効を後段へ伝播する。`allowedEnvironments` は実行層で許可・環境承認・実行証跡を再評価し、実行中は Gate 3 へ。環境だけの変更で上流を失効させない。
+
+公開証明は形式版・検算意味論版・コンパイラ版・方針・対象集合・入力ハッシュ・決定論的な結果を保持する。証人選択も固定し、自己ダイジェスト欄を除く内容を検査し、決裁に証明識別値を束縛する。実行環境・ソルバの由来と版・設定・時間は証明の外で記録する。ダイジェストだけでは作成者や再計算の正当性を保証できない。重要な検収では信頼する固定版 CLI とソルバで正本から再検算し照合する。内部の数学的計算の再利用は将来の最適化に限り、公開証明の鮮度を緩めない。
+
+Markdown のブリーフとシナリオ表に、入力・承認・証明識別値・対象・生成規則版から決定論的に求めた共通の生成単位 ID と各出力ダイジェストを記録する。`ArtifactStore` の原子性は1ファイル単位。途中失敗による欠落・新旧混在・古い組を check / pr-check で拒否し、同じ対象への再 emit で復旧する。
+
+新規・保存済み決裁に同じ条件を適用する。個別 Gate 2 は最新の有効な Gate 1 の ID に束縛する。差し戻しで過去の承認を復活させず、誤削除は復元する。歴史上の失効だけで新しい有効承認を拒否しない。
+
+`drift-check` の `<30ms` は固定した10〜20機能・変更なし・温キャッシュでの目標。索引同期と判定を含め、起動込みと処理本体、初回・再構築を分け、OS・Node・件数・試行数・中央値・遅い側を記録する。安全な読み取りと排他を維持する。Phase 2 の `<20ms` は非 Node・未導入リポジトリでのオフライン Hook の起動から早期終了までの別目標。
+**4層の風化防止**
+
+旧・新 watchPaths の和集合で変更を調べ、基準点が不明なら再確認する。台帳は proposed / approved の期限到来を検知し、closed は除く。
+
+   - **① エージェント Hook**　セッション開始・コミットや PR 作成前に確認する。
    - **② ローカル Git Hook（`pre-push`）**: `veridia init --git-hooks` による人間単体開発・CI 未整備リポジトリでの保護
    - **③ `veridia ui` / `veridia status` 起動時**: 画面最上段での鮮度切れ・期限到来ハイライト
    - **④ リモート CI（`veridia pr-check`）**: PR サマリーコメント出力とマージ前最終防衛線
 
 ---
 
-## 6. 11スキル／エージェント構成と「最大3回の二段自己検証ループ」
+## 6. 7スキル・4ロールと二段自己検証ループ
 
-### 6.1 厳選11スキル／エージェント体系
+### 6.1 配布するスキルとロールの最終構成
+
+Phase 1 は上流の3スキル（統括・計画・モデル作成）、2ロール（中立観察・独立監査）、開発層連携ガイド、共通規則の7資産に限る。Phase 2 に次の構成へ広げる。
 
 | 種別 | 名称 | 責務と権限境界 |
 |---|---|---|
 | **進行統括 (1)** | `veridia-manager` | 全体状況（`veridia status`）把握、Tailoring 提案、異常時の Gate 3 発火と誘導 |
 | **作成・実行・保守スキル (6)** | `frame-risk-and-plan` | 要求/仕様整理、価値プロファイル設定、リスク評価、Tailoring、計画策定（→ Gate 1） |
-| | `model-and-prove` | テスト分析（状態軸拡張）＋3設計モード（Z3 Anchor+MR / 構造モデル / SBTM）構築＆検算（→ Gate 2） |
+| | `model-and-prove` | 設計3モード、検算、原要求と解釈の対照、質問と review の準備 |
 | | `emit-and-automate` | Shift-Left ブリーフ出力（`@tanstack/oracles` 等対応）＋契約API / Playwright / `e2e.com` テスト生成 |
-| | `execute-and-explore` | `preflight` → 自動テスト JSON 取込・SBTM 1周ごとリアルタイム探索メモ追記・`sanitize-log`・欠陥起票 |
+| | `execute-and-explore` | preflight・結果取込・SBTM 各周の記録をチャーターと分けて管理 |
 | | `evaluate-release` | `EXIT` 突合、不完全さ受容/Waiver 整理、`seal-run`、ODC 分析、出荷判定準備（→ Gate 4） |
-| | `evolve-and-triage` | Day-2 継続運用：コード変更ドリフト対応、仕様変更 `impact` 更新、本番流出バグの ODC 還流と MR 1行追加 |
+| | `evolve-and-triage` | ドリフト・impact・流出分析、必要な再承認と再生成 |
 | **中立観察ロール (1)** | `observe-behavior` | **【循環オラクル隔離】** 既存システムの事実挙動のみを非合否の比較表として観察記録する（期待値・Anchor/MR の確定や Pass/Fail 判定を厳禁とする専用ロール） |
-| **独立敵対的チェッカー (3)** | `redteam-auditor` | **別コンテキスト起動**：Gate 1（リスク見落とし・過小 Tailoring）および Gate 2（Anchor/MR の現実乖離＝Defeater・状態軸漏れ）を敵対的に監査する |
+| **独立監査 (3)** | `redteam-auditor` | 別コンテキストで原文から期待値と不明点を先に記録し、モデル・根拠・Defeater を突合 |
 | | `script-auditor` | **別コンテキスト起動**：テストコードの循環オラクル、`e2e.com` の `agent.assert()` 混入、複数操作丸投げ `agent.act()`、境界弁別力のない弱い `expect()` を監査する |
 | | `evidence-auditor` | **別コンテキスト起動**：Gate 4 前に高リスク Pass の実測値証跡、SBTM 時間枠 50% 未満完了時の根拠記載（手抜き防止）、機密混入有無を監査する |
 
 ### 6.2 最大3回の「二段自己検証・反復改善ループ」プロトコル
 
-ワンショット生成による精度不足を防ぎつつ、無限ループや「AI による勝手な仕様捏造」を確実に遮断するため、全作成スキルは以下の二段ループを標準実行する。
+`veridia evaluate-loop --input <file-or-stdin> [--json]` は上から最初に該当した行を採用し、副次的な診断も残す。`proofRequired` と `auditRequired` は共通判定で生成する。履歴は呼出側が管理し、`decide` は正本から再判定する。
 
-```mermaid
-flowchart TD
-    DRAFT["作成スキルが Tier 1 / スクリプト草案を生成"] --> INNER["【内側ループ：最大3回】<br>veridia check / prove (スキーマ & Z3 CEGIS 検算)"]
-    INNER -->|"スキーマ違反 or 式AST翻訳ミス"| FIX_IN["エラー・unsat_core を見て翻訳を自己修復 (attempt <= 3)"]
-    FIX_IN --> INNER
-    INNER -->|"★仕様捏造ブレーカー発動!<br>仕様書自体の矛盾(UNSAT) / 未定義隙間(SAT)"| HUMAN_Q["即座にループ停止！<br>勝手に仕様を補わず Q-* / Gate 2 人間裁定へ提示"]
-    INNER -->|"機械検算クリア"| OUTER["【外側ループ：最大3回】<br>独立コンテキストの敵対的チェッカー監査"]
-    OUTER -->|"P0/P1 指摘あり (round < 3)"| FIX_OUT["指摘に基づき修正 (iterationCount 記録)"]
-    FIX_OUT --> INNER
-    OUTER -->|"3往復で未収束 or ドメイン解釈対立"| ESCALATE["無限ループ防止：両論併記で人間ゲートへエスカレーション"]
-    OUTER -->|"P0/P1 ゼロ"| GATE["人間価値判断ゲート (Gate 1 / 2 / 4) へ提出"]
-```
+| 優先 | 条件 | 結果 |
+|---|---|---|
+| 1 | 不正な型・回数・段階・リセット状態など | 入力エラー。判定しない |
+| 2 | 必須検算の timeout / unknown / error、終了未確認 | `stop_solver_error` |
+| 3 | `interpretationConflict`（P0/P1 がゼロでも） | `escalate_with_both_views` |
+| 4 | 未解決の仕様欠陥・曖昧さ、根拠のない修正が1件以上 | 初回でも `stop_spec_fabrication_breaker`。質問へ |
+| 5 | 修正対象があり、すべて構文・型のみか、REQ / SPEC ID と原文抜粋に基づく翻訳修正 | 内側1・2回目は `retry_inner`、3回目は `stop_inner_limit_exceeded` |
+| 6 | 必須証明が欠落・部分的・失効・対象不一致 | `stop_incomplete_verification` |
+| 7 | 必須監査が未実施・失効 | `proceed_to_outer_audit` |
+| 8 | 実施した監査（任意を含む）に未解決 P0/P1 | 外側1・2回目は `retry_after_outer_audit` で内側を1へ、3回目は `escalate_with_both_views` |
+| 9 | その他（軽微指摘だけの場合を含む） | `ready_for_human_gate`。提出可能、承認は別途必要 |
+
+`vacuous_mr` や必須の `non_unique` も第4・5行で扱う。不要な証明・監査の欠落、任意診断のタイムアウトや境界だけの未完了は停止理由にしない。
 
 ---
 
@@ -319,14 +377,14 @@ flowchart TD
 
 ```text
 veridia/
-├─ .agents/ & .claude/ & .codex/        # ★ veridia 開発専用（repo-template 安全 Hooks + 開発5スキル・配布除外）
+├─ .agents/ & .claude/ & .codex/        # ★ veridia 開発専用（repo-template 安全 Hooks + 開発3スキル・配布除外）
 ├─ .github/
 │  ├─ workflows/{ci.yml,release.yml}    # 必須ジョブ `check`（SHAピン留め・Node 24 + Node 22 マトリクス・Windows検証）
 │  └─ scripts/{setup-repo,sync-skills}.sh
 ├─ docs/
 │  ├─ plans/2026-12-27-veridia-architecture-and-plan.md  # 本マスター計画書
 │  └─ architecture/overview.md          # 層境界・依存方向・禁止ルール定義
-├─ core-assets/                         # ★ Thin Plugins の単一ソース（11スキル・3エージェント・3ガイド・ルール）
+├─ core-assets/                         # ★ Thin Plugins の単一ソース（7スキル・4ロール・3ガイド・ルール）
 │  ├─ skills/                           # 7スキル（統括1 + 作成保守6）
 │  ├─ agents/                           # 4独立ロール（observe-behavior + 敵対的チェッカー3種）
 │  ├─ guides/                           # オンデマンド参照ガイド（tanstack-oracles.md / playwright.md / e2e-mobile-safety.md）
@@ -349,10 +407,12 @@ veridia/
 ### 7.2 単一 CLI コマンド体系（全コマンド `--json` 構造化出力対応）
 
 - **初期化・環境**: `veridia init [--git-hooks]` / `veridia setup-solver` / `veridia status`
-- **検証・形式証明・風化検知**: `veridia check [--scope <feat>]` / `veridia prove [<feat>]` / `veridia drift-check` / `veridia pr-check` / `veridia impact <id>`
+- **検査**　`veridia check [--scope <featureId>]` / `veridia prove [<featureId>] [--diagnostics-only]` / `veridia evaluate-loop --input <file-or-stdin>` / `veridia drift-check` / `veridia pr-check` / `veridia impact <id>`
 - **Tier 2 導出（Dual-Emit）**: `veridia emit [<feat>] [--target tanstack-oracles|fast-check|markdown]`
 - **実行安全・結果取込・封印**: `veridia preflight` / `veridia ingest --adapter <vitest|playwright|e2e> [--env <key>] [--partial] [--strict-cache]` / `veridia sanitize-log <file>` / `veridia seal-run`
-- **判断・運用記録・還流**: `veridia decide <gate>` / `veridia answer <q-id>` / `veridia defect <action>` / `veridia record-escape`
+- **承認前**　`veridia review <featureId> --gate <gate1|gate2|gate1+2> [--audit-summary <json-or-file>]`
+- **決裁**　`veridia decide <gate1|gate2|gate1+2> --feature <featureId> --outcome <approved|rejected> --decided-by <actor> [--review-hash <hash>] [--audit-summary <json-or-file>] [--note <text>]`（approved はハッシュ必須）
+- **回答・還流**　`veridia answer <questionId> --answer <text> --rationale <text> --decided-by <actor>` / `veridia defect <action>` / `veridia record-escape`
 - **可視化・Hook**: `veridia ui [--port <n>]` / `veridia report --static` / `veridia hook --platform <claude-code|codex|antigravity>`
 
 ### 7.3 実行時ハードガードレール（本番保護・AI E2E 統制・機密保護）
@@ -362,32 +422,34 @@ veridia/
    - `agent.assert()` は原則禁止（`script-auditor` P1 指摘）。
    - `agent.act()` は単一操作粒度に限定し、直後に必ず決定論的 `expect()` を置く。
    - `CanonicalResult` に `executionMode: "deterministic" | "replay_cache" | "live_llm"` と `modelCalls: number` を保持し、回帰実行時の `--strict-cache` では **`modelCalls > 0`（UI変化によるキャッシュミス→ライブ LLM 自動迂回）を無条件 Pass にせず Gate 3 / 要確認 Fail へ倒す**。API 障害等は `runner_infra`（`blocked`）へ分離する。
-3. **モバイル＆ログ機密サニタイズ**: Android `adb logcat --pid` 強制、Gboard クリップボード履歴・iOS `simctl log`・JWT・Bearer・Cookie・API キーを `veridia sanitize-log` で除去し、`veridia check` でも証跡テキストを自動スキャンする。
+3. **モバイル＆ログ機密サニタイズ**: Android `adb logcat --pid` 強制、Gboard クリップボード履歴・iOS `simctl log`・JWT・Bearer・Cookie・API キーを `veridia sanitize-log` で除去し、Phase 2 で `veridia check` でも証跡テキストを自動スキャンする。
 
 ---
 
-## 8. 段階的実装ロードマップと想定期間
+## 8. 段階的実装ロードマップと検収
 
-ビッグバン開発を避け、**Phase 1 完了時点（着手から約2〜3週間）で実案件の仕様検算・価値判断・Shift-Left 開発引き渡しに実戦投入できる縦割りマイルストーン**で進める。
+固定日数で凍結せず、検収で確かめた範囲を段階的に確定する。
 
-| Phase | 期間目安<br>*(AI活用1名 / 2〜3名並列)* | 実装スコープ | 完了ゲート（Definition of Done） |
-|---|---|---|---|
-| **Phase 0**<br>基盤＆コアスキーマ凍結 | **0.5〜1週間**<br>*(並列: 3〜4日)* | ・`rymetry/repo-template` 適用・`pnpm` モノレポ構築<br>・`packages/schema`（Tier 1 YAML・宣言的式 AST・9状態 Bug・ODC・Incompleteness）確定<br>・アトミック `ArtifactStore` ＋ `node:sqlite` インデックス基盤 ＋ CLI 骨格 | ・`self-test.sh`、ESLint、TypeScript `strict`、Vitest 基盤通過<br>・4大代表ジャンル（検索・料金計算・RBAC・状態遷移）のゴールデン YAML フィクスチャがスキーマ検証を通過 |
-| **Phase 1**<br>上流コア MVP<br>*(Z3検算＋Gate 1/2＋Shift-Left)* | **1.5〜2.5週間**<br>*(並列: 1〜1.5週間)*<br>**★ここで実戦投入開始** | ・`packages/formal`：式 AST → SMT-LIB2 / Z3 短命隔離サブプロセス（隙間 `SAT`・衝突 `UNSAT`・一意性 `f1≠f2`・死んだルール・境界ペア逆算）<br>・`veridia check / prove / emit / drift-check / pr-check` ＋ Git `pre-push` Hook<br>・`@tanstack/oracles` / Markdown 向け Shift-Left ブリーフ出力<br>・上流スキル（`frame-risk-and-plan`, `model-and-prove`, `redteam-auditor`）＋二段3回ループ実装 | ・クーポン送料逆転バグや RBAC Blind Write 等の仕様矛盾を Z3 がミリ秒で自動検出できる単体・統合テスト通過<br>・コアエンジンの `@mizchi/mutator` 差分変異テスト通過<br>・実プロジェクトの仕様策定 PR で Shift-Left ブリーフ出力が機能すること |
-| **Phase 2**<br>下流システム検証・Gate 3/4・3プラグイン | **1.5〜2.5週間**<br>*(並列: 1〜1.5週間)* | ・`IngestAdapter` 3系統（`Vitest` JSON / `Playwright` JSON / `e2e.com` JSON `--strict-cache`）<br>・`preflight` / `sanitize-log` / `seal-run` / `record-escape`<br>・SBTM 探索・欠陥9状態・ODC 集計・Gate 3 例外発火・Gate 4 `EXIT` 評価<br>・残り全スキル／チェッカー＆ Claude Code・Codex・Antigravity 3プラグイン生成 | ・3プラットフォームそれぞれの実機で Thin Plugin・スキル・`PreToolUse` Hook（許可外 URL 遮断）が正常動作（非 Node リポオフライン起動 `<20ms` 確認）<br>・`git diff --exit-code plugins/` 同期検証・Windows CI 通過 |
-| **Phase 3**<br>チーム画面 UI ＆ 検出力実証 | **1.5〜2週間**<br>*(並列: 約1週間)* | ・`veridia ui`（Tier 1 集中レビュー画面、Z3 反例・隙間ビジュアライザ、Assurance & トレーサビリティ図、画面からの Gate 決裁／質問回答／Waiver 入力）<br>・`veridia report --static`（CI PR プレビュー用単体静的バンドル）<br>・バグ仕込みサンプルアプリでの E2E 検出力＆保守コスト実証ベンチマーク | ・ブラウザ UI からの決裁が `qa/decisions/` へ正確に保存・ハッシュ検証されること（XSS 耐性テスト含む）<br>・バグ仕込みベンチマークアプリで境界不具合・仕様隙間・Silent Workaround 回帰を確実に捕捉できること |
+| Phase | 実装スコープ | 完了条件 |
+|---|---|---|
+| **Phase 0** 基盤 | モノレポ・正本・CLI 基盤・派生索引 | 基盤の互換性と復旧を確認する。設計モードの中身は後続で検収 |
+| **Phase 1** 上流 MVP | 風化防止・形式検算・レビュー・Gate 1/2・ブリーフ・構造／探索・上流7資産 | #21 の外部検収でスキーマと引き渡し契約を確認して凍結 |
+| **Phase 2**<br>下流システム検証・Gate 3/4・3プラグイン | ・`IngestAdapter` 3系統（`Vitest` JSON / `Playwright` JSON / `e2e.com` JSON `--strict-cache`）<br>・`preflight` / `sanitize-log` / `seal-run` / `record-escape`<br>・SBTM 探索・欠陥9状態・ODC 集計・Gate 3 例外発火・Gate 4 `EXIT` 評価<br>・残り全スキル／チェッカー＆ Claude Code・Codex・Antigravity 3プラグイン生成 | ・3プラットフォームそれぞれの実機で Thin Plugin・スキル・`PreToolUse` Hook（許可外 URL 遮断）が正常動作（非 Node リポオフライン起動 `<20ms` 目標を計測）<br>・`git diff --exit-code plugins/` 同期検証・Windows CI 通過 |
+| **Phase 3**<br>チーム画面 UI ＆ 検出力実証 | ・`veridia ui`（Tier 1 集中レビュー画面、Z3 反例・隙間ビジュアライザ、Assurance & トレーサビリティ図、画面からの Gate 決裁／質問回答／Waiver 入力）<br>・`veridia report --static`（CI PR プレビュー用単体静的バンドル）<br>・バグ仕込みサンプルアプリでの E2E 検出力＆保守コスト実証ベンチマーク | ・ブラウザ UI からの決裁が `qa/decisions/` へ正確に保存・ハッシュ検証されること（XSS 耐性テスト含む）<br>・バグ仕込みベンチマークアプリで境界不具合・仕様隙間・Silent Workaround 回帰を確実に捕捉できること |
 
-- **全体想定期間**: AI フル活用の主担当1名で **約1.5〜2ヶ月（5〜8週間）**、2〜3名チーム並列で **約1ヶ月強（3.5〜5週間）**。最大の技術的勘所は Phase 1 の「宣言的式 AST の表現力バランスと、自然言語仕様→式 AST 翻訳プロンプトの4ジャンル実データチューニング」にあるため、ここへ最優先で時間を割く。
+#17 完了後に外部1機能で init → check → prove → review → decide → emit → pr-check を先行検収する。#18・#19 の着手判断に使い、#21 に逆依存させない。#21 で通常レビューと比較し、見逃しの検出、誤検知・不要な停止、レビュー時間、再承認コスト、引き渡し後の手戻りを分母・条件付きで記録する。未観測はゼロと区別し、#24 へ引き継ぐ。
 
 ---
 
-## 9. 設計決定トレーサビリティ一覧（`/grill-me` 合意事項サマリー）
+## 9. 設計決定トレーサビリティ一覧
 
-| 領域 | 決定内容（Q1〜Q31 合意結果） |
+| 領域 | 当初方針と Step 2 合意 |
 |---|---|
 | **統合形態・スコープ** | 単一基盤 `veridia` として統合構築。Shift-Left（実装前）と既存システムブラックボックス QA の両モードに対応し、品質管理と価値判断の統合基盤とする（旧 Python 版の186テスト互換縛りは撤廃）。 |
 | **価値判断モデル** | ISO 29119-2 / ISTQB / Staats / Assurance 2.0 / ODC に基づく **4ゲート体系**（Gate 1 計画・Tailoring、Gate 2 仕様・オラクル妥当性＆Defeater、Gate 3 異常時のみの動的制御、Gate 4 完了・不完全さ受容 `revisitAt`・ODC＆流出還流）。リスク比例原則と論証自動合成で文書肥大化を防止。 |
 | **下流・中流の責務境界** | 2層分離を徹底。中流（コード内部の PBT/MBT・変異テスト）は自作せず、`@tanstack/oracles` 等へ Shift-Left ブリーフとして純粋に引き渡す。`veridia` の出荷判定は仕様証明＋直轄ブラックボックス検証（`Vitest` 契約 / `Playwright` / `e2e.com` / `SBTM`）で自立完結させる。 |
-| **ランタイム・CLI一本化** | ローカル MCP サーバーと常駐デーモンを全面廃止し、単一高速 CLI（`<600KB` コア）＋ Thin Plugins ＋ 明示起動 `veridia ui` に統一。Z3 は短命サブプロセスに完全隔離し、ネイティブ `z3` / `z3-solver` WASM 両対応でフリーズとメモリリークを根絶。 |
-| **チームデータ・風化防止** | Tier 1（人間の判断正本：機能単位凝集ファイル＋運用イベント個別分割ファイル＋`CODEOWNERS` 決裁統制）と Tier 2（機械導出：人間レビュー不要）に分離し、検索は `.veridia/index.sqlite`（`node:sqlite`）で高速化。`watchPaths` と `revisitAt` をローカル Hook 2種＋UI＋CI の4層で継続監視する。 |
-| **スキルと反復ループ** | 計11構成（統括1＋作成保守6＋中立観察 `observe-behavior` 1＋独立敵対的チェッカー3）。「内側：Z3/CLI 機械自己修復ループ（最大3回・**仕様捏造ブレーカー付き**） × 外側：敵対的レビューループ（最大3回）」を標準プロトコル化する。 |
+| ランタイム | CLI コア JS 本体のみ 600KB 未満が目標。ソルバ・UI・配布資産は別計測。#8・#36 |
+| 形式保証 | 宣言範囲・必須検算・独立診断・境界を分ける。#12〜#16 |
+| リスク・承認 | #35 安全弁、#37 共通判定、#38 レビュー、#9 記録、#16 形式承認 |
+| チーム運用 | 根拠と決裁の保護、旧新範囲での検査、世代混在検出。#10・#11・#17 |
+| 配布・検収 | #18・#19 の範囲を明示し、#20 の上流7資産を #21 で検収。最終構成は7スキル・4ロール・3ガイド・共通規則 |
