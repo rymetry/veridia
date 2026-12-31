@@ -6,6 +6,7 @@ import {
   QUESTION_STATUSES,
   SCHEMA_VERSION,
   type AnsweredQuestionRecord,
+  type AnswerHistoryEntry,
   type OpenQuestionRecord,
 } from '../src/index.ts';
 
@@ -35,6 +36,14 @@ function validAnsweredQuestion(): AnsweredQuestionRecord {
   };
 }
 
+const legacyEntry: AnswerHistoryEntry = {
+  answer: '割引後',
+  rationale: '支払額を基準とする',
+  decidedBy: 'owner',
+  answeredAt: '2027-01-14T09:00:00Z',
+  answerHash: 'a'.repeat(64),
+};
+
 describe('parseQuestion', () => {
   test('exports question enumerations', () => {
     expect(QUESTION_SCOPES).toEqual(['plan', 'design']);
@@ -52,6 +61,68 @@ describe('parseQuestion', () => {
 
     const answered = validAnsweredQuestion();
     expect(parseQuestion(answered)).toEqual({ ok: true, value: answered });
+  });
+
+  test('keeps a legacy answer, an initial operation and a revision history distinct', () => {
+    const old = validAnsweredQuestion();
+    const current = { ...old, operationId: 'op-2' };
+    const prior = { ...legacyEntry, operationId: 'op-1', answerHash: 'b'.repeat(64) };
+    for (const input of [
+      old,
+      current,
+      { ...current, history: [] },
+      { ...current, history: [prior] },
+      { ...current, history: [legacyEntry, prior] },
+    ]) {
+      expect(parseQuestion(input)).toStrictEqual({ ok: true, value: input });
+    }
+  });
+
+  test('rejects operation and history on an open question', () => {
+    expect(parseQuestion({ ...validOpenQuestion(), operationId: 'op-1', history: [legacyEntry] })).toMatchObject({
+      ok: false,
+      problems: [
+        { code: 'invalid_value', pointer: '/operationId' },
+        { code: 'invalid_value', pointer: '/history' },
+      ],
+    });
+  });
+
+  test.each([
+    [{ operationId: '' }, '/operationId'],
+    [{ operationId: undefined }, '/operationId'],
+    [{ history: [] }, '/operationId'],
+    [{ history: [legacyEntry] }, '/operationId'],
+    [{ operationId: 'op-1', history: undefined }, '/history'],
+    [{ operationId: 'op-1', history: {} }, '/history'],
+    [{ operationId: 'op-2', history: [legacyEntry, legacyEntry] }, '/history/1/operationId'],
+  ] as const)('rejects missing or malformed operation metadata %o', (fields, pointer) => {
+    expect(parseQuestion({ ...validAnsweredQuestion(), ...fields })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'invalid_value', pointer }],
+    });
+  });
+
+  test.each([
+    ['answer', ' ', 'invalid_value'],
+    ['rationale', '', 'invalid_value'],
+    ['decidedBy', 42, 'invalid_value'],
+    ['answeredAt', '2027-01-01', 'invalid_value'],
+    ['answerHash', 'A'.repeat(64), 'invalid_value'],
+    ['answerHash', 'a'.repeat(63), 'invalid_value'],
+    ['operationId', ' ', 'invalid_value'],
+    ['operationId', undefined, 'invalid_value'],
+    ['extra', 'explanation', 'unknown_key'],
+  ] as const)('validates each history field %s with %o', (field, value, code) => {
+    const input = {
+      ...validAnsweredQuestion(),
+      operationId: 'op-2',
+      history: [{ ...legacyEntry, [field]: value }],
+    };
+    expect(parseQuestion(input)).toMatchObject({
+      ok: false,
+      problems: [{ code, pointer: `/history/0/${field}` }],
+    });
   });
 
   test('verifies all 8 combinations of scope x status x answer presence (4 accepted, 4 rejected)', () => {

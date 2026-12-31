@@ -1,14 +1,17 @@
 import * as z from 'zod/mini';
-import { isIsoTimestampWithTimezone, isNonBlankString } from './identifiers.ts';
+import { isIsoTimestampWithTimezone, isNonBlankString, isSha256Hex } from './identifiers.ts';
 import { SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
 import {
+  addCustomProblem,
   idSchema,
+  isoTimestampSchema,
   nonBlankStringSchema,
   omitUndefinedProperties,
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
   strictPlainArray,
+  strictPlainObject,
 } from './zod-helpers.ts';
 
 export const QUESTION_SCOPES = ['plan', 'design'] as const;
@@ -43,18 +46,49 @@ export interface OpenQuestionRecord extends QuestionRecordBase {
   readonly status: 'open';
 }
 
-export interface AnsweredQuestionRecord extends QuestionRecordBase {
-  readonly status: 'answered';
+interface AnswerFields {
   readonly answer: string;
   readonly rationale: string;
   readonly decidedBy: string;
   readonly answeredAt: string;
+  readonly operationId?: string;
+}
+
+export interface AnswerHistoryEntry extends AnswerFields {
+  readonly answerHash: string;
+}
+
+export interface AnsweredQuestionRecord extends QuestionRecordBase, AnswerFields {
+  readonly status: 'answered';
+  readonly history?: readonly AnswerHistoryEntry[];
 }
 
 export type QuestionRecord = OpenQuestionRecord | AnsweredQuestionRecord;
 
 const ANSWER_TEXT_FIELDS = ['answer', 'rationale', 'decidedBy'] as const;
-const ALL_ANSWER_FIELDS = [...ANSWER_TEXT_FIELDS, 'answeredAt'] as const;
+const ALL_ANSWER_FIELDS = [...ANSWER_TEXT_FIELDS, 'answeredAt', 'operationId', 'history'] as const;
+
+const operationIdSchema = z.exactOptional(nonBlankStringSchema());
+const historySchema = strictPlainArray(
+  strictPlainObject({
+    answer: nonBlankStringSchema(),
+    rationale: nonBlankStringSchema(),
+    decidedBy: nonBlankStringSchema(),
+    answeredAt: isoTimestampSchema(),
+    operationId: operationIdSchema,
+    answerHash: z.string().check(z.refine(isSha256Hex, 'SHA-256（小文字16進64桁）が必要です')),
+  }),
+).check(
+  z.superRefine((history, ctx) => {
+    for (const [index, entry] of history.entries()) {
+      if (index > 0 && entry.operationId === undefined) {
+        addCustomProblem(ctx, 'invalid_value', '操作 ID を省略できるのは先頭の旧回答だけです', [
+          index, 'operationId',
+        ]);
+      }
+    }
+  }),
+);
 
 const questionBaseSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
@@ -71,6 +105,8 @@ const questionBaseSchema = z.strictObject({
   rationale: z.optional(z.unknown()),
   decidedBy: z.optional(z.unknown()),
   answeredAt: z.optional(z.unknown()),
+  operationId: operationIdSchema,
+  history: z.exactOptional(historySchema),
 });
 
 function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly SchemaProblem[] {
@@ -90,6 +126,13 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
   }
 
   if (record.status === 'answered') {
+    if (record.history !== undefined && record.operationId === undefined) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: '/operationId',
+        message: '回答履歴がある場合は現在の回答の操作 ID が必要です',
+      });
+    }
     for (const field of ANSWER_TEXT_FIELDS) {
       const value = record[field];
       if (typeof value !== 'string' || !isNonBlankString(value)) {
@@ -165,13 +208,15 @@ export function parseQuestion(raw: unknown): Parsed<QuestionRecord> {
 
   return {
     ok: true,
-    value: {
+    value: omitUndefinedProperties({
       ...base,
-      status: 'answered',
+      status: 'answered' as const,
       answer: data.answer as string,
       rationale: data.rationale as string,
       decidedBy: data.decidedBy as string,
       answeredAt: data.answeredAt as string,
-    },
+      operationId: data.operationId,
+      history: data.history,
+    }),
   };
 }

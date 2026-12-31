@@ -11,6 +11,7 @@ export {
 } from './problems.ts';
 export {
   classifyId,
+  compareTimestamps,
   ID_KINDS,
   ID_PREFIXES,
   isIsoDate,
@@ -118,6 +119,7 @@ export {
   QUESTION_SOURCES,
   QUESTION_STATUSES,
   type AnsweredQuestionRecord,
+  type AnswerHistoryEntry,
   type OpenQuestionRecord,
   type QuestionRecord,
   type QuestionScope,
@@ -144,3 +146,5 @@ export {
   type DecisionRecord,
 } from './decision.ts';
 export { parseDefect, type DefectRecord } from './defect-record.ts';
+export type { FormalTarget, ApprovedTarget } from './targets.ts';
+export { parseDecisionAudit, type WatchBaseline, type ProofIdentity } from './decision.ts';

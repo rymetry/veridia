@@ -97,6 +97,10 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       'watchPaths',
       'tailoring',
       'requirements',
+      'lightBrief',
+      'formalTargets',
+      'policyReview',
+      'retired',
     ]);
     expect(FEATURE_DESIGN_KEYS).toEqual([
       'designModes',

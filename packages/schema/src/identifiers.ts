@@ -119,7 +119,22 @@ export function isRevisitAtDue(revisitAt: string, nowMs: number): boolean {
   }
   if (!Number.isSafeInteger(nowMs)) throw new RangeError('基準時刻が正しくありません。');
 
-  const parts = ISO_TIMESTAMP.exec(revisitAt) ?? ISO_DATE.exec(revisitAt)!;
+  const { epochMs, remainder } = instant(revisitAt);
+  return /[1-9]/.test(remainder) ? nowMs > epochMs : nowMs >= epochMs;
+}
+
+export function compareTimestamps(left: string, right: string): number {
+  const a = instant(left);
+  const b = instant(right);
+  if (a.epochMs !== b.epochMs) return a.epochMs - b.epochMs;
+  const length = Math.max(a.remainder.length, b.remainder.length);
+  const x = a.remainder.padEnd(length, '0');
+  const y = b.remainder.padEnd(length, '0');
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
+function instant(value: string) {
+  const parts = ISO_TIMESTAMP.exec(value) ?? ISO_DATE.exec(value)!;
   const [
     , year, month, day, hour = 0, minute = 0, second = 0, fraction = '',
     sign, offsetHour = 0, offsetMinute = 0,
@@ -131,7 +146,7 @@ export function isRevisitAtDue(revisitAt: string, nowMs: number): boolean {
   date.setUTCHours(Number(hour), Number(minute), Number(second), milliseconds);
   const offsetMs = (Number(offsetHour) * 60 + Number(offsetMinute)) * 60_000;
   const epochMs = date.getTime() - (sign === '-' ? -offsetMs : offsetMs);
-  return /[1-9]/.test(fraction.slice(3)) ? nowMs > epochMs : nowMs >= epochMs;
+  return { epochMs, remainder: fraction.slice(3) };
 }
 
 export function isSha256Hex(value: string): boolean {

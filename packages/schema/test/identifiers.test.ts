@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   classifyId,
+  compareTimestamps,
   DIAGNOSTIC_CODES,
   escapePointerSegment,
   ID_PREFIXES,
@@ -314,4 +315,15 @@ describe('date, timestamp, hash, and string validators', () => {
     expect(isNonBlankString('\uFEFF')).toBe(false);
     expect(isNonBlankString(' \u0085\uFEFF\u3000 ')).toBe(false);
   });
+});
+
+test('orders timestamps by the full instant including fractional milliseconds and offsets', () => {
+  const moment = '0007-02-03T04:05:06.123401Z';
+  expect(compareTimestamps(moment, '0007-02-03T13:05:06.1234010+09')).toBe(0);
+  expect(compareTimestamps(moment, '0007-02-03T00:35:06.123401-03:30')).toBe(0);
+  expect(compareTimestamps(moment, '0007-02-03T04:05:06.1234Z')).toBeGreaterThan(0);
+  expect(compareTimestamps('0007-02-03T04:05:06.1234Z', moment)).toBeLessThan(0);
+  expect(compareTimestamps('0007-02-03T04:05:06.123401Z', '0007-02-03T04:05:06.12341Z')).toBeLessThan(0);
+  expect(compareTimestamps('2026-01-01T00:00Z', '2025-12-31T23:59:59.999999Z')).toBeGreaterThan(0);
+  expect(compareTimestamps('2025-12-31T23:59:59.999Z', '2026-01-01T00:00Z')).toBeLessThan(0);
 });

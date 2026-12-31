@@ -1,18 +1,22 @@
 import * as z from 'zod/mini';
 import { GATE_KINDS, type GateKind } from './governance.ts';
-import { isValidId, type IdKind } from './identifiers.ts';
+import { isSha256Hex, isValidId, type IdKind } from './identifiers.ts';
 import { SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
+import { approvedTargetsSchema, type ApprovedTarget } from './targets.ts';
 import {
   expectedPrefixLabel,
   inputHashesSchema,
   isoTimestampSchema,
   isPlainRecord,
+  issuesToProblems,
   nonBlankStringSchema,
   nonNegativeIntSchema,
   omitUndefinedProperties,
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
+  snapshotPlainTree,
+  strictPlainArray,
   strictPlainObject,
   validateOptionalScalarRef,
   validateRequiredScalarRef,
@@ -24,7 +28,16 @@ export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
 export const AUDIT_ROLE = 'redteam-auditor' as const;
 
-export type DecisionBaseline = { readonly commit: string } | { readonly digest: string };
+export interface WatchBaseline {
+  readonly previousPaths: readonly string[];
+  readonly currentPaths: readonly string[];
+  readonly method: 'git' | 'raw';
+  readonly digest: string;
+}
+
+export type DecisionBaseline = { readonly commit: string } | { readonly digest: string } | WatchBaseline;
+
+export type ProofIdentity = Readonly<z.output<typeof proofSchema>>;
 
 export interface AuditUnresolvedFindings {
   readonly P0: number;
@@ -37,6 +50,10 @@ export interface DecisionAudit {
   readonly iterationCount: number;
   readonly inputHashes: Readonly<Record<string, string>>;
   readonly unresolvedFindings: AuditUnresolvedFindings;
+  readonly independentExpectations?: readonly string[];
+  readonly rationale?: readonly string[];
+  readonly discrepancies?: readonly string[];
+  readonly unverified?: readonly string[];
 }
 
 export interface DecisionRecord {
@@ -50,6 +67,8 @@ export interface DecisionRecord {
   readonly inputHashes: Readonly<Record<string, string>>;
   readonly prerequisiteDecisionId?: string;
   readonly baseline?: DecisionBaseline;
+  readonly formalTargets?: readonly ApprovedTarget[];
+  readonly proof?: ProofIdentity;
   readonly questions?: readonly string[];
   readonly defeaters?: readonly string[];
   readonly incompleteness?: readonly string[];
@@ -63,6 +82,72 @@ const GATE_ID_KIND: Readonly<Record<GateKind, IdKind>> = {
   'gate1+2': 'decisionGate12',
 };
 
+const digestSchema = z.string().check(z.refine(isSha256Hex, 'SHA-256（小文字16進64桁）が必要です'));
+
+const proofSchema = z.pipe(
+  z.unknown().check(z.refine(isPlainRecord, 'オブジェクトである必要があります')),
+  z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('valid'), digest: digestSchema }),
+    z.strictObject({ status: z.enum(['not_required', 'disconnected', 'incomplete']) }),
+  ]),
+);
+
+const legacyBaselineSchema = strictPlainObject({
+  commit: z.exactOptional(nonBlankStringSchema()),
+  digest: z.exactOptional(nonBlankStringSchema()),
+});
+const watchBaselineSchema = strictPlainObject({
+  previousPaths: strictPlainArray(nonBlankStringSchema()),
+  currentPaths: strictPlainArray(nonBlankStringSchema(), {
+    min: 1,
+    message: '現在の監視パスが 1 件以上必要です',
+  }),
+  method: z.enum(['git', 'raw']),
+  digest: digestSchema,
+});
+
+function hasWatchFields(baseline: Readonly<Record<string, unknown>>): boolean {
+  return 'previousPaths' in baseline || 'currentPaths' in baseline || 'method' in baseline;
+}
+
+// union で失敗をまとめると、未定義キーや不足項目の位置が失われる。
+const baselineSchema = z.transform((input, ctx) => {
+  const schema =
+    isPlainRecord(input) && hasWatchFields(input) ? watchBaselineSchema : legacyBaselineSchema;
+  const parsed = schema.safeParse(input);
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) ctx.issues.push({ ...issue, input: undefined });
+  return z.NEVER;
+});
+
+const auditItems = z.exactOptional(strictPlainArray(nonBlankStringSchema()));
+const auditSchema = strictPlainObject({
+  role: z.literal(AUDIT_ROLE),
+  iterationCount: z
+    .int()
+    .check(
+      z.gte(1, '1 以上 3 以下の整数である必要があります'),
+      z.lte(3, '1 以上 3 以下の整数である必要があります'),
+    ),
+  inputHashes: inputHashesSchema(),
+  unresolvedFindings: strictPlainObject({
+    P0: nonNegativeIntSchema(),
+    P1: nonNegativeIntSchema(),
+    minor: nonNegativeIntSchema(),
+  }),
+  independentExpectations: auditItems,
+  rationale: auditItems,
+  discrepancies: auditItems,
+  unverified: auditItems,
+});
+
+export function parseDecisionAudit(raw: unknown): Parsed<DecisionAudit> {
+  const parsed = auditSchema.safeParse(snapshotPlainTree(raw));
+  return parsed.success
+    ? { ok: true, value: parsed.data }
+    : { ok: false, problems: issuesToProblems(parsed.error.issues) };
+}
+
 const decisionBaseSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   id: z.optional(z.unknown()),
@@ -73,32 +158,13 @@ const decisionBaseSchema = z.strictObject({
   decidedAt: isoTimestampSchema(),
   inputHashes: inputHashesSchema(),
   prerequisiteDecisionId: z.optional(z.unknown()),
-  baseline: z.optional(
-    strictPlainObject({
-      commit: z.optional(nonBlankStringSchema()),
-      digest: z.optional(nonBlankStringSchema()),
-    }),
-  ),
+  baseline: z.exactOptional(baselineSchema),
+  formalTargets: z.exactOptional(approvedTargetsSchema),
+  proof: z.exactOptional(proofSchema),
   questions: optionalArrayRefSchema('question'),
   defeaters: optionalArrayRefSchema('defeater'),
   incompleteness: optionalArrayRefSchema('incompleteness'),
-  audit: z.optional(
-    strictPlainObject({
-      role: z.literal(AUDIT_ROLE),
-      iterationCount: z
-        .int()
-        .check(
-          z.gte(1, '1 以上 3 以下の整数である必要があります'),
-          z.lte(3, '1 以上 3 以下の整数である必要があります'),
-        ),
-      inputHashes: inputHashesSchema(),
-      unresolvedFindings: strictPlainObject({
-        P0: nonNegativeIntSchema(),
-        P1: nonNegativeIntSchema(),
-        minor: nonNegativeIntSchema(),
-      }),
-    }),
-  ),
+  audit: z.exactOptional(auditSchema),
   note: z.optional(nonBlankStringSchema()),
 });
 
@@ -166,7 +232,7 @@ function checkDecisionCrossFields(
     }
   }
 
-  if (isPlainRecord(record.baseline)) {
+  if (isPlainRecord(record.baseline) && !hasWatchFields(record.baseline)) {
     const hasCommit = record.baseline.commit !== undefined;
     const hasDigest = record.baseline.digest !== undefined;
     if (hasCommit === hasDigest) {
@@ -187,13 +253,6 @@ export function parseDecision(raw: unknown): Parsed<DecisionRecord> {
     return parsed;
   }
   const data = parsed.value;
-  let baseline: DecisionBaseline | undefined;
-  if (data.baseline !== undefined) {
-    baseline =
-      data.baseline.commit !== undefined
-        ? { commit: data.baseline.commit }
-        : { digest: data.baseline.digest as string };
-  }
 
   return {
     ok: true,
@@ -207,7 +266,9 @@ export function parseDecision(raw: unknown): Parsed<DecisionRecord> {
       decidedAt: data.decidedAt,
       inputHashes: data.inputHashes,
       prerequisiteDecisionId: data.prerequisiteDecisionId as string | undefined,
-      baseline,
+      baseline: data.baseline as DecisionBaseline | undefined,
+      formalTargets: data.formalTargets,
+      proof: data.proof,
       questions: data.questions,
       defeaters: data.defeaters,
       incompleteness: data.incompleteness,

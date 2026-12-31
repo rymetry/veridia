@@ -16,6 +16,7 @@ import {
   type RiskLevel,
   type RiskScore,
 } from './risk.ts';
+import { formalTargetsSchema, targetIdentitySchema, type FormalTarget } from './targets.ts';
 import {
   addCustomProblem,
   checkSchemaVersion,
@@ -42,6 +43,10 @@ export const FEATURE_PLAN_KEYS = [
   'watchPaths',
   'tailoring',
   'requirements',
+  'lightBrief',
+  'formalTargets',
+  'policyReview',
+  'retired',
 ] as const;
 
 export const FEATURE_DESIGN_KEYS = [
@@ -65,6 +70,7 @@ export interface RequirementAllocation {
 export interface FeatureRequirementRisk {
   readonly impact: RiskScore;
   readonly probability: RiskScore;
+  readonly probabilityRationale?: string;
   readonly level?: RiskLevel;
   readonly effectiveLevel: RiskLevel;
 }
@@ -73,6 +79,7 @@ export interface FeatureRequirement {
   readonly id: string;
   readonly summary: string;
   readonly risk: FeatureRequirementRisk;
+  readonly source?: Readonly<z.output<typeof sourceSchema>>;
   readonly allocation?: RequirementAllocation;
 }
 
@@ -83,7 +90,22 @@ export interface FeaturePlan {
   readonly watchPaths: readonly string[];
   readonly tailoring: TailoringProfile;
   readonly requirements: readonly FeatureRequirement[];
+  readonly lightBrief?: Readonly<z.output<typeof lightBriefSchema>>;
+  readonly formalTargets?: readonly FormalTarget[];
+  readonly policyReview?: {
+    readonly previousDecisionId: string;
+    readonly reason: string;
+    readonly lostGuarantee: string;
+    readonly alternativeVerification: string;
+    readonly mappings: readonly {
+      readonly from: TargetIdentity;
+      readonly to: readonly TargetIdentity[];
+    }[];
+  };
+  readonly retired?: { readonly [Kind in keyof typeof retiredIds]?: readonly string[] };
 }
+
+type TargetIdentity = Readonly<z.output<typeof targetIdentitySchema>>;
 
 export interface InlineModelDeclaration {
   readonly mode: 'formal-z3-mr' | 'structured-model';
@@ -162,6 +184,45 @@ const allocationSchema = strictPlainObject({
   systemVerification: strictPlainArray(nonBlankStringSchema()),
 });
 
+const sourceSchema = strictPlainObject({
+  ref: z.exactOptional(nonBlankStringSchema()),
+  version: z.exactOptional(nonBlankStringSchema()),
+  text: z.exactOptional(nonBlankStringSchema()),
+});
+
+const lightBriefSchema = strictPlainObject({
+  requirements: requiredArrayRefSchema('requirement'),
+  reason: nonBlankStringSchema(),
+  deferredScope: nonBlankStringSchema(),
+  alternativeVerification: nonBlankStringSchema(),
+});
+
+const policyReviewSchema = strictPlainObject({
+  previousDecisionId: z.string().check(
+    z.superRefine((id, ctx) => {
+      if (!isValidId(id, 'decisionGate1') && !isValidId(id, 'decisionGate12')) {
+        addCustomProblem(ctx, 'traceability_bypass', 'GATE1- または GATE12- の決裁が必要です');
+      }
+    }),
+  ),
+  reason: nonBlankStringSchema(),
+  lostGuarantee: nonBlankStringSchema(),
+  alternativeVerification: nonBlankStringSchema(),
+  mappings: strictPlainArray(
+    strictPlainObject({
+      from: targetIdentitySchema,
+      to: strictPlainArray(targetIdentitySchema),
+    }),
+  ),
+});
+
+const retiredIds = {
+  requirements: z.exactOptional(strictPlainArray(idSchema('requirement'))),
+  models: z.exactOptional(strictPlainArray(idSchema('model'))),
+  defeaters: z.exactOptional(strictPlainArray(idSchema('defeater'))),
+  sessions: z.exactOptional(strictPlainArray(idSchema('session'))),
+};
+
 const featurePlanSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   featureId: idSchema('feature'),
@@ -178,12 +239,17 @@ const featurePlanSchema = z.strictObject({
       risk: strictPlainObject({
         impact: riskScoreSchema,
         probability: riskScoreSchema,
+        probabilityRationale: z.exactOptional(nonBlankStringSchema()),
         level: z.optional(z.enum(RISK_LEVELS)),
       }),
+      source: z.exactOptional(sourceSchema),
       allocation: z.optional(allocationSchema),
     }),
-    { min: 1, message: '1 件以上の要求が必要です' },
   ),
+  lightBrief: z.optional(lightBriefSchema),
+  formalTargets: z.optional(formalTargetsSchema),
+  policyReview: z.optional(policyReviewSchema),
+  retired: z.optional(strictPlainObject(retiredIds)),
 });
 
 const defeaterSchema = z.strictObject({
@@ -254,6 +320,51 @@ function checkPlanRiskAndTailoring(
   return problems;
 }
 
+function checkRetirement(record: Readonly<Record<string, unknown>>): readonly SchemaProblem[] {
+  const problems: SchemaProblem[] = [];
+  const retired = isPlainRecord(record.retired) ? record.retired : {};
+  if (
+    isPlainArray(record.requirements) && record.requirements.length === 0 &&
+    !(isPlainArray(retired.requirements) && retired.requirements.length > 0)
+  ) {
+    problems.push({
+      code: 'invalid_value',
+      pointer: '/requirements',
+      message: '1 件以上の要求が必要です',
+    });
+  }
+
+  // 現役同士の重複はワークスペース全体で検査する。
+  const seen = new Set<string>();
+  const active = [[record.requirements, 'id'], [record.formalTargets, 'modelId']] as const;
+  for (const [entries, key] of active) {
+    if (!isPlainArray(entries)) continue;
+    for (const entry of entries) {
+      if (!isPlainRecord(entry)) continue;
+      const id = entry[key];
+      if (typeof id === 'string') seen.add(normalizeId(id));
+    }
+  }
+  for (const key of Object.keys(retiredIds)) {
+    const ids = retired[key];
+    if (!isPlainArray(ids)) continue;
+    for (const [index, id] of ids.entries()) {
+      if (typeof id !== 'string') continue;
+      const normalized = normalizeId(id);
+      if (seen.has(normalized)) {
+        problems.push({
+          code: 'duplicate_id',
+          pointer: joinPointer(['retired', key, index]),
+          message: '廃止した識別子が現役または廃止済みの識別子と重複しています',
+        });
+      }
+      seen.add(normalized);
+    }
+  }
+
+  return problems;
+}
+
 export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
   if (!isPlainRecord(raw)) {
     return {
@@ -277,23 +388,21 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
 
   const unknownKeyProblems = findUnknownKeyProblems(raw, ALL_FEATURE_KEY_SET);
   const parsed = featurePlanSchema.safeParse(planRecord);
-
+  const crossProblems = [...checkRetirement(planRecord), ...checkPlanRiskAndTailoring(planRecord)];
   if (!parsed.success) {
-    const riskProblems = checkPlanRiskAndTailoring(planRecord);
     return {
       ok: false,
       problems: [
         ...unknownKeyProblems,
         ...issuesToProblems(parsed.error.issues),
-        ...riskProblems,
+        ...crossProblems,
       ],
     };
   }
-  const riskProblems = checkPlanRiskAndTailoring(parsed.data);
-  if (unknownKeyProblems.length > 0 || riskProblems.length > 0) {
+  if (unknownKeyProblems.length > 0 || crossProblems.length > 0) {
     return {
       ok: false,
-      problems: [...unknownKeyProblems, ...riskProblems],
+      problems: [...unknownKeyProblems, ...crossProblems],
     };
   }
 
@@ -302,29 +411,15 @@ export function parsePlan(raw: unknown): Parsed<FeaturePlan> {
       requirement.risk.level ??
       computeRiskLevel(requirement.risk.impact, requirement.risk.probability);
     const risk: FeatureRequirementRisk = omitUndefinedProperties({
-      impact: requirement.risk.impact,
-      probability: requirement.risk.probability,
-      level: requirement.risk.level,
+      ...requirement.risk,
       effectiveLevel,
     });
-    return omitUndefinedProperties({
-      id: requirement.id,
-      summary: requirement.summary,
-      risk,
-      allocation: requirement.allocation,
-    });
+    return omitUndefinedProperties({ ...requirement, risk });
   });
 
   return {
     ok: true,
-    value: {
-      schemaVersion: parsed.data.schemaVersion,
-      featureId: parsed.data.featureId,
-      title: parsed.data.title,
-      watchPaths: parsed.data.watchPaths,
-      tailoring: parsed.data.tailoring,
-      requirements,
-    },
+    value: omitUndefinedProperties({ ...parsed.data, requirements }),
   };
 }
 
