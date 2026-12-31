@@ -23,8 +23,8 @@ export const PACKAGE_RULES = {
     files: {
       'file-ops.ts': ['node:fs/promises', 'node:timers/promises'],
       'git-settings.ts': ['node:child_process'],
-      // 明示入力を別プロセスで読み、SQLite の排他を保つ。
-      'input-file.ts': ['node:child_process', 'node:process', 'node:util'],
+      // node:fs/promises は SQLite の排他を保つため、明示入力を読む子プロセス内で使う。
+      'input-file.ts': ['node:child_process', 'node:fs/promises', 'node:process', 'node:util'],
       'sqlite-index.ts': [
         'node:child_process',
         'node:fs/promises',
