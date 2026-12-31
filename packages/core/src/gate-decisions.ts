@@ -71,20 +71,23 @@ function assess(
   return { ...selected, ...evaluation, issues, audit, proof };
 }
 
-function appendReferences(issues: GateIssue[], references: readonly GateIssue[]) {
+function appendReferences(issues: GateIssue[], references: Extract<Slot, { conflict: false }>['references']) {
   const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
-  // 計画と決裁の二経路で同じ参照を検査した分だけ相殺し、別の欄の参照は残す。
+  // 計画と決裁で同じ方針を検査した分と、既報の ID 重複だけをまとめる。
   const reported = new Map<string, number>();
   for (const issue of issues) {
     const id = key(issue);
     reported.set(id, (reported.get(id) ?? 0) + 1);
   }
-  for (const issue of references) {
+  function append(issue: GateIssue, shared: boolean) {
     const id = key(issue);
     const count = reported.get(id);
-    if (count) reported.set(id, count - 1);
+    if (count && (shared || issue.code === 'duplicate_id')) reported.set(id, count - 1);
     else issues.push(issue);
   }
+  for (const issue of references.artifacts) append(issue, false);
+  for (const issue of references.policy) append(issue, true);
+  for (const issue of references.prerequisite) append(issue, false);
   return issues;
 }
 

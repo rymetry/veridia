@@ -83,6 +83,20 @@ export function consistentEnvelope({ requirements, risks }: RiskEnvelope): boole
   return expected.size === actual.size && [...expected].every(risk => actual.has(risk));
 }
 
+// 定義は大小文字を無視して一意、参照は完全一致。両立できない表記は定義の復元を待たずに分かる。
+export function consistentReferences(
+  { questions, incompleteness, charters }: Pick<FeatureInputs, 'questions' | 'incompleteness' | 'charters'>,
+  targets: DecisionRecord['formalTargets'], record: DecisionRecord,
+) {
+  const ids = new Set<string>(record.defeaters);
+  for (const target of targets ?? []) for (const id of target.requirements) ids.add(id);
+  for (const item of [...questions, ...incompleteness, ...charters]) {
+    for (const id of item.requirements ?? []) ids.add(id);
+  }
+  for (const entry of incompleteness) for (const id of entry.defeaters ?? []) ids.add(id);
+  return new Set(Array.from(ids, normalizeId)).size === ids.size;
+}
+
 export function checkFeatureReferences(
   input: Omit<FeatureInputs, 'design'> & { design: FeatureDesign | undefined }, planOnly: boolean,
   foreignSessions?: ReadonlyMap<string, string | null>,
@@ -95,15 +109,11 @@ export function checkFeatureReferences(
   const charterIssues: GateIssue[] = [];
   const seen = new Set<string>();
   const byId = new Map<string, FeatureDefinition>();
-  function register(id: string) {
-    const key = normalizeId(id);
-    if (seen.has(key)) issues.push({ code: 'duplicate_id', id });
-    seen.add(key);
-  }
   for (const definition of definitions) {
     const { id } = definition;
-    if (design && foreignSessions?.has(normalizeId(id))) issues.push({ code: 'duplicate_id', id });
-    register(id);
+    const key = normalizeId(id);
+    if (seen.has(key) || (design && foreignSessions?.has(key))) issues.push({ code: 'duplicate_id', id });
+    seen.add(key);
     if (!byId.has(id)) byId.set(id, definition);
   }
 
@@ -172,7 +182,7 @@ export function checkFeatureReferences(
   }
   for (const id of inline) issues.push({ code: 'undeclared_design_model', id });
   for (const charter of input.charters) {
-    if (!external.has(charter.id)) charterIssues.push({ code: 'undeclared_design_model', id: charter.id });
+    if (!external.has(charter.id)) issues.push({ code: 'undeclared_design_model', id: charter.id });
     envelope(charter);
   }
   return { issues, charterIssues };

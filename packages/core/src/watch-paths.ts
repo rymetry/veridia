@@ -52,7 +52,7 @@ function isDesignId(id: string) {
   return typeof id === 'string' && (isValidDecisionIdForGate(id, 'gate2') || isValidDecisionIdForGate(id, 'gate1+2'));
 }
 
-function validPatterns(paths: readonly string[] | undefined): paths is readonly string[] {
+function validPatterns(paths: unknown): paths is readonly string[] {
   // every は疎な配列の空き要素を飛ばすため、欠落も検査できる配列にする。
   return Array.isArray(paths) && Array.from(paths).every(path => typeof path === 'string' && isNonBlankString(path));
 }
@@ -68,6 +68,13 @@ export function isWatchBaseline(value: DecisionBaseline | undefined): value is W
   return validPatterns(previousPaths) && validPatterns(currentPaths) && currentPaths.length > 0 &&
     (method === 'raw' || method === 'git') && typeof digest === 'string' && isSha256Hex(digest) &&
     (reconfirmedDecisionIds === undefined || validRecovery(previousPaths, reconfirmedDecisionIds));
+}
+
+export function isLegacyBaseline(value: DecisionBaseline): boolean {
+  const keys = Object.keys(value);
+  if (keys.length !== 1) return false;
+  const identity = keys[0] === 'commit' ? value.commit : keys[0] === 'digest' ? value.digest : undefined;
+  return typeof identity === 'string' && isNonBlankString(identity);
 }
 
 export type WatchHistory = {
@@ -93,6 +100,11 @@ function continuous(history: WatchHistory, { previousPaths, reconfirmedDecisionI
     paths.every((path) => previousPaths.includes(path));
 }
 
+export function canConfirmWatch(history: WatchHistory, baseline: DecisionBaseline | undefined): baseline is WatchBaseline {
+  return isWatchBaseline(baseline) && baseline.previousPaths.every(glob) && baseline.currentPaths.every(glob) &&
+    continuous(history, baseline);
+}
+
 export function advanceWatch(
   history: WatchHistory,
   approvals: readonly Approval[],
@@ -103,15 +115,11 @@ export function advanceWatch(
   const unknown = new Set(history.unknown);
   for (const { id, baseline } of approvals) {
     // 方式や識別値を復元できなくても、読める旧・新の範囲は再確認の対象に残す。
+    const valid = canConfirmWatch(history, baseline);
+    if (valid && !blocked) return { confirmed: true, paths: baseline.currentPaths, unknown: [] };
     const all = [baseline?.previousPaths, baseline?.currentPaths].filter(Array.isArray).flat();
-    const readable = all.filter(glob);
-    if (isWatchBaseline(baseline) &&
-        readable.length === all.length && continuous(history, baseline)) {
-      if (!blocked) return { confirmed: true, paths: baseline.currentPaths, unknown: [] };
-      for (const path of all) paths.add(path);
-      continue;
-    }
-    for (const path of readable) paths.add(path);
+    for (const path of all.filter(glob)) paths.add(path);
+    if (valid) continue;
     if (!id) return 'unrecoverable';
     unknown.add(id);
   }
@@ -121,10 +129,12 @@ export function advanceWatch(
 function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): WatchScope | undefined {
   if (history === 'unrecoverable') return;
   let paths = history.paths;
-  if (!history.confirmed && environment.kind === 'git' && environment.previousPaths !== 'new') {
+  if (!history.confirmed && environment.kind === 'git') {
     const fromGit = environment.previousPaths;
-    if (fromGit === 'unknown' || !fromGit.length) return;
-    paths = [...new Set([...paths, ...fromGit])];
+    if (fromGit !== 'new') {
+      if (!validPatterns(fromGit) || !fromGit.length) return;
+      paths = [...new Set([...paths, ...fromGit])];
+    }
   }
   if (recovery !== undefined) {
     if (!recovery || !validPatterns(recovery.previousPaths) ||
@@ -203,7 +213,7 @@ export function checkMonitoring(
   const comparison = !review.ok ? 'unknown' : review.baseline.method !== baseline.method ? 'method_changed'
     : review.baseline.digest === baseline.digest ? 'match' : 'drift';
   const scope = candidate ? previousScope(snapshot, history) : baseline;
-  const definition = !scope || !currentPaths.length || !currentPaths.every(glob) ? 'unknown'
+  const definition = !scope || !validPatterns(currentPaths) || !currentPaths.length || !currentPaths.every(glob) ? 'unknown'
     : continuous(history, baseline) && baseline.previousPaths.every(glob) &&
       canonicalJson([currentPaths, scope.previousPaths]) === canonicalJson([baseline.currentPaths, baseline.previousPaths])
       ? 'unchanged' : 'reconfirmation_required';

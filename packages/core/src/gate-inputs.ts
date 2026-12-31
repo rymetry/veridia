@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
-import type {
-  AnsweredQuestionRecord,
-  ExternalCharterFrontmatter,
-  FeatureDesign,
-  FeaturePlan,
-  GateKind,
-  IncompletenessRecord,
-  ProjectConfig,
-  QuestionRecord,
+import {
+  isSha256Hex,
+  type AnsweredQuestionRecord,
+  type ExternalCharterFrontmatter,
+  type FeatureDesign,
+  type FeaturePlan,
+  type GateKind,
+  type IncompletenessRecord,
+  type ProjectConfig,
+  type QuestionRecord,
 } from '@veridia/schema';
 import type { GateIssue } from './gate-issue.ts';
-import { isSha256Hex } from '@veridia/schema';
 import { directoryOf, managedPathKey } from './managed-path.ts';
 import { PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 
@@ -166,17 +166,20 @@ export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof
   const incompleteness = snapshot.incompleteness.filter(related);
   const charters = planOnly ? [] : snapshot.charters.filter(({ value }) =>
     value.feature === plan.featureId);
-  // パスをキーに変換する前に衝突を検出する。空のマップはどのゲートでも承認に使えない。
-  const seen = new Set<string>();
+  // 未選択の資料との衝突も数えるが、今回の入力に関係するパスだけを拒否する。
+  const counts = new Map<string, number>();
+  for (const file of [feature, ...snapshot.questions, ...snapshot.incompleteness, ...snapshot.charters]) {
+    const key = managedPathKey(file.path);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   for (const [category, files] of [
     ['features', [feature]], ['questions', questions], ['incompleteness', incompleteness], ['exploratory', charters],
   ] as const) {
     for (const file of files) {
       const key = managedPathKey(file.path);
-      if (seen.has(key) || categoryOf(file.path) !== category) {
+      if (counts.get(key) !== 1 || categoryOf(file.path) !== category) {
         return { inputHashes: {}, questions, incompleteness, charters };
       }
-      seen.add(key);
     }
   }
   const inputHashes: Record<string, string> = Object.assign(Object.create(null), {

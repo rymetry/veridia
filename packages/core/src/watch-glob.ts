@@ -50,6 +50,7 @@ export function glob(pattern: string) {
         } catch {
           return;
         }
+        if (explicitDot && range.test('.')) singleDots++;
         chars.push((char, i, next) => {
           if (range.test(char)) next.add(i + 1);
         });
