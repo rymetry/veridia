@@ -329,6 +329,8 @@ test.each([
   "UPDATE files SET diagnostics_json='['",
   "UPDATE trace_edges SET target_id_json='null'",
   "UPDATE trace_edges SET target_id_json='{'",
+  'UPDATE trace_edges SET check_cross_ref=-1',
+  'UPDATE trace_edges SET check_cross_ref=2',
   'UPDATE definitions SET line=9007199254740993',
 ])('a matching seal does not make wrong file attributes or invalid records usable (%s)', async (sql) => {
   const root = await workspaceWith(sources);
@@ -343,6 +345,33 @@ test.each([
   await expect(syncWorkspaceIndex(root)).resolves.toEqual(hashes);
   if (sql.startsWith('UPDATE definitions')) expect((await stat(path, { bigint: true })).ino).not.toBe(inode);
   await expectPublished(root);
+});
+
+test('disabled envelope checks retain their edges without storing unreachable diagnostics', async () => {
+  const root = await workspaceWith({
+    [FEATURE]: [
+      'schemaVersion: 1', 'featureId: FEAT-Pay', 'designModes:',
+      '  - mode: exploratory-sbtm', '    externalCharter: SES-a',
+      '    requirements: [REQ-1]', '    risks: [RISK-REQ-2]',
+      '  - mode: structured-model', '    requirements: [REQ-1]', '    risks: [RISK-REQ-2]',
+    ].join('\n'),
+  });
+  await syncWorkspaceIndex(root);
+  database(root, (db) => {
+    expect(db.prepare('SELECT pointer, check_cross_ref FROM trace_edges ORDER BY ordinal').all()).toEqual([
+      { pointer: '/designModes/0/externalCharter', check_cross_ref: 1 },
+      { pointer: '/designModes/0/requirements/0', check_cross_ref: 0 },
+      { pointer: '/designModes/0/risks/0', check_cross_ref: 0 },
+      { pointer: '/designModes/1/requirements/0', check_cross_ref: 1 },
+      { pointer: '/designModes/1/risks/0', check_cross_ref: 1 },
+    ]);
+    const row = db.prepare('SELECT metadata_json FROM files WHERE path=?').get(FEATURE);
+    const metadata = JSON.parse(String(row?.metadata_json));
+    expect(metadata.onResolved.map((item: { pointers: string[] }) => item.pointers)).toEqual([
+      ['/designModes/0/externalCharter'],
+      ['/designModes/1/requirements/0', '/designModes/1/risks/0'],
+    ]);
+  });
 });
 
 test('reuses all metadata on a warm read, including resolved references and combined decisions', async () => {
@@ -392,6 +421,14 @@ test.each([
   [FEATURE, 'metadata_json', '{'],
   ...[
     null, [], 'text', { openQuestion: 1 }, { externalCharters: {} },
+    { openQuestion: true, extra: 1 },
+    { feature: { ...metadataFeature, extra: 1 } },
+    { feature: { ...metadataFeature, risks: { ...riskCounts, extra: 1 } } },
+    { decision: { gate: 'gate1', outcome: 'approved', extra: 1 } },
+    { revisit: { ...warning, extra: 1 } },
+    { onResolved: [{ pointers: [], diagnostic }] },
+    { onResolved: [{ pointers: ['/a'], diagnostic, extra: 1 }] },
+    { onResolved: [{ pointers: ['/a'], diagnostic: { ...diagnostic, extra: 1 } }] },
     { externalCharters: [null] }, { externalCharters: ['SES-ok', 'invalid'] },
     { onResolved: {} }, { onResolved: [{ pointers: ['/a'], diagnostic }, null] },
     { onResolved: [{ pointers: 0, diagnostic }] },
@@ -410,7 +447,7 @@ test.each([
     ].map((patch) => ({ revisit: { ...warning, ...patch } })),
   ].map((value) => [FEATURE, 'metadata_json', JSON.stringify(value)] as const),
   ...[{}, null, [null], ...[{ path: QUESTION }, { code: 'unknown' }, { line: 0 }, { line: 1.5 },
-    { pointer: 1 }, { message: 1 },
+    { pointer: 1 }, { message: 1 }, { extra: 1 },
   ].map((patch) => [{ ...diagnostic, ...patch }])].map(
     (value) => [FEATURE, 'diagnostics_json', JSON.stringify(value)] as const,
   ),

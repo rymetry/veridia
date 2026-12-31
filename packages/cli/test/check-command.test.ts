@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import { expect, test } from 'vitest';
+import { checkCommand } from '../src/check-command.ts';
 import { runCli } from '../src/run-cli.ts';
 import { contextFor, emptyWorkspace, parseLine } from './streams.ts';
 
@@ -161,6 +162,17 @@ const PASSING_FILES: Readonly<Record<string, string>> = {
     '',
   ].join('\n'),
 };
+
+test('check forwards only scope from command options and uses the context clock', async () => {
+  const cwd = await emptyWorkspace();
+  await writeFiles(cwd, PASSING_FILES);
+  const context = contextFor(cwd);
+  const scope = 'FEAT-banner';
+  await expect(checkCommand(context)).resolves.toMatchObject({ exitCode: 0, data: { scope: null } });
+  const expected = await checkCommand(context, { scope });
+  expect(expected.data).toMatchObject({ scope, warnings: [] });
+  await expect(checkCommand(context, { scope, now: 'later', reader: true })).resolves.toEqual(expected);
+});
 
 test('check reports exact JSON and text for a passing light-brief workspace', async () => {
   const cwd = await emptyWorkspace();
