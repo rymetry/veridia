@@ -30,8 +30,8 @@ function isMissing(error: unknown): boolean {
   return isObject(error) && error.code === 'ENOENT';
 }
 
-const PATH_ERRORS = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'];
-const PACKAGE_ERRORS = [...PATH_ERRORS, 'ENAMETOOLONG', 'ERR_FS_FILE_TOO_LARGE', 'ERR_STRING_TOO_LONG'];
+const PATH_ERRORS = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'];
+const PACKAGE_ERRORS = [...PATH_ERRORS, 'ERR_FS_FILE_TOO_LARGE', 'ERR_STRING_TOO_LONG'];
 
 function hasErrorCode(error: unknown, codes: readonly string[]): boolean {
   return isObject(error) && codes.includes(String(error.code));
@@ -79,12 +79,16 @@ async function workspaceSolver(root: string): Promise<SolverCandidateInfo> {
   const directory = await realpath(root);
   const manifest = await containedFile(directory, join(directory, 'package.json'));
   const pkg = await readMetadata(manifest);
+  const jsExtension = /\.[cm]?js$/;
   if (!isObject(pkg) || pkg.name !== 'z3-solver' ||
       typeof pkg.version !== 'string' || !pkg.version.trim() ||
-      typeof pkg.main !== 'string' || pkg.main.includes('\0') || !/\.[cm]?js$/.test(pkg.main)) {
+      typeof pkg.main !== 'string' || pkg.main.includes('\0') || !jsExtension.test(pkg.main)) {
     throw new InvalidCandidate('z3-solver の package.json が不正です。');
   }
   const location = await containedFile(directory, join(directory, pkg.main));
+  if (!jsExtension.test(location)) {
+    throw new InvalidCandidate('z3-solver の main の参照先が JavaScript ファイルではありません。');
+  }
   const siblings = await readdir(dirname(location), { withFileTypes: true });
   if (!siblings.some((entry) => entry.isFile() && entry.name.endsWith('.wasm'))) {
     throw new InvalidCandidate('z3-solver の WASM が見つかりません。');

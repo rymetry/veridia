@@ -519,7 +519,7 @@ export async function inspectWorkspaceSolverPaths(
       }
     } catch (error) {
       if (!(error instanceof Error && 'code' in error &&
-          ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(String(error.code)))) throw error;
+          ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'].includes(String(error.code)))) throw error;
     }
   }
   throw new OperationError('SOLVER_CONFIG_INVALID', 'qa の外に一時ディレクトリがありません。', {
