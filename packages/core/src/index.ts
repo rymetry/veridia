@@ -16,7 +16,6 @@ export {
   type FeatureDecisionsStatus,
   type FeatureStatus,
   type FileCounts,
-  type GateDecisionValidity,
   type GateStatus,
   type IndexedArtifactHash,
   type ProjectFileStatus,
@@ -63,6 +62,7 @@ export {
   type WatchEnvironment,
   type WatchReview,
   type WatchSnapshot,
+  type WatchScope,
 } from './watch-paths.ts';
 export {
   evaluateGateCandidate,
@@ -77,6 +77,7 @@ export {
   evaluateGatePlan,
   type GatePlanEvaluation,
   type GatePlanInput,
+  type GatePlanSnapshot,
 } from './gate-plan.ts';
-export { GATE_ISSUE_CODES, type GateIssueCode, type GateIssue } from './gate-issue.ts';
+export { GATE_ISSUE_CODES, type GateDecisionValidity, type GateIssueCode, type GateIssue } from './gate-issue.ts';
 export { extractFeatureIds, type FeatureDefinition, type FeatureIds, type FeatureInputs } from './requirement-lifecycle.ts';

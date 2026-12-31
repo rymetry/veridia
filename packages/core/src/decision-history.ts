@@ -2,13 +2,13 @@ import {
   isValidDecisionIdForGate, normalizeId, parseDecisionAudit,
   type DecisionAudit, type DecisionRecord, type FeaturePlan,
 } from '@veridia/schema';
-import { compareCodeUnit } from './check-workspace.ts';
+import { compareCodeUnit } from './layout.ts';
 import { decisionRounds } from './decision-rounds.ts';
-import { assessArtifacts, assessGatePlan, multipleModels, type PriorPlans } from './gate-conditions.ts';
+import { assessArtifacts, inspectFeature, multipleModels, type PriorPlans } from './gate-conditions.ts';
 import { belongsToGate, canonicalJson, includesPlanInputs, planHash, recordedInputs, sha256, type GateInputs } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
 import { advancePolicy, checkPolicyReview, emptyPolicyHistory } from './policy-review.ts';
-import { decisionReferenceChecker, type FeatureInputs } from './requirement-lifecycle.ts';
+import { consistentEnvelope, decisionReferenceChecker, type FeatureInputs } from './requirement-lifecycle.ts';
 import { advanceWatch, emptyWatchHistory, isWatchBaseline, type WatchHistory } from './watch-paths.ts';
 
 export interface PriorDecisions extends PriorPlans {
@@ -74,37 +74,44 @@ function decisionIndex(records: readonly DecisionRecord[], featureId: string) {
   return { index, resolvePlan };
 }
 
-/** 改名しても当時の内容は同じ。現存しない版の代わりに現行の値を使わない。 */
-function indexByDigest<T>(files: readonly { bytes: Uint8Array; value: T }[]) {
-  return new Map(files.map(file => [sha256(file.bytes), file.value]));
+// 記録だけで分かる件数超過と、全件揃って初めて分かる参照漏れを区別する。
+function fitReferences(count: number, recovered: readonly { id: string }[], ids: readonly string[] = []) {
+  if (new Set(recovered.map(item => normalizeId(item.id))).size !== recovered.length) return false;
+  if (count !== recovered.length) return new Set(ids).size <= count;
+  const known = new Set(recovered.map(item => item.id));
+  return ids.every(id => known.has(id));
 }
 
-// 元のファイル名と内部 ID は一致しなくてもよい。未復元の版を全て使っても
-// 明記された参照を収容できない場合だけ、当時の不足が確定する。
-function fitReferences(
-  files: ReadonlyMap<string, string>, recovered: readonly { id: string }[], ids?: readonly string[],
-) {
-  if (new Set(files.values()).size !== files.size) return false;
-  if (new Set(recovered.map(item => normalizeId(item.id))).size !== recovered.length) return false;
-  const missing = new Set(ids);
-  for (const item of recovered) missing.delete(item.id);
-  return missing.size + recovered.length <= files.size;
-}
+type Source =
+  | { kind: 'feature' }
+  | { kind: 'question'; value: FeatureInputs['questions'][number] }
+  | { kind: 'entry'; value: FeatureInputs['incompleteness'][number] }
+  | { kind: 'charter'; value: FeatureInputs['charters'][number] };
 
 function historicalEvidence(
   { plan, design, bytes }: FeatureInputs & { readonly bytes?: Uint8Array }, sources: GateInputs | undefined,
 ) {
   const planDigest = planHash(plan);
   const fileDigest = bytes && sha256(bytes);
-  const questionsByHash = indexByDigest(sources?.questions ?? []);
-  const entriesByHash = indexByDigest(sources?.incompleteness ?? []);
-  const chartersByHash = indexByDigest(sources?.charters ?? []);
+  // 改名後も同じ生バイトを照合し、別種別の既知資料を未復元の資料と混同しない。
+  const known = new Map<string, Source>();
+  if (fileDigest) known.set(fileDigest, { kind: 'feature' });
+  for (const { bytes, value } of sources?.questions ?? []) known.set(sha256(bytes), { kind: 'question', value });
+  for (const { bytes, value } of sources?.incompleteness ?? []) known.set(sha256(bytes), { kind: 'entry', value });
+  for (const { bytes, value } of sources?.charters ?? []) known.set(sha256(bytes), { kind: 'charter', value });
 
   return (record: DecisionRecord, prerequisite: DecisionRecord | undefined) => {
     const { gate, proof, baseline, inputHashes } = record;
     const inputs = recordedInputs(inputHashes, gate);
     if (!inputs || proof?.status === 'incomplete' || proof?.status === 'disconnected') return false;
     const { feature } = inputs;
+    const raw = [...inputs.questions.values(), ...inputs.incompleteness.values(), ...inputs.charters.values()];
+    if (gate !== 'gate1') {
+      const source = known.get(feature.digest);
+      if (source && source.kind !== 'feature') return false;
+      raw.push(feature.digest);
+    }
+    if (new Set(raw).size !== raw.length) return false;
     const matches = feature.digest === (gate === 'gate1' ? planDigest : fileDigest);
     let planMatches = matches;
     if (gate === 'gate2') {
@@ -117,52 +124,57 @@ function historicalEvidence(
     const questions: FeatureInputs['questions'][number][] = [];
     const incompleteness: FeatureInputs['incompleteness'][number][] = [];
     const charters: FeatureInputs['charters'][number][] = [];
-    let missingPlanWaivers = false;
-    let missingDesignWaivers = false;
+    let completePlan = true;
+    let completeDesign = true;
     for (const [path, digest] of inputs.questions) {
-      const value = questionsByHash.get(digest);
-      if (!value) continue;
-      if (!belongsToGate(value, plan.featureId, gate === 'gate1')) return false;
-      if (gate === 'gate2' && (value.scope === 'plan') !== Object.hasOwn(prerequisite!.inputHashes, path)) return false;
-      questions.push(value);
+      const source = known.get(digest);
+      if (!source) continue;
+      if (source.kind !== 'question' || !belongsToGate(source.value, plan.featureId, gate === 'gate1')) return false;
+      if (gate === 'gate2' && (source.value.scope === 'plan') !== Object.hasOwn(prerequisite!.inputHashes, path)) return false;
+      questions.push(source.value);
     }
     for (const [path, digest] of inputs.incompleteness) {
-      const value = entriesByHash.get(digest);
-      // 個別決裁では前提と共有する台帳だけが計画用で、設計の疑義を受容できない。
+      const source = known.get(digest);
+      // 個別設計で計画と共有する台帳は設計の疑義を受容できない。
       const forPlan = gate === 'gate1' || (gate === 'gate2' && Object.hasOwn(prerequisite!.inputHashes, path));
-      if (!value) {
-        if (forPlan) missingPlanWaivers = true;
-        else missingDesignWaivers = true;
+      if (!source) {
+        if (forPlan) completePlan = false;
+        else completeDesign = false;
         continue;
       }
-      if (value.feature !== plan.featureId || (gate !== 'gate1+2' && (value.scope === 'plan') !== forPlan)) return false;
-      incompleteness.push(value);
+      if (source.kind !== 'entry' || source.value.feature !== plan.featureId ||
+          (gate !== 'gate1+2' && (source.value.scope === 'plan') !== forPlan)) return false;
+      incompleteness.push(source.value);
     }
     for (const digest of inputs.charters.values()) {
-      const value = chartersByHash.get(digest);
-      if (!value) continue;
-      if (value.feature !== plan.featureId) return false;
-      charters.push(value);
+      const source = known.get(digest);
+      if (!source) continue;
+      if (source.kind !== 'charter' || source.value.feature !== plan.featureId) return false;
+      charters.push(source.value);
     }
     const designRecord = gate === 'gate1' ? undefined : record;
-    if (!fitReferences(inputs.questions, questions, designRecord?.questions) ||
-        !fitReferences(inputs.incompleteness, incompleteness, designRecord?.incompleteness) ||
-        !fitReferences(inputs.charters, charters)) return false;
-    const recovered = { questions, incompleteness, charters, at: record.decidedAt, missingPlanWaivers, missingDesignWaivers };
+    if (!fitReferences(inputs.questions.size, questions, designRecord?.questions) ||
+        !fitReferences(inputs.incompleteness.size, incompleteness, designRecord?.incompleteness) ||
+        !fitReferences(inputs.charters.size, charters)) return false;
+    const recovered = { questions, incompleteness, charters };
 
     const targets = gate === 'gate2' ? prerequisite?.formalTargets : record.formalTargets;
     const proved = proof?.status === 'valid';
     if (proved !== (gate !== 'gate1' && Boolean(targets?.length))) return false;
     if (!planMatches) {
-      return !multipleModels(targets ?? []) && !assessArtifacts(recovered, record.decidedAt).issues.length;
+      return !multipleModels(targets ?? []) && charters.every(consistentEnvelope) &&
+        !assessArtifacts(recovered, record.decidedAt).issues.length;
     }
     if (gate !== 'gate2' && !policyMatches(record, plan)) return false;
     if (gate !== 'gate1' && isWatchBaseline(baseline) &&
         canonicalJson(baseline.currentPaths) !== canonicalJson(plan.watchPaths)) return false;
-    const result = assessGatePlan({
-      plan, design: matches ? design : undefined, gate, ...recovered, missingCharters: inputs.charters.size - charters.length,
+    const { evaluation, charterIssues, planWaivers, designWaivers } = inspectFeature({
+      plan, design: matches ? design : undefined, gate, ...recovered, at: record.decidedAt,
     });
-    return !result.issues.length && (!result.auditRequired || !!record.audit);
+    if (evaluation.issues.length || (evaluation.auditRequired && !record.audit)) return false;
+    if (completePlan && planWaivers.length) return false;
+    if (completeDesign && designWaivers.length) return false;
+    return charters.length !== inputs.charters.size || !charterIssues.length;
   };
 }
 
@@ -180,7 +192,7 @@ export function decisionHistory(
 ) {
   const { featureId } = input.plan;
   const { index, resolvePlan } = decisionIndex(records, featureId);
-  const { references, duplicates: artifactDuplicates } = decisionReferenceChecker(input);
+  const { references, duplicates: artifactDuplicates, foreignSessions } = decisionReferenceChecker(input);
   const consistent = historicalEvidence(input, sources);
   const related = records.filter((record) => record.feature === featureId);
   let gate1: Slot | undefined;
@@ -188,13 +200,12 @@ export function decisionHistory(
   const duplicates = [...new Set(related.map((d) => d.id))]
     .filter((id) => index.get(normalizeId(id)) === null).sort()
     .map((id) => ({ code: 'duplicate_id' as const, id }));
-  let prior: PriorDecisions = { policies: emptyPolicyHistory(resolvePlan), watch: emptyWatchHistory(), duplicates, artifactDuplicates };
+  let prior: PriorDecisions = { policies: emptyPolicyHistory(resolvePlan), watch: emptyWatchHistory(), duplicates, artifactDuplicates, foreignSessions };
   let appliedPlan: DecisionRecord | undefined;
 
-  function resolve(round: DecisionRecord[], conflict: boolean): Slot {
-    const source = round[0]!;
-    if (conflict) return { conflict: true, decidedAt: source.decidedAt };
-    const { decision, audit } = snapshotDecision(source);
+  type Entry = ReturnType<typeof snapshotDecision> & { source: DecisionRecord };
+  function resolve({ source, decision, audit }: Entry, conflict: boolean): Slot {
+    if (conflict) return { conflict: true, decidedAt: decision.decidedAt };
     const { prerequisiteDecisionId } = decision;
     const issues = references(decision);
     if (decision.policyReview) {
@@ -213,24 +224,24 @@ export function decisionHistory(
 
   for (const round of decisionRounds(related)) {
     round.sort((a, b) => compareCodeUnit(a.id, b.id));
-    const plans = round.filter((d) => d.gate !== 'gate2');
-    const designs = round.filter((d) => d.gate !== 'gate1');
-    const joint = round.some((d) => d.gate === 'gate1+2');
+    const entries = round.map(source => ({ source, ...snapshotDecision(source) }));
+    const plans = entries.filter(({ decision }) => decision.gate !== 'gate2');
+    const designs = entries.filter(({ decision }) => decision.gate !== 'gate1');
+    const joint = entries.some(({ decision }) => decision.gate === 'gate1+2');
     let { policies, watch } = prior;
     if (plans.length) {
-      gate1 = resolve(plans, (joint ? round : plans).length > 1);
-      const slot = gate1;
-      const approvals = plans.filter(approved).map(item => slot.conflict ? snapshotDecision(item).decision : slot.decision);
+      gate1 = resolve(plans[0]!, (joint ? round : plans).length > 1);
+      const approvals = plans.map(item => item.decision).filter(approved);
       const transition = advancePolicy(policies, approvals, gate1.conflict || !gate1.eligible);
       policies = transition.policies;
-      appliedPlan = transition.applied ? plans[0] : undefined;
+      appliedPlan = transition.applied ? approvals[0] : undefined;
     }
     if (designs.length) {
-      gate2 = joint ? gate1! : resolve(designs, designs.length > 1);
+      gate2 = joint ? gate1! : resolve(designs[0]!, designs.length > 1);
       const blocked = gate2.conflict || !gate2.eligible || (joint && !appliedPlan);
-      watch = advanceWatch(watch, designs.filter(approved), blocked);
+      watch = advanceWatch(watch, designs.map(item => item.decision).filter(approved), blocked);
     }
-    prior = { policies, watch, duplicates, artifactDuplicates };
+    prior = { policies, watch, duplicates, artifactDuplicates, foreignSessions };
   }
   return { gate1, gate2, prior };
 }

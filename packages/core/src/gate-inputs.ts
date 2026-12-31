@@ -10,9 +10,9 @@ import type {
   QuestionRecord,
 } from '@veridia/schema';
 import type { GateIssue } from './gate-issue.ts';
-import { TIER1_DIRECTORIES } from './check-workspace.ts';
-import { directoryOf } from './managed-path.ts';
-import { PROJECT_FILE } from './layout.ts';
+import { isSha256Hex } from '@veridia/schema';
+import { directoryOf, managedPathKey } from './managed-path.ts';
+import { PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 
 export interface SourceFile {
   readonly path: string;
@@ -88,9 +88,21 @@ export function projectInputHashes(project: ProjectConfig, target: InputTarget) 
   ]));
 }
 
+function categoryOf(path: string) {
+  const directory = directoryOf(path);
+  const spec = TIER1_DIRECTORIES.find(item => item.directory === directory);
+  return spec?.pattern.test(path.slice(spec.directory.length + 1)) ? spec.category : undefined;
+}
+
 /** 鮮度では全パスの完全一致が必要。履歴では、当時のキー集合が成立し得たかを調べる。 */
 export function recordedInputs(hashes: Readonly<Record<string, string>>, gate: GateKind) {
   const keys = new Set(Object.keys(hashes));
+  const paths = new Set<string>();
+  for (const [key, digest] of Object.entries(hashes)) {
+    const name = managedPathKey(key);
+    if (typeof digest !== 'string' || !isSha256Hex(digest) || paths.has(name)) return;
+    paths.add(name);
+  }
   for (const { key } of projectSections(gate)) {
     if (!keys.delete(key)) return;
   }
@@ -101,17 +113,15 @@ export function recordedInputs(hashes: Readonly<Record<string, string>>, gate: G
   for (const key of keys) {
     const planKey = key.endsWith('#plan');
     const path = planKey ? key.slice(0, -5) : key;
-    const directory = directoryOf(path);
-    const spec = TIER1_DIRECTORIES.find(item => item.directory === directory);
-    if (!spec || !spec.pattern.test(path.slice(spec.directory.length + 1))) return;
+    const category = categoryOf(path);
     const digest = hashes[key]!;
-    if (spec.category === 'features') {
+    if (category === 'features') {
       if (feature || (gate === 'gate1') !== planKey) return;
       feature = { path, digest };
     } else if (planKey) return;
-    else if (spec.category === 'questions') questions.set(path, digest);
-    else if (spec.category === 'incompleteness') incompleteness.set(path, digest);
-    else if (spec.category === 'exploratory' && gate !== 'gate1') charters.set(path, digest);
+    else if (category === 'questions') questions.set(path, digest);
+    else if (category === 'incompleteness') incompleteness.set(path, digest);
+    else if (category === 'exploratory' && gate !== 'gate1') charters.set(path, digest);
     else return;
   }
   if (feature) return { feature, questions, incompleteness, charters };
@@ -156,6 +166,19 @@ export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof
   const incompleteness = snapshot.incompleteness.filter(related);
   const charters = planOnly ? [] : snapshot.charters.filter(({ value }) =>
     value.feature === plan.featureId);
+  // パスをキーに変換する前に衝突を検出する。空のマップはどのゲートでも承認に使えない。
+  const seen = new Set<string>();
+  for (const [category, files] of [
+    ['features', [feature]], ['questions', questions], ['incompleteness', incompleteness], ['exploratory', charters],
+  ] as const) {
+    for (const file of files) {
+      const key = managedPathKey(file.path);
+      if (seen.has(key) || categoryOf(file.path) !== category) {
+        return { inputHashes: {}, questions, incompleteness, charters };
+      }
+      seen.add(key);
+    }
+  }
   const inputHashes: Record<string, string> = Object.assign(Object.create(null), {
     ...projectInputHashes(project, target),
     ...(planOnly ? { [path + '#plan']: planHash(plan) } : { [path]: sha256(bytes) }),

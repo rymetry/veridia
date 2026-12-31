@@ -28,12 +28,13 @@ export interface GatePlanEvaluation {
 
 export interface PriorPlans {
   readonly policies: PolicyHistory;
+  readonly foreignSessions: ReadonlyMap<string, string | null>;
   readonly artifactDuplicates: ReturnType<typeof decisionReferenceChecker>['duplicates'];
   readonly duplicates: readonly GateIssue[];
 }
 
 export function assessArtifacts(
-  current: Pick<FeatureInputs, 'questions' | 'incompleteness'>, at: number | string,
+  current: Pick<FeatureInputs, 'questions' | 'incompleteness'>, at: number | string, decidedAt?: string,
 ) {
   const issues: GateIssue[] = [];
   const acceptedRequirements = new Set<string>();
@@ -47,9 +48,10 @@ export function assessArtifacts(
   for (const entry of current.incompleteness) {
     if (entry.status === 'closed') continue;
     const { revisitAt } = entry;
-    const due = typeof at === 'number' ? isRevisitAtDue(revisitAt, at)
-      : compareTimestamps(isIsoDate(revisitAt) ? revisitAt + 'T00:00:00Z' : revisitAt, at) <= 0;
-    if (due) {
+    const decisionTime = typeof at === 'string' ? at : decidedAt;
+    const expiry = isIsoDate(revisitAt) ? revisitAt + 'T00:00:00Z' : revisitAt;
+    if ((typeof at === 'number' && isRevisitAtDue(revisitAt, at)) ||
+        (decisionTime !== undefined && compareTimestamps(expiry, decisionTime) <= 0)) {
       issues.push({ code: 'revisit_at_due', id: entry.id });
     } else if (entry.status === 'approved') {
       if (entry.scope === 'plan') {
@@ -71,34 +73,40 @@ type GateConditions = Omit<FeatureInputs, 'design'> & {
   readonly hashes?: Readonly<Record<string, string>>;
   readonly gate: GateKind;
   readonly at: number | string;
-  readonly missingCharters?: number;
-  readonly missingPlanWaivers?: boolean;
-  readonly missingDesignWaivers?: boolean;
+  readonly decidedAt?: string;
 };
 
-/** 履歴では、復元できない台帳やチャーターの内容を現行の資料で代用しない。 */
-export function assessGatePlan(input: GateConditions, history?: PriorPlans): GatePlanEvaluation {
+export function assessGatePlan(input: GateConditions, history: PriorPlans): GatePlanEvaluation {
+  const { evaluation, charterIssues, planWaivers, designWaivers } = inspectFeature(input, history);
+  return { ...evaluation, issues: [...evaluation.issues, ...charterIssues, ...planWaivers, ...designWaivers] };
+}
+
+/** 資料集合の全件が必要な診断だけを、機能や個別資料から確定する診断と分けて返す。 */
+export function inspectFeature(input: GateConditions, history?: PriorPlans) {
   const { gate, plan } = input;
   const { featureId, tailoring } = plan;
   const planOnly = gate === 'gate1' || !input.design;
-  const issues = checkFeatureReferences(input, planOnly, input.missingCharters);
+  const { issues, charterIssues } = checkFeatureReferences(input, planOnly, history?.foreignSessions);
+  const planWaivers: GateIssue[] = [];
+  const designWaivers: GateIssue[] = [];
+  const warnings: GateIssue[] = [];
+  const formalTargets: ApprovedTarget[] = [];
   if (input.hashes && !recordedInputs(input.hashes, gate)) issues.push({ code: 'traceability_bypass', id: featureId });
   for (const issue of history?.artifactDuplicates(input) ?? []) issues.push(issue);
   for (const issue of history?.duplicates ?? []) issues.push(issue);
-  const warnings: GateIssue[] = [];
   if (plan.requirements.length === 0) {
     issues.push({ code: 'feature_retired', id: featureId });
-    return {
-      issues, warnings, formalTargets: [], auditRequired: false, proofRequired: false,
+    const evaluation: GatePlanEvaluation = {
+      issues, warnings, formalTargets, auditRequired: false, proofRequired: false,
       combinedAllowed: false, defeaterRequirements: [],
     };
+    return { evaluation, charterIssues, planWaivers, designWaivers };
   }
 
-  const evidence = assessArtifacts(input, input.at);
+  const evidence = assessArtifacts(input, input.at, input.decidedAt);
   for (const issue of evidence.issues) issues.push(issue);
 
   const targets = plan.formalTargets ?? [];
-  const formalTargets: ApprovedTarget[] = [];
   if (tailoring === 'formal-critical' && targets.length === 0) {
     issues.push({ code: 'formal_target_missing', id: featureId });
   }
@@ -155,8 +163,8 @@ export function assessGatePlan(input: GateConditions, history?: PriorPlans): Gat
       }
     }
     for (const { id, risk } of plan.requirements) {
-      if (!input.missingPlanWaivers && risk.impact === 5 && !evidence.acceptedRequirements.has(id)) {
-        issues.push({ code: 'light_brief_waiver_missing', id });
+      if (risk.impact === 5 && !evidence.acceptedRequirements.has(id)) {
+        planWaivers.push({ code: 'light_brief_waiver_missing', id });
       }
     }
   }
@@ -168,13 +176,14 @@ export function assessGatePlan(input: GateConditions, history?: PriorPlans): Gat
       if (!challenged.has(id)) issues.push({ code: 'defeater_missing', id });
     }
     for (const { id, requirements: challengedIds, resolution } of defeaters) {
-      if (input.missingDesignWaivers || resolution || evidence.acceptedDefeaters.has(id)) continue;
+      if (resolution || evidence.acceptedDefeaters.has(id)) continue;
       const high = challengedIds.some((requirement) => defeaterRequirements.includes(requirement));
-      (high ? issues : warnings).push({ code: 'defeater_unresolved', id });
+      (high ? designWaivers : warnings).push({ code: 'defeater_unresolved', id });
     }
   }
-  return {
+  const evaluation: GatePlanEvaluation = {
     issues, warnings, formalTargets, combinedAllowed, defeaterRequirements,
     auditRequired: requiresAudit(governance), proofRequired: requiresProof(governance),
   };
+  return { evaluation, charterIssues, planWaivers, designWaivers };
 }

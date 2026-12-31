@@ -499,6 +499,13 @@ test('distinguishes malformed code paths from invalid patterns and an unknown en
 });
 
 test('reports partial saved and historical watch records without throwing', () => {
+  for (const baseline of ['legacy', 1, true, null]) {
+    const damaged = structuredClone(saved);
+    Object.assign(damaged, { baseline });
+    const check = () => reviewWatchPaths(watch, currentPaths, [], damaged);
+    expect(check).not.toThrow();
+    expect(check()).toStrictEqual(unknownPaths);
+  }
   for (const patch of [{ previousPaths: undefined }, { method: undefined }, { method: 'other' },
     { digest: undefined }, { currentPaths: null }, { previousPaths: 'bad' }]) {
     const partial = structuredClone(saved);
@@ -548,6 +555,9 @@ test('rejects dot segments formed by alternatives, including adjacent choices', 
   }
   const names = ['.opts', 'foo..bar', '..suffix', '...'];
   const selected = { ...watch, files: names.map(path => file(path, path)) };
+  for (const pattern of ['...', '{x,.}.@(x|.)']) {
+    expect(reviewWatchPaths(selected, [pattern])).toMatchObject({ ok: true, matches: ['...'] });
+  }
   expect(reviewWatchPaths(selected, ['{.,x}opts', 'foo@(..)bar', '@(..)suffix', '.{..,x}']))
     .toMatchObject({ ok: true, matches: [...names].sort() });
 });
@@ -558,6 +568,7 @@ test('checks saved timestamps against every prior design approval', () => {
     ...saved, baseline: { ...saved.baseline, previousPaths: oldPaths }, decidedAt,
   });
   for (const time of ['bad', '2026-01-31T23:59Z', '2026-02-01T09:00+09:00']) {
+    expect(() => checked(time)).not.toThrow();
     expect(checked(time)).toStrictEqual(unknownPaths);
   }
   expect(checked('2026-02-01T00:00:00.0001Z')).toMatchObject({ ok: true, matches: ['src/new.ts', 'src/old.ts'] });
@@ -571,6 +582,7 @@ test('requires a well formed recovery even with no readable legacy patterns', ()
     { reconfirmedDecisionIds: id }, { reconfirmedDecisionIds: null }, { reconfirmedDecisionIds: undefined }]) {
     const recovery = { previousPaths: oldPaths, reconfirmedDecisionIds: [id] };
     Object.assign(recovery, patch);
+    expect(() => reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).not.toThrow();
     expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).toStrictEqual(unknownPaths);
   }
   const recovery = { previousPaths: oldPaths, reconfirmedDecisionIds: [id] };

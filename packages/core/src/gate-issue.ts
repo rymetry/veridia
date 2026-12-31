@@ -1,3 +1,5 @@
+export type GateDecisionValidity = 'none' | 'unverified' | 'valid' | 'stale' | 'invalid';
+
 export const GATE_ISSUE_CODES = [
   'answer_hash_mismatch', 'operation_id_reused', 'open_question', 'revisit_at_due',
   'audit_findings', 'audit_inputs_changed', 'audit_missing', 'audit_invalid',

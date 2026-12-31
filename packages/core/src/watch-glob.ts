@@ -29,7 +29,6 @@ export function glob(pattern: string) {
   if (parts.at(-1) === '**') parts.push('*');
   const segments: Step[] = [];
   for (const part of parts) {
-    if (part === '.' || part === '..') return;
     if (part === '**') {
       segments.push(part);
       continue;
@@ -37,6 +36,8 @@ export function glob(pattern: string) {
     const chars: Step[] = [];
     const tokens = part.match(/\[[^\[\]\\]+\]|\{[^{}]*\}|@\([^()]*\)|[?*+!@]\(|./gsu);
     if (!tokens) return;
+    // 選択肢は空文字を許さないため、相対要素になり得るのは最大2トークン。
+    let singleDots = 0;
     const explicitDot = tokens[0]!.includes('.');
     for (const token of tokens) {
       if (token === '*') chars.push(token);
@@ -57,6 +58,8 @@ export function glob(pattern: string) {
           : token.startsWith('@(') ? token.slice(2, -1).split('|') : [token];
         if (token.startsWith('{') && choices.length < 2) return;
         if (token !== '(' && token !== ')' && choices.some((text) => !text || /[{}()\[\]\\*?]/.test(text))) return;
+        if (tokens.length === 1 && choices.includes('..')) return;
+        if (choices.includes('.')) singleDots++;
         const alternatives = choices.map((text) => [...text]);
         chars.push((_, i, next, name) => {
           for (const text of alternatives) {
@@ -65,6 +68,7 @@ export function glob(pattern: string) {
         });
       }
     }
+    if (tokens.length <= 2 && singleDots === tokens.length) return;
     segments.push((name, i, next) => {
       if (name.startsWith('.') && !explicitDot) return;
       if (accepts([...name], chars)) next.add(i + 1);

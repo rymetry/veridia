@@ -77,14 +77,22 @@ export function extractFeatureIds(
   };
 }
 
+export function consistentEnvelope({ requirements, risks }: RiskEnvelope): boolean {
+  const expected = new Set(requirements.map(riskIdFor));
+  const actual = new Set(risks);
+  return expected.size === actual.size && [...expected].every(risk => actual.has(risk));
+}
+
 export function checkFeatureReferences(
-  input: Omit<FeatureInputs, 'design'> & { design: FeatureDesign | undefined }, planOnly: boolean, missingCharters = 0,
-): GateIssue[] {
+  input: Omit<FeatureInputs, 'design'> & { design: FeatureDesign | undefined }, planOnly: boolean,
+  foreignSessions?: ReadonlyMap<string, string | null>,
+) {
   const { plan } = input;
   const archived = !plan.requirements.length;
   const design = planOnly ? undefined : input.design;
   const { definitions } = extractFeatureIds(plan, design, planOnly ? undefined : input.charters);
   const issues: GateIssue[] = [];
+  const charterIssues: GateIssue[] = [];
   const seen = new Set<string>();
   const byId = new Map<string, FeatureDefinition>();
   function register(id: string) {
@@ -94,6 +102,7 @@ export function checkFeatureReferences(
   }
   for (const definition of definitions) {
     const { id } = definition;
+    if (design && foreignSessions?.has(normalizeId(id))) issues.push({ code: 'duplicate_id', id });
     register(id);
     if (!byId.has(id)) byId.set(id, definition);
   }
@@ -114,8 +123,7 @@ export function checkFeatureReferences(
     check(entry.requirements, entry.status === 'closed');
     if (design) check(entry.defeaters, entry.status === 'closed');
   }
-  if (!design) return issues;
-  for (const defeater of design.defeaters ?? []) {
+  for (const defeater of design?.defeaters ?? []) {
     check(defeater.requirements, archived || defeater.resolution === 'resolved_by_spec_update');
   }
 
@@ -124,11 +132,13 @@ export function checkFeatureReferences(
     check(requirements, archived);
     check(risks, archived);
     if (issues.length !== before) return;
-    const expected = new Set(requirements.map(riskIdFor));
-    const actual = new Set(risks);
-    if (expected.size !== actual.size || [...expected].some((risk) => !actual.has(risk))) {
+    if (!consistentEnvelope({ id, requirements, risks })) {
       issues.push({ code: 'traceability_bypass', id });
     }
+  }
+  if (!design) {
+    for (const charter of input.charters) envelope(charter);
+    return { issues, charterIssues };
   }
   const inline = new Set(Object.keys(design.exploratoryCharters ?? {}));
   const external = new Set<string>();
@@ -138,7 +148,13 @@ export function checkFeatureReferences(
       const id = mode.externalCharter;
       external.add(id);
       // 外部ファイルを復元できなくても、機能内の宣言と同名の ID は判別できる。
-      if (!missingCharters || seen.has(normalizeId(id))) check([id], archived);
+      const key = normalizeId(id);
+      if (seen.has(key)) check([id], archived);
+      else {
+        const foreign = foreignSessions?.get(key);
+        const code = foreign === null ? 'duplicate_id' : foreign === id ? 'foreign_reference' : 'undefined_reference';
+        charterIssues.push({ code, id });
+      }
       if (byId.get(id)?.kind === 'inlineSession') issues.push({ code: 'traceability_bypass', id });
       continue;
     }
@@ -151,22 +167,25 @@ export function checkFeatureReferences(
       issues.push({ code: 'design_model_missing', id });
     }
   }
-  if (missingCharters && external.size !== input.charters.length + missingCharters) {
-    issues.push({ code: 'traceability_bypass' });
-  }
   if (design.structuredModel && !structured) {
     issues.push({ code: 'undeclared_design_model', id: plan.featureId });
   }
   for (const id of inline) issues.push({ code: 'undeclared_design_model', id });
   for (const charter of input.charters) {
-    if (!external.has(charter.id)) issues.push({ code: 'undeclared_design_model', id: charter.id });
+    if (!external.has(charter.id)) charterIssues.push({ code: 'undeclared_design_model', id: charter.id });
     envelope(charter);
   }
-  return issues;
+  return { issues, charterIssues };
 }
 
-export function decisionReferenceChecker({ plan, design, questions, incompleteness }: FeatureInputs) {
+export function decisionReferenceChecker({ plan, design, questions, incompleteness, charters }: FeatureInputs) {
   // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
+  const foreignSessions = new Map<string, string | null>();
+  for (const { id, feature } of charters) {
+    if (feature === plan.featureId) continue;
+    const key = normalizeId(id);
+    foreignSessions.set(key, foreignSessions.has(key) ? null : id);
+  }
   const owners = new Map<string, Pick<QuestionRecord, 'id' | 'feature'> | null>();
   function define(id: string, feature: string) {
     const key = normalizeId(id);
@@ -203,5 +222,5 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
     check('defeater', record.defeaters);
     return issues;
   }
-  return { references, duplicates };
+  return { references, duplicates, foreignSessions };
 }

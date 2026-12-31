@@ -246,3 +246,16 @@ test('only binds the external session owned by the assessed feature', () => {
   expect(assess(fields, [foreign])).toStrictEqual([{ code: 'foreign_reference', id: charter.id }]);
   expect(assess(fields, [{ ...foreign, id: 'SES-OUT' }])).toStrictEqual([{ code: 'undefined_reference', id: charter.id }]);
 });
+
+test('reports ambiguous foreign session references independently of file order', () => {
+  const first = { ...charter, feature: 'FEAT-first' };
+  const second = { ...charter, feature: 'FEAT-second', id: 'SES-OUT' };
+  const duplicate = [{ code: 'duplicate_id', id: charter.id }];
+  for (const charters of [[first, second], [second, first]]) {
+    expect(assess({ designModes: [external] }, charters)).toStrictEqual(duplicate);
+    expect(assess({ retired: { sessions: [charter.id] } }, charters)).toStrictEqual(duplicate);
+    const body = { ...inline, id: charter.id };
+    expect(assess({ designModes: [body], exploratoryCharters: { [body.id]: {} } }, charters)).toStrictEqual(duplicate);
+    expect(assess({}, charters)).toStrictEqual([]);
+  }
+});

@@ -1,4 +1,7 @@
-import { isIsoTimestampWithTimezone, isSha256Hex, isValidDecisionIdForGate, normalizeId, type DecisionBaseline, type WatchBaseline } from '@veridia/schema';
+import {
+  compareTimestamps, isIsoTimestampWithTimezone, isNonBlankString, isSha256Hex, isValidDecisionIdForGate,
+  normalizeId, type DecisionBaseline, type WatchBaseline,
+} from '@veridia/schema';
 import { decisionRounds } from './decision-rounds.ts';
 import { canonicalJson, sha256, type SourceFile } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
@@ -14,7 +17,7 @@ export type WatchEnvironment =
       readonly previousPaths: readonly string[] | 'new' | 'unknown';
     };
 
-type Scope = Pick<WatchBaseline, 'previousPaths' | 'reconfirmedDecisionIds'>;
+export type WatchScope = Pick<WatchBaseline, 'previousPaths' | 'reconfirmedDecisionIds'>;
 
 export type WatchSnapshot = {
   readonly environment: WatchEnvironment;
@@ -23,7 +26,7 @@ export type WatchSnapshot = {
   /** リポジトリ相対の一覧を渡す場合の、ワークスペースまでの接頭辞（例 pkg/）。 */
   readonly workspacePrefix?: string;
   /** 復元できない範囲を明示的に再確認する新規決裁だけで指定する。 */
-  readonly recovery?: Required<Scope>;
+  readonly recovery?: Required<WatchScope>;
 };
 
 export type WatchReview =
@@ -49,11 +52,22 @@ function isDesignId(id: string) {
   return typeof id === 'string' && (isValidDecisionIdForGate(id, 'gate2') || isValidDecisionIdForGate(id, 'gate1+2'));
 }
 
+function validPatterns(paths: readonly string[] | undefined): paths is readonly string[] {
+  // every は疎な配列の空き要素を飛ばすため、欠落も検査できる配列にする。
+  return Array.isArray(paths) && Array.from(paths).every(path => typeof path === 'string' && isNonBlankString(path));
+}
+
+function validRecovery(paths: readonly string[], ids: readonly string[]): boolean {
+  return paths.length > 0 && Array.isArray(ids) && ids.length > 0 && Array.from(ids).every(isDesignId) &&
+    new Set(ids.map(normalizeId)).size === ids.length;
+}
+
 export function isWatchBaseline(value: DecisionBaseline | undefined): value is WatchBaseline {
-  return Array.isArray(value?.previousPaths) && Array.isArray(value.currentPaths) &&
-    (value.method === 'raw' || value.method === 'git') && isSha256Hex(value.digest) &&
-    (value.reconfirmedDecisionIds === undefined ||
-      (Array.isArray(value.reconfirmedDecisionIds) && value.reconfirmedDecisionIds.every(isDesignId)));
+  if (!value || typeof value !== 'object' || 'commit' in value) return false;
+  const { previousPaths, currentPaths, method, digest, reconfirmedDecisionIds } = value;
+  return validPatterns(previousPaths) && validPatterns(currentPaths) && currentPaths.length > 0 &&
+    (method === 'raw' || method === 'git') && typeof digest === 'string' && isSha256Hex(digest) &&
+    (reconfirmedDecisionIds === undefined || validRecovery(previousPaths, reconfirmedDecisionIds));
 }
 
 export type WatchHistory = {
@@ -66,7 +80,7 @@ export function emptyWatchHistory(): WatchHistory {
   return { confirmed: false, paths: [], unknown: [] };
 }
 
-function continuous(history: WatchHistory, { previousPaths, reconfirmedDecisionIds }: Scope): boolean {
+function continuous(history: WatchHistory, { previousPaths, reconfirmedDecisionIds }: WatchScope): boolean {
   if (history === 'unrecoverable') return false;
   const { paths, unknown } = history;
   if (!unknown.length) {
@@ -76,7 +90,7 @@ function continuous(history: WatchHistory, { previousPaths, reconfirmedDecisionI
   }
   return reconfirmedDecisionIds !== undefined &&
     canonicalJson([...reconfirmedDecisionIds].sort()) === canonicalJson(unknown) &&
-    previousPaths.length > 0 && paths.every((path) => previousPaths.includes(path));
+    paths.every((path) => previousPaths.includes(path));
 }
 
 export function advanceWatch(
@@ -91,7 +105,7 @@ export function advanceWatch(
     // 方式や識別値を復元できなくても、読める旧・新の範囲は再確認の対象に残す。
     const all = [baseline?.previousPaths, baseline?.currentPaths].filter(Array.isArray).flat();
     const readable = all.filter(glob);
-    if (isWatchBaseline(baseline) && baseline.currentPaths.length &&
+    if (isWatchBaseline(baseline) &&
         readable.length === all.length && continuous(history, baseline)) {
       if (!blocked) return { confirmed: true, paths: baseline.currentPaths, unknown: [] };
       for (const path of all) paths.add(path);
@@ -104,7 +118,7 @@ export function advanceWatch(
   return { confirmed: history.confirmed, paths: [...paths].sort(), unknown: [...unknown].sort() };
 }
 
-function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): Scope | undefined {
+function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): WatchScope | undefined {
   if (history === 'unrecoverable') return;
   let paths = history.paths;
   if (!history.confirmed && environment.kind === 'git' && environment.previousPaths !== 'new') {
@@ -112,8 +126,10 @@ function previousScope({ recovery, environment }: WatchSnapshot, history: WatchH
     if (fromGit === 'unknown' || !fromGit.length) return;
     paths = [...new Set([...paths, ...fromGit])];
   }
-  if (recovery) {
-    if (!continuous({ ...history, paths }, recovery)) return;
+  if (recovery !== undefined) {
+    if (!recovery || !validPatterns(recovery.previousPaths) ||
+        !validRecovery(recovery.previousPaths, recovery.reconfirmedDecisionIds) ||
+        !continuous({ ...history, paths }, recovery)) return;
     return { previousPaths: recovery.previousPaths, reconfirmedDecisionIds: history.unknown };
   }
   if (history.unknown.length) return;
@@ -141,6 +157,8 @@ export function reviewWatchPaths(
   saved?: Approval,
 ): WatchReview {
   if (snapshot.environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
+  const savedAt = saved?.decidedAt;
+  if (savedAt !== undefined && !isIsoTimestampWithTimezone(savedAt)) return { ok: false, reason: 'paths_unknown' };
   const ids = new Set<string>();
   for (const { id } of saved ? [...previous, saved] : previous) {
     if (id === undefined) continue;
@@ -154,7 +172,8 @@ export function reviewWatchPaths(
     history = advanceWatch(history, previous, previous.length > 1);
   } else {
     if (!previous.every((item): item is DatedApproval =>
-      item.decidedAt !== undefined && isIsoTimestampWithTimezone(item.decidedAt)
+      item.decidedAt !== undefined && isIsoTimestampWithTimezone(item.decidedAt) &&
+      (savedAt === undefined || compareTimestamps(item.decidedAt, savedAt) < 0)
     )) return { ok: false, reason: 'paths_unknown' };
     for (const round of decisionRounds(previous)) history = advanceWatch(history, round, round.length > 1);
   }
@@ -197,7 +216,7 @@ export function checkMonitoring(
 function measure(
   snapshot: WatchSnapshot,
   currentPaths: readonly string[],
-  previous: Scope | undefined,
+  previous: WatchScope | undefined,
 ): WatchReview {
   const { environment, files, workspacePrefix = '' } = snapshot;
   if (environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };

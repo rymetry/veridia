@@ -5,9 +5,8 @@ import {
   type GateKind,
   type ProofIdentity,
 } from '@veridia/schema';
-import type { GateDecisionValidity } from './check-workspace.ts';
 import { canonicalJson, selectGateInputs, type GateInputs, type SelectedGateInputs } from './gate-inputs.ts';
-import type { GateIssue } from './gate-issue.ts';
+import type { GateDecisionValidity, GateIssue } from './gate-issue.ts';
 import { checkGateTime } from './gate-plan.ts';
 import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
 import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDecisions, type Slot } from './decision-history.ts';
@@ -52,11 +51,12 @@ function assess(
   prior: PriorDecisions,
   evidence: ReturnType<typeof readAudit>,
   selected: SelectedGateInputs,
+  decidedAt?: string,
 ) {
   const { plan, design } = snapshot.feature;
   const { questions, incompleteness, charters } = selected;
   const evaluation = assessGatePlan({
-    plan, design, gate, at: nowMs, hashes: selected.inputHashes,
+    plan, design, gate, at: nowMs, decidedAt, hashes: selected.inputHashes,
     questions: questions.map((q) => q.value),
     incompleteness: incompleteness.map((inc) => inc.value),
     charters: charters.map((charter) => charter.value),
@@ -73,10 +73,17 @@ function assess(
 
 function appendReferences(issues: GateIssue[], references: readonly GateIssue[]) {
   const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
-  const reported = new Set(issues.map(key));
+  // 計画と決裁の二経路で同じ参照を検査した分だけ相殺し、別の欄の参照は残す。
+  const reported = new Map<string, number>();
+  for (const issue of issues) {
+    const id = key(issue);
+    reported.set(id, (reported.get(id) ?? 0) + 1);
+  }
   for (const issue of references) {
-    if (reported.has(key(issue))) continue;
-    issues.push(issue);
+    const id = key(issue);
+    const count = reported.get(id);
+    if (count) reported.set(id, count - 1);
+    else issues.push(issue);
   }
   return issues;
 }
@@ -93,7 +100,7 @@ function latest(
   }
   const { gate } = decision;
   const selected = selectGateInputs(snapshot, gate);
-  const { issues, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected);
+  const { issues, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
   if (canonicalJson(decision.inputHashes) !== canonicalJson(selected.inputHashes)) {
     if (audit && !issues.some(({ code }) => code === 'audit_inputs_changed')) issues.push({ code: 'audit_inputs_changed' });
     issues.push({ code: 'inputs_changed' });

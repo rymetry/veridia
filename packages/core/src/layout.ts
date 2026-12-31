@@ -16,6 +16,20 @@ export const ARTIFACT_EXAMPLES = {
 export type ArtifactDirectory = keyof typeof ARTIFACT_EXAMPLES;
 export const ARTIFACT_DIRECTORIES = Object.keys(ARTIFACT_EXAMPLES) as ArtifactDirectory[];
 
+// カテゴリの順序は識別子が重複したときに優先する定義を決める。
+export const TIER1_DIRECTORIES = [
+  { category: 'features', directory: 'qa/features', pattern: /\.yaml$/ },
+  { category: 'exploratory', directory: 'qa/exploratory', pattern: /\.md$/ },
+  { category: 'questions', directory: 'qa/questions', pattern: /^Q-.*\.yaml$/ },
+  { category: 'incompleteness', directory: 'qa/incompleteness', pattern: /^INC-.*\.yaml$/ },
+  { category: 'decisions', directory: 'qa/decisions', pattern: /^GATE.*\.yaml$/ },
+  { category: 'defects', directory: 'qa/defects', pattern: /^BUG-.*\.yaml$/ },
+] as const satisfies readonly { category: string; directory: ArtifactDirectory; pattern: RegExp }[];
+
+export function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** init が作るディレクトリ。親から並べる。 */
 export const STANDARD_DIRECTORIES: readonly string[] = [
   'qa',

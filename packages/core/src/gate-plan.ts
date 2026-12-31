@@ -14,6 +14,12 @@ export interface GatePlanInput extends FeatureInputs {
   readonly nowMs: number;
 }
 
+export interface GatePlanSnapshot extends GateInputs {
+  readonly decisions: readonly DecisionRecord[];
+  readonly gate: GateKind;
+  readonly nowMs: number;
+}
+
 export function checkGateTime(nowMs: number): void {
   if (!Number.isSafeInteger(nowMs)) throw new RangeError('基準時刻が不正です');
 }
@@ -24,7 +30,7 @@ export function checkGateTime(nowMs: number): void {
  * チャーターの生バイトとの一致を判定できず、現行の内容で当時の判断を代用しない。
  */
 export function evaluateGatePlan(
-  request: GatePlanInput | (GateInputs & { decisions: readonly DecisionRecord[]; gate: GateKind; nowMs: number }),
+  request: GatePlanInput | GatePlanSnapshot,
 ): GatePlanEvaluation {
   const { gate, nowMs } = request;
   checkGateTime(nowMs);
@@ -34,10 +40,10 @@ export function evaluateGatePlan(
     : decisionHistory(request.decisionHistory ?? [], input);
   const planOnly = gate === 'gate1';
   return assessGatePlan({
-    ...input, gate, at: nowMs,
+    plan: input.plan, design: input.design, gate, at: nowMs,
     hashes: 'feature' in request ? selectGateInputs(request, gate).inputHashes : undefined,
     questions: input.questions.filter(q => belongsToGate(q, featureId, planOnly)),
     incompleteness: input.incompleteness.filter(inc => belongsToGate(inc, featureId, planOnly)),
-    charters: input.charters.filter(c => c.feature === featureId),
+    charters: planOnly ? [] : input.charters.filter(c => c.feature === featureId),
   }, prior);
 }

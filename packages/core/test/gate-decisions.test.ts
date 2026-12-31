@@ -1345,7 +1345,7 @@ test('marks a malformed saved reconfirmation as unreadable, even if only one ID 
   const record = approval(input, 'gate1+2', 1);
   for (const ids of [['GATE2-old', 'GATE1-plan'], 'GATE12-old']) {
     const invalid = structuredClone(record);
-    Object.assign(invalid.baseline!, { reconfirmedDecisionIds: ids });
+    Object.assign(invalid.baseline!, { previousPaths: ['src/**'], reconfirmedDecisionIds: ids });
     const read = () => evaluateGateDecisions({ ...input, decisions: [invalid] }, now).gate2;
     expect(read).not.toThrow();
     expect(read().monitoring).toStrictEqual({ comparison: 'unknown', definition: 'unknown' });
@@ -1517,6 +1517,8 @@ test('requires distinct matching inputs for explicit references even when counts
   const removed = { ...record.inputHashes, [q.path]: hash('編集前の質問'), [inc.path]: hash('編集前の台帳') };
   expect(files({ ...record, inputHashes: removed, questions: [nextQ.id], incompleteness: [nextInc.id] }))
     .toStrictEqual(['src/a.ts']);
+  expect(files({ ...record, inputHashes: removed, questions: [q.value.id, nextQ.id] })).toStrictEqual(allFiles);
+  expect(files({ ...record, inputHashes: removed, incompleteness: [nextInc.id, inc.value.id] })).toStrictEqual(allFiles);
 });
 
 test('only accepts ledger inputs owned by the feature in the correct current and past scope', () => {
@@ -1747,6 +1749,8 @@ test('checks recovered charter envelopes and retired requirements even after des
     const item = approval(s, 'gate2', 3);
     const feature = { ...s.feature, bytes: Buffer.concat([s.feature.bytes, Buffer.from(' ')]) };
     expect(reviewedPaths({ ...s, feature, decisions: [...s.decisions, item] }, 'gate2').matches).toStrictEqual(expected);
+    const retired = withFeature(s, { designModes: [], retired: { requirements: ['REQ-old'], sessions: ['SES-out'] } });
+    expect(reviewedPaths({ ...retired, decisions: [...s.decisions, item] }, 'gate2').matches).toStrictEqual(expected);
   }
 });
 
@@ -1805,7 +1809,35 @@ test('rejects cross-kind digest reuse outside the recorded gate and invalid hash
   expect(assess(inc.path, hash('消失した版'))).toStrictEqual([record.id]);
   for (const key of [inc.path, 'qa/project.yaml#schemaVersion', s.feature.path + '#plan']) {
     expect(assess(key, 'bad')).toStrictEqual(blocked);
+    // 文字列への暗黙変換で16進64桁に見えても、配列は識別値として使えない。
+    const malformed = structuredClone(record);
+    Object.assign(malformed.inputHashes, { [key]: [hash('旧版')] });
+    const review = reviewGate({ ...s, decisions: [a, malformed] }, now, 'gate1');
+    expect(review.previousPlans.map(item => item.id)).toStrictEqual(blocked);
   }
+});
+
+test('distinguishes raw file identities from normalized section hashes in history', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const s = { ...watched(['src/a.ts']), decisions: [broad] };
+  const saved = approval(s, 'gate1+2', 2);
+  const c = session();
+  const scope = (patch: Record<string, string>) => {
+    const record = { ...saved, inputHashes: { ...saved.inputHashes, ...patch } };
+    return reviewedPaths({ ...s, charters: [c], decisions: [broad, record] }).matches;
+  };
+  expect(scope({ [s.feature.path]: hash(c.bytes) })).toStrictEqual(allFiles);
+  const paths = [s.feature.path, c.path, 'qa/questions/Q-any.yaml', 'qa/incompleteness/INC-any.yaml'];
+  for (const [index, key] of paths.entries()) {
+    for (const other of paths.slice(index + 1)) {
+      expect(scope({ [key]: hash('旧版'), [other]: hash('旧版') })).toStrictEqual(allFiles);
+    }
+  }
+  expect(scope({ 'qa/project.yaml#commonAssumptions': hash(c.bytes) })).toStrictEqual(['src/a.ts']);
+  const g1 = approval(s, 'gate1', 2);
+  const inputHashes = { ...g1.inputHashes, [s.feature.path + '#plan']: hash(c.bytes) };
+  expect(reviewGate({ ...s, charters: [c], decisions: [broad, { ...g1, inputHashes }] }, now, 'gate1')
+    .previousPlans.map(item => item.id)).toStrictEqual([g1.id]);
 });
 
 test('keeps feature-only checks when recorded waivers and charters cannot be recovered', () => {
@@ -1836,6 +1868,34 @@ test('rejects duplicate, case-colliding and miscategorized inputs before binding
       expect(both(s, approval(s, gate, 1)).issues).toStrictEqual(issues);
     }
   }
+});
+
+test('rejects paths from the wrong category even when the path alone is a valid gate input', () => {
+  const expected = [{ code: 'traceability_bypass', id: plan.featureId }];
+  const path = 'qa/questions/Q-fake.yaml';
+  const q = { ...file('qa/exploratory/q.md', JSON.stringify(question)), value: question };
+  const c = { ...session(), path };
+  const feature = { ...snapshot.feature, path };
+  for (const s of [{ ...snapshot, feature }, { ...snapshot, questions: [q] },
+    withFeature({ ...snapshot, charters: [c] }, { designModes: [externalMode] })]) {
+    const review = reviewGate(s, now, 'gate1+2');
+    expect(review.issues).toStrictEqual(expected);
+    expect(review.inputHashes).toStrictEqual({});
+    expect(both(s, approval(s, 'gate1+2', 1)).issues).toStrictEqual(expected);
+  }
+});
+
+test('keeps recorded collisions and unrecognized inputs from shrinking the monitored scope', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const s = { ...watched(['src/a.ts']), decisions: [a] };
+  const b = approval(s, 'gate1+2', 2);
+  const paths = (key: string) => {
+    const inputHashes = { ...b.inputHashes, 'qa/questions/Q-old.yaml': hash('質問1'), [key]: hash('質問2') };
+    return reviewedPaths({ ...s, decisions: [a, { ...b, inputHashes }] }).matches;
+  };
+  expect(paths('qa/questions/Q-OLD.yaml')).toStrictEqual(allFiles);
+  expect(paths('qa/decisions/GATE2-fake.yaml')).toStrictEqual(allFiles);
+  expect(paths('qa/questions/Q-other.yaml')).toStrictEqual(['src/a.ts']);
 });
 
 test('checks both clocks inclusive at the decision instant and retains sub-millisecond precision', () => {
@@ -1883,6 +1943,9 @@ test('treats malformed saved baseline fields as unknown on both monitoring axes'
     { commit: 'legacy' }, { currentPaths: [] }, { currentPaths: [1] }, { previousPaths: [1] },
     { previousPaths: [' '] }, { currentPaths: [' '] }, { digest: [hash('旧')] },
     { reconfirmedDecisionIds: [] }, { reconfirmedDecisionIds: ['GATE2-one'] },
+    { previousPaths: ['src/**'], reconfirmedDecisionIds: [] },
+    { previousPaths: Array<string>(1) }, { currentPaths: Array<string>(1) },
+    { previousPaths: ['src/**'], reconfirmedDecisionIds: Array<string>(1) },
     { previousPaths: ['src/**'], reconfirmedDecisionIds: ['GATE2-one', 'GATE2-ONE'] },
   ]) {
     const invalid = structuredClone(item);

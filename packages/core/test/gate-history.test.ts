@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  parseDecision, parseDesign, parsePlan, type DecisionRecord, type Parsed,
+  parseDecision, parseDesign, parsePlan, type ApprovedTarget, type DecisionRecord, type Parsed,
 } from '@veridia/schema';
 import {
   evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot,
@@ -24,7 +24,7 @@ const review = {
 // キーを正規化順に書き、判定関数を経由せずに期待する計画ハッシュを組み立てる。
 function stage(
   index: number,
-  targets: readonly (typeof target | typeof weaker)[],
+  targets: readonly ApprovedTarget[],
   policyReview?: DecisionRecord['policyReview'],
 ) {
   const raw = {
