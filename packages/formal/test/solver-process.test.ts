@@ -552,13 +552,14 @@ test('decodes split UTF-8 and split markers without accepting unframed data', as
 });
 
 test('returns the exact payload when a long line and CRLF marker span many chunks', async () => {
-  const marker = 'nonce:0:value';
+  const marker = 'nonce:0:value.0.1';
+  const exitMarker = 'nonce:exit.*+?^$()[]{}|\\';
   const result = runSolverProcess({
     ...options, executable: options.solver.location, args: [],
-    exit: { frame: 'exit\n', marker: 'nonce:exit' },
+    exit: { frame: 'exit\n', marker: exitMarker },
   }, (transport) => transport.exchange('query\n', marker));
   child.emit('spawn');
-  const payload = '値' + 'a'.repeat(128 * 1024) + marker + '\r\n末尾\r\n';
+  const payload = '値' + 'a'.repeat(128 * 1024) + marker + '\r\nnonce:0:value.0x1\r\n末尾\r\n';
   const bytes = Buffer.from(payload + marker + '\r');
   for (let i = 0; i < bytes.length; i += 4096) {
     child.stdout.emit('data', bytes.subarray(i, i + 4096));
@@ -566,7 +567,7 @@ test('returns the exact payload when a long line and CRLF marker span many chunk
   child.send('\n');
   await flush();
   expect(child.input).toStrictEqual(['query\n', 'exit\n']);
-  child.send('nonce:exit\n');
+  child.send(exitMarker + '\n');
   child.stdout.emit('end');
   child.exit();
   child.close();
@@ -885,4 +886,23 @@ test.each([
     status: 'solver_error', reason: 'nonzero_exit', phase: 'shutdown',
   });
   expect(child.kill).not.toHaveBeenCalled();
+});
+
+test.each([new SyntaxError('getter'), new TypeError('getter')])(
+  'propagates unexpected query access errors after reaping the child: %s', async (cause) => {
+    const result = runQueryBatch(options, [{ id: 'access', get script(): string { throw cause; } }]);
+    const rejected = result.catch((error: unknown) => error);
+    await child.greet();
+    expect(await settled(rejected)).toBe(cause);
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+  },
+);
+
+test('treats malformed input as a protocol error even before the first query write', async () => {
+  const result = runQueryBatch(options, [{ id: 'invalid', script: '(assert true' }]);
+  await child.greet();
+  expect(await settled(result)).toMatchObject({
+    status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+  });
+  expect(child.input).toStrictEqual([]);
 });

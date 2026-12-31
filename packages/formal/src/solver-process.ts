@@ -47,7 +47,8 @@ async function waitFor(event: Promise<void>): Promise<void> {
 }
 
 function readFrame(marker: string, accept: (text: string) => void) {
-  const pattern = new RegExp(`\\n${marker}\\r?\\n`);
+  const escaped = marker.replace(/[.*+?^${()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`\\n${escaped}\\r?\\n`);
   const overlap = ('\n' + marker + '\r').length;
   const initialLineBreak = '\n';
   let markerSuffix = initialLineBreak;

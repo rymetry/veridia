@@ -52,3 +52,10 @@ test('does not acknowledge exit when releasing the context fails', async () => {
   expect(child.status).toBe(1);
   expect(child.stdout).not.toContain('done');
 });
+
+test.each(['', 'not json\n{"op":"exit","marker":"done"}\n'])('fails before exit on input %j', async (input) => {
+  const child = await run('incomplete.mjs', 'export const init = () => ({ Z3, em });',
+    '{"op":"handshake","marker":"hello"}\n' + input);
+  expect(child.status).toBe(1);
+  expect(child.stdout).toBe('config 1\n[2,"(get-info :name)\\n(get-info :version)"]\nhello\n');
+});

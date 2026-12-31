@@ -1,3 +1,5 @@
+import type { SolverErrorReason } from '@veridia/formal';
+
 export type ErrorCode =
   | 'USAGE'
   | 'WORKSPACE_CONFLICT'
@@ -10,7 +12,7 @@ export type ErrorDetails = {
   readonly variable?: string;
   readonly externalPath?: string;
   readonly solverStatus?: 'solver_timeout' | 'solver_unknown' | 'solver_error';
-  readonly solverErrorReason?: string;
+  readonly solverErrorReason?: SolverErrorReason;
   readonly timeoutMs?: number;
   /** 失敗の原因になったもの。ワークスペースからの相対パス。 */
   readonly path?: string;

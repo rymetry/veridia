@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { expect, test, vi } from 'vitest';
@@ -10,6 +11,8 @@ import { OperationError } from '@veridia/core';
 import type { Command, CliContext } from '../src/command.ts';
 import { createCli, runCli } from '../src/run-cli.ts';
 import { contextFor, emptyWorkspace, parseLine, repository } from './streams.ts';
+
+vi.mock('node:child_process', { spy: true });
 
 async function run(cwd: string, ...argv: string[]) {
   const context = contextFor(cwd);
@@ -786,20 +789,14 @@ test('does not install into the default cache under QA or a conflicting workspac
   expect(await readFile(file, 'utf8')).toBe('untouched');
 });
 
-test('reports invalid settings, a missing home and explicit solver timeouts separately', async () => {
+test('reports invalid settings and a missing home separately', async () => {
   const cwd = await emptyWorkspace();
   for (const [env, code, details] of [
     [{ VERIDIA_SOLVER_INSTALL: 'no' }, 'SOLVER_CONFIG_INVALID', { variable: 'VERIDIA_SOLVER_INSTALL' }],
     [{}, 'SOLVER_SETUP_FAILED', {}],
-    [
-      { VERIDIA_Z3_PATH: process.execPath, VERIDIA_SOLVER_TIMEOUT_MS: '1' },
-      'SOLVER_CONFIG_INVALID',
-      { variable: 'VERIDIA_Z3_PATH', externalPath: process.execPath, solverStatus: 'solver_timeout', timeoutMs: 1 },
-    ],
   ] as const) {
     const context = contextFor(cwd);
-    const result = runCli(['setup-solver', '--json'], { ...context, env: { TMPDIR: cwd, ...env } });
-    const exit = await expectSolverExit(result, 1);
+    const exit = await runCli(['setup-solver', '--json'], { ...context, env: { TMPDIR: cwd, ...env } });
     expect(exit).toBe(3);
     expect(parseLine(context.stdout.text)).toEqual({
       ok: false, command: 'setup-solver', error: { code, message: expect.stringMatching(/./), details },
@@ -807,6 +804,68 @@ test('reports invalid settings, a missing home and explicit solver timeouts sepa
     expect(await readdir(cwd)).toEqual([]);
   }
 });
+
+test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as const)(
+  'preserves existing tier files when setup fails: %s', async (mode) => {
+    const cwd = await emptyWorkspace();
+    const qa = join(cwd, 'qa');
+    await mkdir(join(qa, 'generated'), { recursive: true });
+    const project = join(qa, 'project.yaml');
+    const proof = join(qa, 'generated/proof.json');
+    await writeFile(project, 'schemaVersion: 1\n');
+    await writeFile(proof, '{"previous":true}\n');
+    const timeoutMs = mode === 'invalid-reply' ? 10_000 : 50;
+    const env: Record<string, string | undefined> = {
+      TMPDIR: cwd, SystemRoot: process.env.SystemRoot,
+      VERIDIA_SOLVER_INSTALL: '0', VERIDIA_SOLVER_TIMEOUT_MS: String(timeoutMs),
+    };
+    if (mode === 'path-timeout') {
+      env.PATH = cwd;
+      await writeFile(join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3'), '', { mode: 0o755 });
+    } else if (mode !== 'missing') {
+      env.VERIDIA_Z3_PATH = process.execPath;
+    }
+    const cp = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const stub = String.raw`
+      const lines = require('node:readline').createInterface({ input: process.stdin });
+      lines.on('line', (line) => {
+        if (process.argv[1] !== 'invalid-reply') return;
+        const marker = line.match(/^\(echo "([^"]+)"\)$/)?.[1];
+        if (!marker) return;
+        const text = marker.endsWith(':handshake') ? '(:name "Z3")\n(:version "4")' : 'invalid';
+        process.stdout.write(text + '\n' + marker + '\n');
+      });
+    `;
+    if (mode !== 'missing') {
+      vi.mocked(spawn).mockImplementationOnce((_file, _args, opts) =>
+        cp.spawn(process.execPath, ['-e', stub, mode], opts));
+    }
+    const context = contextFor(cwd);
+    const result = runCli(['setup-solver', '--json'], { ...context, env });
+    const exit = await expectSolverExit(result, timeoutMs);
+    const output = parseLine(context.stdout.text);
+    expect(exit).toBe(mode === 'explicit-timeout' ? 3 : 1);
+    if (mode === 'explicit-timeout') {
+      expect(output).toEqual({
+        ok: false, command: 'setup-solver', error: {
+          code: 'SOLVER_CONFIG_INVALID', message: expect.stringMatching(/./),
+          details: { variable: 'VERIDIA_Z3_PATH', externalPath: process.execPath, solverStatus: 'solver_timeout', timeoutMs },
+        },
+      });
+    } else {
+      const expected = mode === 'invalid-reply'
+        ? { status: 'solver_error', solver: { source: 'env', version: '4' }, smoke: { passed: false, reason: 'protocol_error' } }
+        : mode === 'path-timeout'
+          ? { status: 'solver_timeout', solver: { source: 'path' }, smoke: { passed: false, timeoutMs } }
+          : { status: 'solver_not_found', solver: null };
+      expect(output).toMatchObject({ ok: false, command: 'setup-solver', data: expected });
+    }
+    expect(await readFile(project, 'utf8')).toBe('schemaVersion: 1\n');
+    expect(await readFile(proof, 'utf8')).toBe('{"previous":true}\n');
+    expect((await readdir(qa)).sort()).toStrictEqual(['generated', 'project.yaml']);
+    expect(await readdir(join(qa, 'generated'))).toStrictEqual(['proof.json']);
+  },
+);
 
 test('prints a missing version and sanitizes diagnostics when the handshake fails', async () => {
   const cwd = await emptyWorkspace();

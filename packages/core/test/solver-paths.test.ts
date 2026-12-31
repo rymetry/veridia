@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import * as formal from '@veridia/formal';
 import { prepareSolver } from '../src/prepare-solver.ts';
 import { nodeFileOps } from '../src/file-ops.ts';
-import { inspectWorkspaceSolverPaths, solverTempCandidates } from '../src/artifact-store.ts';
+import { inspectWorkspaceSolverPaths, isAbsoluteSolverPath, solverTempCandidates } from '../src/artifact-store.ts';
 import { STANDARD_DIRECTORIES } from '../src/layout.ts';
 
 afterEach(() => vi.restoreAllMocks());
@@ -143,13 +143,13 @@ test('protects the resolved target of generated even outside the workspace', asy
   expect(result.tempDir).toBe(parent);
 });
 
-test('does not accept a broken managed target as a safe temporary directory', async () => {
+test.each(['qa', 'QA', 'qa/generated'])('reports a broken managed target at %s', async (path) => {
   const { cwd, cache, env } = await fixture();
-  await mkdir(join(cwd, 'qa'));
-  await symlink(cache, join(cwd, 'qa/generated'), 'junction');
+  await mkdir(join(cwd, posix.dirname(path)), { recursive: true });
+  await symlink(cache, join(cwd, path), 'junction');
   await expect(inspectWorkspaceSolverPaths(cwd, env)).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT', message: expect.stringContaining('実パス'),
-    details: { path: 'qa/generated' }, cause: expect.objectContaining({ code: 'ENOENT' }),
+    details: { path }, cause: expect.objectContaining({ code: 'ENOENT' }),
   });
 });
 
@@ -159,7 +159,7 @@ test('reports distinct spellings even when the canonical directory exists', asyn
   await mkdir(join(cwd, 'qa/generated'), { recursive: true });
   const { names } = nodeFileOps;
   vi.spyOn(nodeFileOps, 'names').mockImplementation(async (path) =>
-    path === join(cwd, 'qa') ? ['generated', 'Generated'] : names(path));
+    path === join(cwd, 'qa') ? ['generated', 'gENERATED', 'Generated'] : names(path));
   await expect(beforeCacheWrite(cache)).rejects.toMatchObject({
     code: 'WORKSPACE_CONFLICT', message: expect.stringContaining('綴り'),
     details: { path: 'qa/Generated' },
@@ -266,4 +266,78 @@ test('protects a linked generated directory under a solver cache even if qa is s
     .rejects.toMatchObject({
       code: 'SOLVER_CONFIG_INVALID', details: { externalPath: join(cache, 'solver') },
     });
+});
+
+test.each([
+  ['\\qa', false], ['/qa', false], ['\\\\server', false], ['//server/', false],
+  ['///server/share', false], ['//s/x', true], ['//s//x', false], ['1:/tmp', false],
+  ['C:cache', false], ['C:\\Temp', true], ['c:/cache', true], ['prefixC:/cache', false],
+  ['\\\\server\\share', true], ['//server/share', true], ['D:\\tmp\0', false],
+] as const)('checks the Windows drive or share before probing %j', (path, valid) => {
+  expect(isAbsoluteSolverPath(path, win32)).toBe(valid);
+});
+
+test('does not inspect invalid explicit paths or invalid temporary candidates', async () => {
+  const { cwd, parent } = await fixture();
+  const resolve = vi.spyOn(nodeFileOps, 'resolve');
+  const invalid = process.platform === 'win32' ? ['\\qa', '/qa', '\\\\server'] : ['tmp', 'C:tmp'];
+  for (const value of [...invalid, parent + '\0']) {
+    const paths = await inspectWorkspaceSolverPaths(cwd, {
+      VERIDIA_CACHE_DIR: value, TMPDIR: value, TEMP: parent,
+    });
+    expect(paths.tempDir).toBe(parent);
+    expect(resolve).not.toHaveBeenCalledWith(value);
+  }
+});
+
+test.each(['', 'solver', 'solver/generations'])('rejects a dangling cache link at %s', async (part) => {
+  const { cwd, cache, env } = await fixture();
+  const link = join(cache, part);
+  await mkdir(join(link, '..'), { recursive: true });
+  await symlink(join(cwd, 'qa'), link, 'junction');
+  await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: cache }))
+    .rejects.toMatchObject({
+      code: 'SOLVER_CONFIG_INVALID', details: { variable: 'VERIDIA_CACHE_DIR', externalPath: link },
+      message: expect.stringContaining('実パス'), cause: expect.objectContaining({ code: 'ENOENT' }),
+    });
+  const { beforeCacheWrite } = await inspectWorkspaceSolverPaths(cwd, env);
+  const error = await beforeCacheWrite(cache).catch((cause: unknown) => cause);
+  expect(error).toMatchObject({ code: 'WORKSPACE_CONFLICT', message: expect.stringContaining('実パス') });
+  expect(error).toHaveProperty('details', { externalPath: link });
+  expect(await readdir(cwd)).toStrictEqual([]);
+});
+
+test.each(['qa/generated', 'QA/Generated'])('reports the logical spelling of a broken %s', async (path) => {
+  const { cwd, cache, parent, env } = await fixture();
+  await mkdir(cache);
+  await symlink(cache, join(cwd, posix.dirname(path)), 'junction');
+  await symlink(join(parent, 'missing'), join(cache, posix.basename(path)), 'junction');
+  await expect(inspectWorkspaceSolverPaths(cwd, env)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { path },
+  });
+});
+
+test.each([Object.assign(new Error('disk'), { code: 'EIO' }), new Error('unknown'), null])(
+  'does not walk past a cache ancestor that cannot be inspected: %s', async (failure) => {
+    const { cwd, cache, env } = await fixture();
+    const { kind } = nodeFileOps;
+    vi.spyOn(nodeFileOps, 'kind').mockImplementation(async path => {
+      if (path === cache) throw failure;
+      return kind(path);
+    });
+    await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: cache })).rejects.toBe(failure);
+  },
+);
+
+test('rejects a cyclic cache link without reporting a missing directory', async () => {
+  const { cwd, cache, env } = await fixture();
+  await symlink(join(cwd, 'missing'), cache, 'junction');
+  const { resolve } = nodeFileOps;
+  const cause = Object.assign(new Error('cycle'), { code: 'ELOOP' });
+  vi.spyOn(nodeFileOps, 'resolve').mockImplementation(async (path) => {
+    if (path === cache) throw cause;
+    return resolve(path);
+  });
+  await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: cache }))
+    .rejects.toMatchObject({ code: 'SOLVER_CONFIG_INVALID', cause });
 });

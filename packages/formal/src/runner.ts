@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import {
   executeQuery, exitFrame, handshakeFrame, NonZ3Error, parseHandshake, stepFrame,
 } from './smt-protocol.ts';
+import { ProtocolError } from './sexpr.ts';
 import { runSolverProcess } from './solver-process.ts';
 import type {
   BatchRunResult, QueryAnswer, SequentialSolverSession, SessionRunResult, SmtQuery,
@@ -100,7 +101,10 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
             if (answer.status === 'solver_unknown') unknown = true;
             return answer;
           })
-          .catch(() => transport.fail('protocol_error'));
+          .catch((error: unknown) => {
+            if (error instanceof ProtocolError) return transport.fail('protocol_error');
+            throw error;
+          });
         return track(answer);
       },
       checkpoint(value) {

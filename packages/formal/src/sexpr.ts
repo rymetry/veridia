@@ -1,5 +1,7 @@
 import type { SmtExpectedOutput, SmtExpectedSort, SmtScalarValue } from './types.ts';
 
+export class ProtocolError extends SyntaxError {}
+
 export type SExpr = string | { readonly text: string } | SExpr[];
 
 const RESERVED = new Set([
@@ -15,15 +17,10 @@ export function isSimpleSmtIdentifier(name: string): boolean {
 
 function decodeString(literal: string): string {
   // バックスラッシュ自身の復号結果を再度エスケープとして解釈しない。
-  return literal.slice(1, -1).replace(/""|\\u(?:\{([0-9a-fA-F]{1,5})\}|([0-9a-fA-F]{4}))?/g,
-    (token: string, braced: string | undefined, short: string | undefined) => {
-      if (token === '""') return '"';
-      const code = Number.parseInt(String(braced ?? short), 16);
-      if (Number.isNaN(code) || code > 0x2ffff) {
-        throw new SyntaxError('SMT 文字列の Unicode エスケープが不正です。');
-      }
-      return String.fromCodePoint(code);
-    });
+  const escape = /""|\\u(?:\{([0-2][0-9a-fA-F]{4}|[0-9a-fA-F]{1,4})\}|([0-9a-fA-F]{4}))/g;
+  return literal.slice(1, -1).replace(escape,
+    (token: string, braced: string | undefined, short: string) =>
+      token === '""' ? '"' : String.fromCodePoint(Number.parseInt(braced ?? short, 16)));
 }
 
 export function parseSExprs(text: string): SExpr[] {
@@ -39,29 +36,29 @@ export function parseSExprs(text: string): SExpr[] {
       current = [];
     } else if (word === ')') {
       const parent = parents.pop();
-      if (!parent) throw new SyntaxError('SMT の閉じ括弧が過剰です。');
+      if (!parent) throw new ProtocolError('SMT の閉じ括弧が過剰です。');
       parent.push(current);
       current = parent;
     } else {
       current.push(word[0] === '"' ? { text: decodeString(word) } : word);
     }
   }
-  if (consumed !== text.length) throw new SyntaxError('SMT の字句が不正です。');
-  if (parents.length) throw new SyntaxError('SMT の閉じ括弧が不足しています。');
+  if (consumed !== text.length) throw new ProtocolError('SMT の字句が不正です。');
+  if (parents.length) throw new ProtocolError('SMT の閉じ括弧が不足しています。');
   return current;
 }
 
 export function parseSingle(text: string): SExpr {
   const [value, ...extra] = parseSExprs(text);
-  if (value === undefined || extra.length) throw new SyntaxError('SMT 応答は S 式 1 個に限ります。');
+  if (value === undefined || extra.length) throw new ProtocolError('SMT 応答は S 式 1 個に限ります。');
   return value;
 }
 
 export function pairValue(expr: SExpr | undefined, key: string): SExpr {
-  if (!Array.isArray(expr)) throw new SyntaxError('SMT 応答には名前と値の組が必要です。');
+  if (!Array.isArray(expr)) throw new ProtocolError('SMT 応答には名前と値の組が必要です。');
   const [name, value, ...extra] = expr;
   if (name !== key || value === undefined || extra.length) {
-    throw new SyntaxError('SMT 応答の名前と値の組が不正です。');
+    throw new ProtocolError('SMT 応答の名前と値の組が不正です。');
   }
   return value;
 }
@@ -88,7 +85,7 @@ function decodeValue(expr: SExpr, sort: SmtExpectedSort): SmtScalarValue {
         return { kind, value: expr };
       }
   }
-  throw new SyntaxError('モデル値が要求した型に一致しません。');
+  throw new ProtocolError('モデル値が要求した型に一致しません。');
 }
 
 export function decodeTypedModelValues(
@@ -97,7 +94,7 @@ export function decodeTypedModelValues(
 ): Readonly<Record<string, SmtScalarValue>> {
   const pairs = parseSingle(text);
   if (!Array.isArray(pairs) || pairs.length !== outputs.length) {
-    throw new SyntaxError('モデル値の個数が要求と一致しません。');
+    throw new ProtocolError('モデル値の個数が要求と一致しません。');
   }
   return Object.fromEntries(outputs.map(({ name, sort }, index) =>
     [name, decodeValue(pairValue(pairs[index], name), sort)]));

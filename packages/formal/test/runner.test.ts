@@ -62,6 +62,17 @@ describe.each(solvers)('$kind runner', (solver) => {
     };
   });
 
+  test('round trips a literal Windows path through the query and model', async () => {
+    const path = 'C:\\users\\alice';
+    const result = await runQueryBatch(options, [{
+      id: 'path', script: '(declare-const x String) (assert (= x "' + path + '"))',
+      outputs: [{ name: 'x', sort: { kind: 'string' } }],
+    }]);
+    expect(result).toMatchObject({
+      status: 'completed', value: [{ id: 'path', status: 'sat', values: { x: { kind: 'string', value: path } } }],
+    });
+  });
+
   test('checks three isolated scopes and decodes typed models in one short-lived process', async () => {
     const result = await runQueryBatch(options, [typed, contradiction, typed]);
     expect(result).toStrictEqual({

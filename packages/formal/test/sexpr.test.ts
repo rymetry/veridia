@@ -69,9 +69,12 @@ test.each<[SmtExpectedSort, string, string | boolean]>([
     .toStrictEqual({ x: { kind: sort.kind, value } });
 });
 
-test.each(['\\u', '\\u0', '\\u{}', '\\u{0', '\\u{g}', '\\u{30000}', '\\u{000000}'])(
-  'rejects the malformed or out of range escape %s', (escape) => {
-    expect(() => parseSExprs('"' + escape + '"')).toThrow(/Unicode/);
+test.each([
+  '\\u', '\\u0', '\\u{}', '\\u{0', '\\u{g}', '\\u{30000}', '\\u{000000}', '\\u{fffff}',
+  'C:\\users\\alice', '\\url', '\\u123', '\\u{00AFG}', '\\u{1234g}', '\\u{0000A0}', '\\U0041',
+])(
+  'preserves text outside the SMT Unicode escape grammar: %j', (literal) => {
+    expect(parseSExprs('"' + literal + '"')).toStrictEqual([{ text: literal }]);
   },
 );
 
@@ -95,4 +98,9 @@ test.each([
 ] as const)('checks the whole ordered reply %s', (text, error) => {
   expect(() => decodeTypedModelValues(text, [{ name: 'x', sort: int }, { name: 'y', sort: int }]))
     .toThrow(error);
+});
+
+test('decodes short and braced escapes exactly once beside literal backslashes', () => {
+  expect(parseSExprs('"\\u0041B\\u{A}\\u{4a}\\u{04B}\\u{004c}\\u{0004D}\\u{10000}\\u{20000}\\url""\\u{5c}u0041"'))
+    .toStrictEqual([{ text: 'AB\nJKLM\u{10000}\u{20000}\\url"\\u0041' }]);
 });

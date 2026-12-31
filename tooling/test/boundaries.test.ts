@@ -390,6 +390,7 @@ test('solver discovery may read files but cannot reach a process or cache writer
     'formal/src/solver-paths.ts': "import './solver-cache.ts';",
     'formal/src/solver-cache.ts': "import 'node:https';",
   })).toEqual([
+    'only-setup-installs-solver: packages/formal/src/solver-paths.ts -> packages/formal/src/solver-cache.ts',
     'resolver-never-spawns-or-writes-cache: packages/formal/src/resolve-solver.ts -> packages/formal/src/solver-cache.ts',
     'resolver-never-spawns-or-writes-cache: packages/formal/src/resolve-solver.ts -> packages/formal/src/solver-process.ts',
   ]);
@@ -419,4 +420,20 @@ test('only the protected caller and public re-export have access to setup', asyn
     "import type { SolverEnvironment } from '@veridia/formal';")).toEqual([]);
   expect(await lint('packages/core/src/prepare-solver.ts',
     "import { openInitialStore } from './artifact-store.ts';")).toEqual(['no-restricted-imports']);
+});
+
+test('only solver setup can import or re-export the cache writer', () => {
+  const writer = {
+    'formal/src/solver-cache.ts': 'export const installSolver = () => {};',
+    'formal/src/setup-solver.ts': "import { installSolver } from './solver-cache.ts'; installSolver();",
+  };
+  expect(cruise(writer)).toEqual([]);
+  expect(cruise({
+    ...writer,
+    'formal/src/index.ts': "export { installSolver } from './solver-cache.ts';",
+    'formal/src/other.ts': "import { installSolver } from './solver-cache.ts'; installSolver();",
+  })).toEqual([
+    'only-setup-installs-solver: packages/formal/src/index.ts -> packages/formal/src/solver-cache.ts',
+    'only-setup-installs-solver: packages/formal/src/other.ts -> packages/formal/src/solver-cache.ts',
+  ]);
 });

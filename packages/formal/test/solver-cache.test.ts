@@ -70,6 +70,7 @@ afterEach(() => {
   vi.mocked(mkdir).mockReset();
   vi.mocked(writeFile).mockReset();
   vi.mocked(rename).mockReset();
+  vi.mocked(rm).mockReset();
   now.mockReset();
   vi.clearAllMocks();
 });
@@ -113,7 +114,7 @@ async function changeOneByte(path: string) {
 
 test('installs real WASM, reuses it offline and never starts a second process on a broken JS entry', async () => {
   const installed = await setup();
-  expect(installed, installed.ok ? undefined : JSON.stringify(installed)).toMatchObject({
+  expect(installed, JSON.stringify(installed)).toMatchObject({
     ok: true,
     report: { status: 'ready', cache: { directory: cache, action: 'installed' }, smoke: { passed: true } },
   });
@@ -139,10 +140,11 @@ test('installs real WASM, reuses it offline and never starts a second process on
   await mkdir(pkg, { recursive: true });
   await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '2', main: 'bad.js' }));
   await writeFile(join(pkg, 'bad.js'), 'throw new Error("broken workspace")');
-  expect(await setup()).toMatchObject({
+  const reused = await setup();
+  expect(reused, JSON.stringify(reused)).toMatchObject({
     ok: true,
     report: {
-      status: 'ready', solver, cache: { directory: cache, action: 'reused' },
+      status: 'ready', solver, cache: { directory: cache, action: 'reused' }, smoke: { passed: true },
       attempts: [
         { stage: 'native', status: 'not_found' },
         { stage: 'workspace', status: 'unusable' },
@@ -220,9 +222,10 @@ test('reinstalls on a one-byte WASM change without overwriting the damaged gener
   await changeOneByte(wasm);
   const damaged = sha256(await readFile(wasm));
   vi.clearAllMocks();
-  expect(await setup()).toMatchObject({
+  const reinstalled = await setup();
+  expect(reinstalled, JSON.stringify(reinstalled)).toMatchObject({
     ok: true, report: {
-      status: 'ready', cache: { action: 'installed' },
+      status: 'ready', cache: { action: 'installed' }, smoke: { passed: true },
       attempts: [{ stage: 'native' }, { stage: 'workspace' }, { stage: 'cache', status: 'unusable' }],
     },
   });

@@ -51,6 +51,13 @@ export default {
       },
     },
     {
+      name: 'only-setup-installs-solver',
+      comment: 'キャッシュ書き込みはワークスペース検査を経る導入処理に限定する。',
+      severity: 'error',
+      from: { path: '^packages/', pathNot: '^packages/formal/src/setup-solver\\.ts$' },
+      to: { path: '^packages/formal/src/solver-cache\\.ts$' },
+    },
+    {
       name: 'only-store-touches-files',
       comment: '安全な書き込みを通らない経路を作らせない。',
       severity: 'error',

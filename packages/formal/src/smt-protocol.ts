@@ -4,6 +4,7 @@ import {
   pairValue,
   parseSingle,
   parseSExprs,
+  ProtocolError,
 } from './sexpr.ts';
 import type { QueryAnswer, SmtExpectedOutput, SmtQuery, SolverKind } from './types.ts';
 
@@ -32,7 +33,7 @@ export function parseHandshake(text: string): string {
   const version = pairValue(second, ':version');
   if (extra.length || typeof name !== 'object' || !('text' in name) ||
       typeof version !== 'object' || !('text' in version) || !version.text) {
-    throw new SyntaxError('Z3 の初期応答が不正です。');
+    throw new ProtocolError('Z3 の初期応答が不正です。');
   }
   if (name.text !== 'Z3') throw new NonZ3Error('Z3 以外のソルバが応答しました。');
   return version.text;
@@ -49,13 +50,13 @@ function validateAndCopyOutputs(script: string, outputs: readonly SmtExpectedOut
   for (const command of parseSExprs(script)) {
     if (!Array.isArray(command) || typeof command[0] !== 'string' ||
         COMMAND_ARITY.get(command[0]) !== command.length - 1) {
-      throw new SyntaxError('許可されていない SMT 命令または引数です。');
+      throw new ProtocolError('許可されていない SMT 命令または引数です。');
     }
   }
   const names = new Set<string>();
   return outputs.map(({ name, sort }) => {
     if (!isSimpleSmtIdentifier(name) || names.has(name)) {
-      throw new SyntaxError('モデル値の識別子が不正または重複しています。');
+      throw new ProtocolError('モデル値の識別子が不正または重複しています。');
     }
     names.add(name);
     return {
@@ -76,10 +77,10 @@ export async function executeQuery(
   if (status === 'unknown') {
     const reply = await step('(get-info :reason-unknown)', false, 'reason');
     const reason = pairValue(parseSingle(reply), ':reason-unknown');
-    if (Array.isArray(reason)) throw new SyntaxError('判定不能の理由が不正です。');
+    if (Array.isArray(reason)) throw new ProtocolError('判定不能の理由が不正です。');
     return { id, status: 'solver_unknown', reason: typeof reason === 'string' ? reason : reason.text };
   }
-  if (status !== 'sat') throw new SyntaxError('check-sat の応答が不正です。');
+  if (status !== 'sat') throw new ProtocolError('check-sat の応答が不正です。');
   if (!outputs.length) return { id, status, values: {} };
   const names = outputs.map(({ name }) => name).join(' ');
   const values = await step(`(get-value (${names}))`, false, 'value');

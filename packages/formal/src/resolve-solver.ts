@@ -35,8 +35,11 @@ async function executable(path: string): Promise<boolean> {
     if (!(await stat(path)).isFile()) return false;
     if (platform !== 'win32') await access(path, constants.X_OK);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isObject(error) && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(String(error.code))) {
+      return false;
+    }
+    throw error;
   }
 }
 

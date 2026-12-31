@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, parse } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -8,7 +8,7 @@ import type { SolverEnvironment } from '../src/types.ts';
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
-  return { ...fs, lstat: vi.fn(fs.lstat), readdir: vi.fn(fs.readdir) };
+  return { ...fs, stat: vi.fn(fs.stat), lstat: vi.fn(fs.lstat), readdir: vi.fn(fs.readdir) };
 });
 const os = vi.hoisted(() => ({ platform: process.platform }));
 vi.mock('node:process', async (original) => ({
@@ -36,6 +36,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   os.platform = process.platform;
+  vi.mocked(stat).mockReset();
   vi.mocked(lstat).mockReset();
   vi.mocked(readdir).mockReset();
 });
@@ -233,3 +234,30 @@ test.each([
     ],
   });
 });
+
+test.each(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'])(
+  'skips a non-executable PATH entry but never falls back from an explicit binary on %s', async (code) => {
+    const error = Object.assign(new Error(code), { code });
+    vi.mocked(stat).mockRejectedValueOnce(error);
+    const location = join(cwd, native);
+    await writeFile(location, '', { mode: 0o755 });
+    const PATH = [root, cwd].join(delimiter);
+    await expect(resolve({ PATH })).resolves.toStrictEqual({
+      ok: true, solver: { stage: 'native', source: 'path', kind: 'native', location, version: null },
+      attempts: [{ stage: 'native', source: 'path', status: 'selected', location }],
+    });
+    vi.mocked(stat).mockRejectedValueOnce(error);
+    await expect(resolve({ PATH, VERIDIA_Z3_PATH: process.execPath })).resolves.toMatchObject({
+      ok: false, code: 'SOLVER_CONFIG_INVALID', variable: 'VERIDIA_Z3_PATH',
+    });
+  },
+);
+
+test.each([Object.assign(new Error('disk'), { code: 'EIO' }), { code: 'EMFILE' }, new Error('stat'), null])(
+  'propagates an unexpected native lookup failure: %j', async (error) => {
+    for (const env of [{ PATH: root }, { VERIDIA_Z3_PATH: process.execPath }]) {
+      vi.mocked(stat).mockRejectedValueOnce(error);
+      await expect(resolve(env)).rejects.toBe(error);
+    }
+  },
+);
