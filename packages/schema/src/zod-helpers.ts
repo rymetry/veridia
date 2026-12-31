@@ -106,8 +106,14 @@ export function strictPlainArray<Element extends z.core.$ZodType>(
   );
 }
 
-export function expectedPrefixLabel(kind: IdKind): string {
-  return ID_PREFIXES[kind].join(' または ');
+type ReferenceKind = IdKind | readonly [IdKind, IdKind];
+
+function referenceKinds(kind: ReferenceKind): readonly IdKind[] {
+  return typeof kind === 'string' ? [kind] : kind;
+}
+
+export function expectedPrefixLabel(kind: ReferenceKind): string {
+  return referenceKinds(kind).flatMap((entry) => ID_PREFIXES[entry]).join(' または ');
 }
 
 export function checkSchemaVersion(
@@ -235,6 +241,10 @@ export function nonBlankStringSchema(): z.ZodMiniType<string> {
   return z.string().check(z.refine(isNonBlankString, '空白以外の文字列が必要です'));
 }
 
+export function sha256Schema(): z.ZodMiniType<string> {
+  return z.string().check(z.refine(isSha256Hex, 'SHA-256（小文字16進64桁）が必要です'));
+}
+
 export function idSchema(kind: IdKind): z.ZodMiniType<string> {
   const expected = expectedPrefixLabel(kind);
   return z
@@ -264,7 +274,7 @@ export function nonNegativeIntSchema(): z.ZodMiniType<number> {
 
 function checkRequiredScalarRef(
   value: unknown,
-  kind: IdKind,
+  kind: ReferenceKind,
 ): { readonly code: SchemaProblemCode; readonly message: string } | undefined {
   if (value === undefined || value === '') {
     return {
@@ -278,7 +288,7 @@ function checkRequiredScalarRef(
       message: '文字列である必要があります',
     };
   }
-  if (!isValidId(value, kind)) {
+  if (!referenceKinds(kind).some((entry) => isValidId(value, entry))) {
     return {
       code: 'traceability_bypass',
       message: `${expectedPrefixLabel(kind)} で始まる識別子が必要です`,
@@ -338,7 +348,7 @@ export function validateOptionalScalarRef(
 
 function checkArrayRef(
   value: unknown,
-  kind: IdKind,
+  kind: ReferenceKind,
   required: boolean,
 ): readonly RelativeProblem[] {
   if (value === undefined) {
@@ -367,6 +377,7 @@ function checkArrayRef(
       : [];
   }
   const expected = expectedPrefixLabel(kind);
+  const kinds = referenceKinds(kind);
   const problems: RelativeProblem[] = [];
   for (const [index, element] of value.entries()) {
     if (typeof element !== 'string' || element === '') {
@@ -375,7 +386,7 @@ function checkArrayRef(
         path: [index],
         message: '空でない文字列である必要があります',
       });
-    } else if (!isValidId(element, kind)) {
+    } else if (!kinds.some((entry) => isValidId(element, entry))) {
       problems.push({
         code: 'traceability_bypass',
         path: [index],
@@ -417,7 +428,7 @@ export function validateOptionalArrayRef(
   }));
 }
 
-export function requiredScalarRefSchema(kind: IdKind): z.ZodMiniType<string> {
+export function requiredScalarRefSchema(kind: ReferenceKind): z.ZodMiniType<string> {
   return z.pipe(
     z.unknown().check(
       z.superRefine((value, ctx) => {
@@ -431,7 +442,7 @@ export function requiredScalarRefSchema(kind: IdKind): z.ZodMiniType<string> {
   );
 }
 
-export function requiredArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[]> {
+export function requiredArrayRefSchema(kind: ReferenceKind): z.ZodMiniType<readonly string[]> {
   return z.pipe(
     z.unknown().check(
       z.superRefine((value, ctx) => {
@@ -444,7 +455,7 @@ export function requiredArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly str
   );
 }
 
-export function optionalArrayRefSchema(kind: IdKind): z.ZodMiniType<readonly string[] | undefined> {
+export function optionalArrayRefSchema(kind: ReferenceKind): z.ZodMiniType<readonly string[] | undefined> {
   return z.optional(
     z.pipe(
       z.unknown().check(

@@ -10,13 +10,10 @@ import {
   type DecisionRecord,
   type GateKind,
 } from '@veridia/schema';
-import { checkFormalScope, checkPolicyReview, targetId } from './policy-review.ts';
+import type { GateIssue } from './gate-issue.ts';
+import { checkAnswerHistory } from './gate-inputs.ts';
+import { checkFormalScope, checkPolicyReview, policyHistory, targetId } from './policy-review.ts';
 import { checkFeatureReferences, type FeatureInputs } from './requirement-lifecycle.ts';
-
-export interface GateIssue {
-  readonly code: string;
-  readonly id?: string;
-}
 
 export interface GatePlanInput extends FeatureInputs {
   readonly gate: GateKind;
@@ -34,9 +31,18 @@ export interface GatePlanEvaluation {
   readonly defeaterRequirements: readonly string[];
 }
 
+export function checkGateTime(nowMs: number): void {
+  if (!Number.isSafeInteger(nowMs)) throw new RangeError('基準時刻が不正です');
+}
+
 /** 質問・台帳・外部チャーターは対象機能とゲートで絞り込んだものを受け取る。 */
 export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
-  const { gate, plan, questions, incompleteness, previousPlans, nowMs } = input;
+  checkGateTime(input.nowMs);
+  return assessGatePlan(input, policyHistory(input.previousPlans ?? [], input.plan.featureId));
+}
+
+export function assessGatePlan(input: GatePlanInput, history: ReturnType<typeof policyHistory>): GatePlanEvaluation {
+  const { gate, plan, questions, incompleteness, nowMs } = input;
   const { featureId, tailoring } = plan;
   const planOnly = gate === 'gate1';
   const issues: GateIssue[] = checkFeatureReferences(input, planOnly);
@@ -51,6 +57,7 @@ export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
 
   for (const question of questions) {
     if (question.status === 'open') issues.push({ code: 'open_question', id: question.id });
+    else issues.push(...checkAnswerHistory(question));
   }
   const acceptedRequirements = new Set<string>();
   const acceptedDefeaters = new Set<string>();
@@ -60,11 +67,9 @@ export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
       issues.push({ code: 'revisit_at_due', id: entry.id });
     } else if (entry.status === 'approved') {
       if (entry.scope === 'plan') {
-        // mutator-disable-next-line ArrayDeclaration: 補われる文字列は REQ-・SPEC- で始まらず、検証済みの要求 ID に一致しない。
-        for (const id of entry.requirements ?? []) acceptedRequirements.add(id);
+        entry.requirements?.forEach((id) => acceptedRequirements.add(id));
       } else {
-        // mutator-disable-next-line ArrayDeclaration: 補われる文字列は DEF- で始まらず、検証済みの Defeater ID に一致しない。
-        for (const id of entry.defeaters ?? []) acceptedDefeaters.add(id);
+        entry.defeaters?.forEach((id) => acceptedDefeaters.add(id));
       }
     }
   }
@@ -73,6 +78,9 @@ export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
   const formalTargets: ApprovedTarget[] = [];
   if (tailoring === 'formal-critical' && targets.length === 0) {
     issues.push({ code: 'formal_target_missing', id: featureId });
+  }
+  if (new Set(targets.map((target) => target.modelId)).size > 1) {
+    issues.push({ code: 'multiple_formal_models', id: featureId });
   }
   for (const target of targets) {
     if (target.policy) formalTargets.push({ ...target, policy: target.policy });
@@ -95,8 +103,8 @@ export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
     if (!result.ok) issues.push({ code: 'risk_level_below_computed', id });
     return { id, level: result.ok ? result.value.effectiveLevel : result.computedLevel };
   });
-  if (gate !== 'gate2' && previousPlans) {
-    for (const issue of checkPolicyReview(plan, previousPlans)) issues.push(issue);
+  if (gate !== 'gate2') {
+    for (const issue of checkPolicyReview(plan, history)) issues.push(issue);
   }
 
   const design = planOnly ? undefined : input.design;
@@ -113,7 +121,14 @@ export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
   }
   if (tailoring === 'light-brief' && !violations.length &&
       requirements.some((r) => r.level === 'Medium')) {
-    if (!plan.lightBrief) issues.push({ code: 'light_brief_missing', id: featureId });
+    if (!plan.lightBrief) {
+      issues.push({ code: 'light_brief_missing', id: featureId });
+    } else {
+      const documented = new Set(plan.lightBrief.requirements);
+      for (const { id, level } of requirements) {
+        if (level === 'Medium' && !documented.has(id)) issues.push({ code: 'light_brief_target_missing', id });
+      }
+    }
     for (const { id, risk } of plan.requirements) {
       if (risk.impact === 5 && !acceptedRequirements.has(id)) {
         issues.push({ code: 'light_brief_waiver_missing', id });
@@ -127,9 +142,9 @@ export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
     for (const id of defeaterRequirements) {
       if (!challenged.has(id)) issues.push({ code: 'defeater_missing', id });
     }
-    for (const { id, requirements, resolution } of defeaters) {
+    for (const { id, requirements: challengedIds, resolution } of defeaters) {
       if (resolution || acceptedDefeaters.has(id)) continue;
-      const high = requirements.some((id) => defeaterRequirements.includes(id));
+      const high = challengedIds.some((requirement) => defeaterRequirements.includes(requirement));
       (high ? issues : warnings).push({ code: 'defeater_unresolved', id });
     }
   }

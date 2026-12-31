@@ -16,7 +16,7 @@ import {
   type RiskLevel,
   type RiskScore,
 } from './risk.ts';
-import { formalTargetsSchema, targetIdentitySchema, type FormalTarget } from './targets.ts';
+import { formalTargetsSchema, policyReviewSchema, type FormalTarget, type PolicyReview } from './targets.ts';
 import {
   addCustomProblem,
   checkSchemaVersion,
@@ -92,20 +92,9 @@ export interface FeaturePlan {
   readonly requirements: readonly FeatureRequirement[];
   readonly lightBrief?: Readonly<z.output<typeof lightBriefSchema>>;
   readonly formalTargets?: readonly FormalTarget[];
-  readonly policyReview?: {
-    readonly previousDecisionId: string;
-    readonly reason: string;
-    readonly lostGuarantee: string;
-    readonly alternativeVerification: string;
-    readonly mappings: readonly {
-      readonly from: TargetIdentity;
-      readonly to: readonly TargetIdentity[];
-    }[];
-  };
+  readonly policyReview?: PolicyReview;
   readonly retired?: { readonly [Kind in keyof typeof retiredIds]?: readonly string[] };
 }
-
-type TargetIdentity = Readonly<z.output<typeof targetIdentitySchema>>;
 
 export interface InlineModelDeclaration {
   readonly mode: 'formal-z3-mr' | 'structured-model';
@@ -195,25 +184,6 @@ const lightBriefSchema = strictPlainObject({
   reason: nonBlankStringSchema(),
   deferredScope: nonBlankStringSchema(),
   alternativeVerification: nonBlankStringSchema(),
-});
-
-const policyReviewSchema = strictPlainObject({
-  previousDecisionId: z.string().check(
-    z.superRefine((id, ctx) => {
-      if (!isValidId(id, 'decisionGate1') && !isValidId(id, 'decisionGate12')) {
-        addCustomProblem(ctx, 'traceability_bypass', 'GATE1- または GATE12- の決裁が必要です');
-      }
-    }),
-  ),
-  reason: nonBlankStringSchema(),
-  lostGuarantee: nonBlankStringSchema(),
-  alternativeVerification: nonBlankStringSchema(),
-  mappings: strictPlainArray(
-    strictPlainObject({
-      from: targetIdentitySchema,
-      to: strictPlainArray(targetIdentitySchema),
-    }),
-  ),
 });
 
 const retiredIds = {

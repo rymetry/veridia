@@ -1,9 +1,10 @@
 import * as z from 'zod/mini';
 import { GATE_KINDS, type GateKind } from './governance.ts';
-import { isSha256Hex, isValidId, type IdKind } from './identifiers.ts';
+import { isValidId, type IdKind } from './identifiers.ts';
 import { SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
-import { approvedTargetsSchema, type ApprovedTarget } from './targets.ts';
+import { approvedTargetsSchema, policyReviewSchema, type ApprovedTarget, type PolicyReview } from './targets.ts';
 import {
+  addCustomProblem,
   expectedPrefixLabel,
   inputHashesSchema,
   isoTimestampSchema,
@@ -14,7 +15,9 @@ import {
   omitUndefinedProperties,
   optionalArrayRefSchema,
   parseWithVersionedSchema,
+  requiredArrayRefSchema,
   requiredScalarRefSchema,
+  sha256Schema,
   snapshotPlainTree,
   strictPlainArray,
   strictPlainObject,
@@ -31,6 +34,7 @@ export const AUDIT_ROLE = 'redteam-auditor' as const;
 export interface WatchBaseline {
   readonly previousPaths: readonly string[];
   readonly currentPaths: readonly string[];
+  readonly reconfirmedDecisionIds?: readonly string[];
   readonly method: 'git' | 'raw';
   readonly digest: string;
 }
@@ -68,6 +72,7 @@ export interface DecisionRecord {
   readonly prerequisiteDecisionId?: string;
   readonly baseline?: DecisionBaseline;
   readonly formalTargets?: readonly ApprovedTarget[];
+  readonly policyReview?: PolicyReview;
   readonly proof?: ProofIdentity;
   readonly questions?: readonly string[];
   readonly defeaters?: readonly string[];
@@ -82,12 +87,10 @@ const GATE_ID_KIND: Readonly<Record<GateKind, IdKind>> = {
   'gate1+2': 'decisionGate12',
 };
 
-const digestSchema = z.string().check(z.refine(isSha256Hex, 'SHA-256（小文字16進64桁）が必要です'));
-
 const proofSchema = z.pipe(
   z.unknown().check(z.refine(isPlainRecord, 'オブジェクトである必要があります')),
   z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('valid'), digest: digestSchema }),
+    z.strictObject({ status: z.literal('valid'), digest: sha256Schema() }),
     z.strictObject({ status: z.enum(['not_required', 'disconnected', 'incomplete']) }),
   ]),
 );
@@ -102,12 +105,18 @@ const watchBaselineSchema = strictPlainObject({
     min: 1,
     message: '現在の監視パスが 1 件以上必要です',
   }),
+  reconfirmedDecisionIds: z.exactOptional(requiredArrayRefSchema(['decisionGate2', 'decisionGate12'])),
   method: z.enum(['git', 'raw']),
-  digest: digestSchema,
-});
+  digest: sha256Schema(),
+}).check(z.superRefine(({ reconfirmedDecisionIds, previousPaths }, ctx) => {
+  if (reconfirmedDecisionIds && previousPaths.length === 0) {
+    addCustomProblem(ctx, 'traceability_bypass', '再確認する旧監視パスが 1 件以上必要です', ['previousPaths']);
+  }
+}));
 
 function hasWatchFields(baseline: Readonly<Record<string, unknown>>): boolean {
-  return 'previousPaths' in baseline || 'currentPaths' in baseline || 'method' in baseline;
+  return 'previousPaths' in baseline || 'currentPaths' in baseline || 'method' in baseline
+    || 'reconfirmedDecisionIds' in baseline;
 }
 
 // union で失敗をまとめると、未定義キーや不足項目の位置が失われる。
@@ -160,6 +169,7 @@ const decisionBaseSchema = z.strictObject({
   prerequisiteDecisionId: z.optional(z.unknown()),
   baseline: z.exactOptional(baselineSchema),
   formalTargets: z.exactOptional(approvedTargetsSchema),
+  policyReview: z.exactOptional(policyReviewSchema),
   proof: z.exactOptional(proofSchema),
   questions: optionalArrayRefSchema('question'),
   defeaters: optionalArrayRefSchema('defeater'),
@@ -268,6 +278,7 @@ export function parseDecision(raw: unknown): Parsed<DecisionRecord> {
       prerequisiteDecisionId: data.prerequisiteDecisionId as string | undefined,
       baseline: data.baseline as DecisionBaseline | undefined,
       formalTargets: data.formalTargets,
+      policyReview: data.policyReview,
       proof: data.proof,
       questions: data.questions,
       defeaters: data.defeaters,

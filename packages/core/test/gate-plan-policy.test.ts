@@ -95,7 +95,7 @@ describe('planned and actual formal scope', () => {
       schemaVersion: 1, designModes: [{ ...mode, mode: 'structured-model' }],
     };
     expect(evaluateGatePlan({ ...gate, design: structured }).issues).toEqual([
-      { code: 'duplicate_id', id: mode.id }, mismatch,
+      { code: 'duplicate_id', id: mode.id }, { code: 'design_model_missing', id: mode.id }, mismatch,
     ]);
     expect(evaluateGatePlan({ ...gate, design })).toEqual({
       issues: [], warnings: [], formalTargets: [target], combinedAllowed: true,
@@ -176,7 +176,7 @@ describe('policy review against the previous plan approval', () => {
     }).issues).toEqual([]);
     expect(assess({
       ...downgraded, policyReview: { ...policyReview, previousDecisionId: 'GATE1-older' },
-    })).toEqual([required]);
+    })).toEqual([{ code: 'undefined_reference', id: 'GATE1-older' }, required]);
     expect(assess({ ...downgraded, policyReview })).toEqual([]);
     expect(evaluateGatePlan({
       ...input, gate: 'gate2', design, previousPlans, plan: downgraded,
@@ -244,7 +244,7 @@ describe('policy review against the previous plan approval', () => {
     const first = { from: key, to: [] };
     const assess = (mappings: NonNullable<FeaturePlan['policyReview']>['mappings']) =>
       evaluateGatePlan({
-        ...input, previousPlans: tied, plan: { ...plan, policyReview: { ...policyReview, mappings } },
+        ...input, previousPlans: tied, plan: { ...plan, policyReview: { ...policyReview, additionalDecisionIds: [second.id], mappings } },
       }).issues;
     expect(assess([first])).toEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
     expect(assess([first, { from: tax, to: [] }])).toEqual([]);
@@ -319,4 +319,18 @@ test('treats removal of a required policy as loss and emits one issue per invali
   expect(assess({ ...planned, formalTargets: [renamed], policyReview })).toStrictEqual([
     { code: 'policy_mapping_invalid', id: mismatch.id },
   ]);
+});
+
+test('considers only approved plans of the same feature, in chronological order', () => {
+  const older = { ...decision('gate1', 1), formalTargets: [target] };
+  const promoted = { ...decision('gate1+2', 3), formalTargets: [target] };
+  const downgrade = { ...planned, formalTargets: [{ ...target, policy: 'diagnostic' as const }] };
+  const assess = (previousPlans: GatePlanInput['previousPlans']) =>
+    evaluateGatePlan({ ...input, previousPlans, plan: downgrade }).issues;
+  expect(assess([{ ...older, feature: 'FEAT-elsewhere' }])).toStrictEqual([]);
+  expect(assess([{ ...decision('gate2', 4), formalTargets: [target] }])).toStrictEqual([]);
+  expect(assess([{ ...older, outcome: 'rejected' }])).toStrictEqual([]);
+  expect(assess([promoted, older])).toStrictEqual([{ code: 'policy_review_required', id: promoted.id }]);
+  expect(assess([older, promoted])).toStrictEqual([{ code: 'policy_review_required', id: promoted.id }]);
+  expect(() => evaluateGatePlan({ ...input, nowMs: NaN })).toThrow(/基準時刻/);
 });

@@ -1,7 +1,7 @@
 import { reviewGate } from '../src/gate-decisions.ts';
 import { expect, test } from 'vitest';
 import { answerHash, canonicalJson, projectInputHashes, selectGateInputs } from '../src/gate-inputs.ts';
-import { file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
+import { featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 
 test('derives old and new answer versions from an ordered UTF-8 tuple', () => {
   const parts = ['answer-v1', 'Q-answer', 'はい\n"2点まで"', '契約書', '山田', '2026-02-21T01:02:03Z'];
@@ -66,7 +66,7 @@ test('selects plan bytes by scope and all design bytes by owner, ignoring cached
   };
   const designFiles = {
     ...planFiles,
-    'qa/features/order.yaml': hash('title: 注文\n'),
+    'qa/features/order.yaml': hash(featureText),
     'qa/incompleteness/INC-d.yaml': hash('閉鎖'),
     'qa/exploratory/test.md': hash('冒頭\n本文'),
     'qa/questions/Q-d.yaml': hash('設計'),
@@ -75,12 +75,12 @@ test('selects plan bytes by scope and all design bytes by owner, ignoring cached
   const selected = selectGateInputs(input, 'gate1');
   const normalized = '{"featureId":"FEAT-order","requirements":[{"id":"REQ-a","risk":{"impact":1,"probability":2},"source":{"ref":"注文規約","text":"商品を注文できる","version":"v2"},"summary":"注文を登録する"}],"schemaVersion":1,"tailoring":"light-brief","title":"注文","watchPaths":["src/**"]}';
   expect(selected).toStrictEqual({
-    inputHashes: { ...planHashes, ...planFiles, 'qa/features/order.yaml#plan': hash(normalized) },
+    inputHashes: Object.assign(Object.create(null), planHashes, planFiles, { 'qa/features/order.yaml#plan': hash(normalized) }),
     questions: [related.questions[0]], incompleteness: [related.incompleteness[0]], charters: [],
   });
   for (const target of ['gate2', 'gate1+2', 'proof'] as const) {
     expect(selectGateInputs(input, target)).toStrictEqual({
-      inputHashes: { ...(target === 'gate1+2' ? planHashes : projectHashes), ...designFiles },
+      inputHashes: Object.assign(Object.create(null), target === 'gate1+2' ? planHashes : projectHashes, designFiles),
       questions: related.questions.slice(0, 2), incompleteness: related.incompleteness.slice(0, 2),
       charters: [related.charters[0]],
     });
@@ -90,7 +90,7 @@ test('selects plan bytes by scope and all design bytes by owner, ignoring cached
 test('ignores formatting and design only for the plan, but binds plan fields and paths', () => {
   const { feature } = snapshot;
   const reformatted = {
-    ...feature, bytes: Buffer.from('title: "注文"\ndesignModes: []'),
+    ...feature, bytes: Buffer.from(JSON.stringify({ ...JSON.parse(featureText), designModes: [] }, null, 2)),
     plan: Object.fromEntries(Object.entries(plan).reverse()) as unknown as typeof plan,
     design: { schemaVersion: 1, designModes: [] } as const,
   };
@@ -125,6 +125,7 @@ test('normalizes nested JSON without losing nulls, arrays or object keys', () =>
 
 test('rejects non-JSON roots and excludes only design retirements from the plan digest', () => {
   expect(() => canonicalJson(undefined)).toThrow(TypeError);
+  expect(() => canonicalJson(undefined)).toThrow(/JSON/);
   const original = selectGateInputs(snapshot, 'gate1').inputHashes;
   function withRetired(retired: typeof plan.retired) {
     const feature = { ...snapshot.feature, plan: { ...plan, retired } };
@@ -132,6 +133,8 @@ test('rejects non-JSON roots and excludes only design retirements from the plan 
   }
   expect(withRetired({ sessions: ['SES-old'], defeaters: ['DEF-old'] })).toEqual(original);
   const retired = { models: ['MODEL-1'], requirements: ['REQ-old'] };
+  expect(withRetired({ models: retired.models })).not.toEqual(original);
+  expect(withRetired({ requirements: retired.requirements })).not.toEqual(original);
   expect(withRetired(retired)).toEqual(withRetired({ ...retired, sessions: ['SES-run'] }));
   expect(withRetired(retired)).not.toEqual(withRetired({ models: retired.models }));
   expect(withRetired(retired)).not.toEqual(withRetired({ requirements: retired.requirements }));

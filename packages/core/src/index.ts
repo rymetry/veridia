@@ -46,9 +46,11 @@ export { managedPath, type ManagedPath } from './managed-path.ts';
 export { OperationError, type ErrorCode, type ErrorDetails } from './operation-error.ts';
 export {
   answerHash,
+  checkAnswerHistory,
   projectInputHashes,
   selectGateInputs,
   type GateInputs,
+  type SelectedGateInputs,
   type SourceFile,
 } from './gate-inputs.ts';
 export {
@@ -61,13 +63,16 @@ export {
   evaluateGateCandidate,
   evaluateGateDecisions,
   reviewGate,
+  type GateDecisions,
+  type GateReview,
   type GateResult,
+  type MonitoringIssue,
   type GateSnapshot,
 } from './gate-decisions.ts';
 export {
   evaluateGatePlan,
-  type GateIssue,
   type GatePlanEvaluation,
   type GatePlanInput,
 } from './gate-plan.ts';
-export { extractFeatureIds } from './requirement-lifecycle.ts';
+export { GATE_ISSUE_CODES, type GateIssueCode, type GateIssue } from './gate-issue.ts';
+export { extractFeatureIds, type FeatureDefinition, type FeatureIds, type FeatureInputs } from './requirement-lifecycle.ts';

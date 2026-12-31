@@ -128,3 +128,29 @@ test('validates clocks even for empty inputs and checks raw audit evidence at ev
     expect(evaluateGateDecisions({ ...input, decisions: [candidate] }, now).gate1.issues).toStrictEqual(expected);
   }
 });
+
+test('retains required obligations across an unknown snapshot and a same-time rejected transition', () => {
+  const accepted = stage(2, [weaker], review);
+  const denied = { ...decision('gate1', 2), outcome: 'rejected' as const };
+  const retry = stage(3, [weaker]);
+  check(retry, [first.record, accepted.record, denied], [required]);
+  const missing = { ...decision('gate1', 2), formalTargets: undefined };
+  const legacy = { code: 'policy_review_required', id: missing.id };
+  check(retry, [first.record, missing], [required, legacy]);
+  check(accepted, [first.record], []);
+  check(retry, [accepted.record], [legacy]);
+  check(retry, [first.record, accepted.record], []);
+});
+
+test('guards the API clock before resolving the feature or its prerequisites', () => {
+  const foreign = { ...first.record, feature: 'FEAT-x' };
+  expect(() => evaluateGateCandidate(snapshot, NaN, foreign)).toThrow(/基準時刻/);
+});
+
+test('a prerequisite without an identifier never produces an undefined diagnostic ID', () => {
+  const orphan = decision('gate2', 7);
+  const issues = evaluateGateCandidate(snapshot, now, orphan).issues;
+  expect(issues).toStrictEqual([
+    { code: 'inputs_changed' }, { code: 'baseline_changed' }, { code: 'prerequisite_changed' },
+  ]);
+});

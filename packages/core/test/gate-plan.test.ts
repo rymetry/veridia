@@ -32,7 +32,9 @@ const exploration: FeatureDesign = {
 
 describe('risk and acceptance', () => {
   const other = { ...medium, id: 'SPEC-d' };
-  const both = { ...plan, lightBrief, requirements: [medium, low, other] };
+  const both = {
+    ...plan, lightBrief: { ...lightBrief, requirements: [medium.id, other.id] }, requirements: [medium, low, other],
+  };
   const covered = { ...waiver, requirements: [other.id, medium.id] };
   const missing = { code: 'light_brief_waiver_missing', id: medium.id };
   const allMissing = [missing, { ...missing, id: other.id }];

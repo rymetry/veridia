@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type {
   AnsweredQuestionRecord,
+  AnswerHistoryEntry,
   ExternalCharterFrontmatter,
   FeatureDesign,
   FeaturePlan,
@@ -9,6 +10,7 @@ import type {
   ProjectConfig,
   QuestionRecord,
 } from '@veridia/schema';
+import type { GateIssue } from './gate-issue.ts';
 import { PROJECT_FILE } from './layout.ts';
 
 export interface SourceFile {
@@ -29,18 +31,37 @@ export function sha256(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export function answerHash(answer: AnsweredQuestionRecord): string {
+type AnswerVersion = AnsweredQuestionRecord | (AnswerHistoryEntry & { readonly id: string });
+
+export function answerHash(answer: AnswerVersion): string {
   const { id, rationale, decidedBy, answeredAt, operationId } = answer;
   return sha256(JSON.stringify([
     'answer-v1', id, answer.answer, rationale, decidedBy, answeredAt, operationId ?? null,
   ]));
 }
 
+export function checkAnswerHistory(question: AnsweredQuestionRecord): readonly GateIssue[] {
+  const { history, id, operationId } = question;
+  if (!history) return [];
+  const issues: GateIssue[] = [];
+  const seen = new Set([operationId]);
+  for (const entry of history) {
+    if (answerHash({ ...entry, id }) !== entry.answerHash) {
+      issues.push({ code: 'answer_hash_mismatch', id });
+    }
+    if (seen.has(entry.operationId)) issues.push({ code: 'operation_id_reused', id });
+    seen.add(entry.operationId);
+  }
+  return issues;
+}
+
 export function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_, item) => {
+  const json = JSON.stringify(value, (_, item) => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
     return Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]));
   });
+  if (json === undefined) throw new TypeError('JSON に変換できない値です');
+  return json;
 }
 
 export function projectInputHashes(
@@ -60,10 +81,17 @@ export function projectInputHashes(
 function planHash(plan: FeaturePlan) {
   const requirements = plan.requirements.map(({ risk: { effectiveLevel: _, ...risk }, ...fields }) =>
     ({ ...fields, risk }));
-  return sha256(canonicalJson({ ...plan, requirements }));
+  // セッションと Defeater の廃止は設計の履歴であり、計画単独の鮮度に影響しない。
+  const { requirements: retiredRequirements, models } = plan.retired ?? {};
+  const retired = retiredRequirements || models ? { requirements: retiredRequirements, models } : undefined;
+  return sha256(canonicalJson({ ...plan, requirements, retired }));
 }
 
-export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof') {
+export interface SelectedGateInputs extends Pick<GateInputs, 'questions' | 'incompleteness' | 'charters'> {
+  readonly inputHashes: Readonly<Record<string, string>>;
+}
+
+export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof'): SelectedGateInputs {
   const { feature, project } = snapshot;
   const { plan, path, bytes } = feature;
   const planOnly = target === 'gate1';
@@ -74,10 +102,10 @@ export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof
   const incompleteness = snapshot.incompleteness.filter(related);
   const charters = planOnly ? [] : snapshot.charters.filter(({ value }) =>
     value.feature === plan.featureId);
-  const inputHashes: Record<string, string> = {
+  const inputHashes: Record<string, string> = Object.assign(Object.create(null), {
     ...projectInputHashes(project, target),
     ...(planOnly ? { [path + '#plan']: planHash(plan) } : { [path]: sha256(bytes) }),
-  };
+  });
   for (const file of [...questions, ...incompleteness, ...charters]) {
     inputHashes[file.path] = sha256(file.bytes);
   }

@@ -139,12 +139,14 @@ export {
   DECISION_OUTCOMES,
   isValidDecisionIdForGate,
   parseDecision,
+  parseDecisionAudit,
   type AuditUnresolvedFindings,
   type DecisionAudit,
   type DecisionBaseline,
   type DecisionOutcome,
   type DecisionRecord,
+  type ProofIdentity,
+  type WatchBaseline,
 } from './decision.ts';
 export { parseDefect, type DefectRecord } from './defect-record.ts';
-export type { FormalTarget, ApprovedTarget } from './targets.ts';
-export { parseDecisionAudit, type WatchBaseline, type ProofIdentity } from './decision.ts';
+export type { ApprovedTarget, FormalTarget, PolicyReview } from './targets.ts';

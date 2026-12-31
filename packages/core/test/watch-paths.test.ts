@@ -208,3 +208,106 @@ test('requires an explicit nonempty restoration covering every legacy approval a
   expect(reviewWatchPaths(restored, currentPaths, [first])).toStrictEqual(failure);
   expect(reviewWatchPaths(restored, currentPaths, [])).toStrictEqual(failure);
 });
+
+test('matches path components and explicit dot files with deterministic glob syntax', () => {
+  const watch = { environment: raw, files: [
+    'lib/.a.ts', 'lib/a.ts', 'lib/a.tsx', 'lib/a.x', 'lib/abc.ts', 'lib/abctsx', 'lib/b.ts',
+    'lib/n/.f', 'lib/n/c.ts', 'lib/.n/foo.ts', 'lib/λ.ts', 'main.ts', 'lib',
+  ].map((path) => file(path, 'x')) };
+  for (const [pattern, matches] of [
+    ['lib/?.ts', ['lib/a.ts', 'lib/b.ts', 'lib/λ.ts']],
+    ['lib/*a*.ts', ['lib/a.ts', 'lib/abc.ts']],
+    ['lib/a.{ts,tsx}', ['lib/a.ts', 'lib/a.tsx']],
+    ['lib/a.@(ts|tsx)', ['lib/a.ts', 'lib/a.tsx']],
+    ['lib/?.[!x]', []],
+    ['lib/[!a].ts', ['lib/b.ts', 'lib/λ.ts']],
+    ['lib/**/.*', ['lib/.a.ts', 'lib/n/.f']],
+    ['lib/**', ['lib/a.ts', 'lib/a.tsx', 'lib/a.x', 'lib/abc.ts', 'lib/abctsx', 'lib/b.ts', 'lib/n/c.ts', 'lib/λ.ts']],
+    ['**/a.ts', ['lib/a.ts']],
+    ['**/*.ts', ['lib/a.ts', 'lib/abc.ts', 'lib/b.ts', 'lib/n/c.ts', 'lib/λ.ts', 'main.ts']],
+    ['lib/.n/**', ['lib/.n/foo.ts']],
+  ] as const) {
+    expect(reviewWatchPaths(watch, [pattern]), pattern).toMatchObject({ ok: true, matches });
+  }
+});
+
+test('refuses unreadable patterns even before any source file exists', () => {
+  for (const pattern of ['src/[z-a]', 'src/[x', 'src/{x', 'src/!(x).ts', 'src/{1..3}.ts']) {
+    expect(reviewWatchPaths({ environment: raw, files: [] }, ['src/**', pattern]), pattern)
+      .toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  }
+});
+
+test('requires a complete workspace directory prefix', () => {
+  for (const workspacePrefix of ['pkg', '../pkg/', 'a//b/', '/pkg/']) {
+    expect(reviewWatchPaths({ workspacePrefix, environment: raw, files }, ['**/*']))
+      .toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  }
+});
+
+test('matches wildcard characters as Unicode code points including astral characters and newlines', () => {
+  const paths = ['lib/💡.ts', 'lib/💡a.ts', 'lib/光.ts', 'lib/\n.ts', 'lib/.ts'];
+  const watch = { files: paths.map((path) => file(path, '内容')), environment: raw };
+  for (const [pattern, matches] of [
+    ['lib/?.ts', ['lib/\n.ts', 'lib/光.ts', 'lib/💡.ts']],
+    ['lib/[💡].ts', ['lib/💡.ts']],
+    ['lib/💡?.ts', ['lib/💡a.ts']],
+    ['lib/\n.ts', ['lib/\n.ts']],
+    ['lib/💡.ts', ['lib/💡.ts']],
+    ['lib/{💡a,光}.ts', ['lib/光.ts', 'lib/💡a.ts']],
+  ] as const) {
+    expect(reviewWatchPaths(watch, [pattern]), pattern).toMatchObject({ ok: true, matches });
+  }
+  for (const pattern of ['src/{a,}', 'src/{ok,b*d}', 'src/@(a|?)']) {
+    expect(reviewWatchPaths(watch, [pattern])).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  }
+});
+
+test('accepts unordered recovery IDs but checks every supplied and previously watched path', () => {
+  const current = { ...previous, decidedAt: '2026-02-01T00:00Z', baseline: {
+    ...previous.baseline, currentPaths: ['src/old.ts', 'other/**'],
+  } };
+  const old = [
+    { id: 'GATE2-z', decidedAt: '2026-02-03T00:00Z', baseline: { commit: 'old' } },
+    { id: 'GATE2-a', decidedAt: '2026-02-02T00:00Z' },
+    current,
+  ];
+  const assess = (previousPaths: string[]) => reviewWatchPaths({
+    environment: raw, files, recovery: { previousPaths, reconfirmedDecisionIds: ['GATE2-z', 'GATE2-a'] },
+  }, currentPaths, old);
+  const paths = current.baseline.currentPaths;
+  expect(assess(paths)).toMatchObject({ ok: true, baseline: { reconfirmedDecisionIds: ['GATE2-a', 'GATE2-z'] } });
+  expect(assess([...paths, ' '])).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(assess(['src/old.ts'])).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+});
+
+test('keeps partial alternatives and incomplete paths out of the reviewed set', () => {
+  const paths = ['src/a.tz', 'src/a.xs', 'src/a.ts', 'src/a.ss', 'src/a.t', 'src/a.tsx', 'src/sub/.h/x.ts'];
+  const watch = { files: paths.map((path) => file(path, '内容')), environment: raw };
+  const review = () => reviewWatchPaths(watch, ['src/**/a.{ts,js}', 'src/a.ts/?']);
+  expect(review).not.toThrow();
+  expect(review()).toMatchObject({ matches: ['src/a.ts'] });
+});
+
+test('matches character classes by full code point even for a shared high surrogate', () => {
+  const watch = { environment: raw, files: [file('lib/💡.ts', '1'), file('lib/💢.ts', '2')] };
+  expect(reviewWatchPaths(watch, ['lib/[💡].ts'])).toMatchObject({ ok: true, matches: ['lib/💡.ts'] });
+  expect(reviewWatchPaths(watch, ['lib/[!💡].ts'])).toMatchObject({ ok: true, matches: ['lib/💢.ts'] });
+});
+
+test('rejects empty path components without confusing an invalid pattern with zero matches', () => {
+  for (const pattern of ['src//a.ts', '/src/a.ts', 'src/']) {
+    const review = () => reviewWatchPaths({ environment: raw, files }, [pattern]);
+    expect(review).not.toThrow();
+    expect(review()).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  }
+});
+
+test('recovers the initial saved scope when its own predecessor is absent', () => {
+  const recorded = () => reviewWatchPaths({ environment: raw, files }, currentPaths, [previous]);
+  expect(recorded).not.toThrow();
+  expect(recorded()).toMatchObject({
+    ok: true, matches: ['src/new.ts', 'src/old.ts'],
+    baseline: { method: 'raw', previousPaths: oldPaths, currentPaths },
+  });
+});

@@ -1,12 +1,16 @@
 import {
+  isValidId,
   normalizeId,
   riskIdFor,
+  type DecisionRecord,
   type ExternalCharterFrontmatter,
   type FeatureDesign,
   type FeaturePlan,
   type IncompletenessRecord,
   type QuestionRecord,
 } from '@veridia/schema';
+import type { GateInputs } from './gate-inputs.ts';
+import type { GateIssue } from './gate-issue.ts';
 
 export interface FeatureInputs {
   readonly plan: FeaturePlan;
@@ -16,53 +20,84 @@ export interface FeatureInputs {
   readonly charters: readonly ExternalCharterFrontmatter[];
 }
 
+export interface FeatureDefinition {
+  readonly id: string;
+  // 廃止済みセッションには宣言の内外が残らない。
+  readonly kind: 'requirement' | 'risk' | 'feature' | 'model' | 'defeater'
+    | 'inlineSession' | 'externalSession' | 'session';
+  readonly retired: boolean;
+}
+
+export interface FeatureIds {
+  readonly definitions: readonly FeatureDefinition[];
+  readonly active: readonly string[];
+  readonly retired: readonly string[];
+}
+
+type RiskEnvelope = Pick<ExternalCharterFrontmatter, 'id' | 'requirements' | 'risks'>;
+
 export function extractFeatureIds(
   plan: FeaturePlan,
   design?: FeatureDesign,
   charters: readonly ExternalCharterFrontmatter[] = [],
-) {
-  const active = plan.requirements.flatMap(({ id }) => [id, riskIdFor(id)]);
-  const retired = [
-    ...(plan.retired?.requirements ?? []).flatMap((id) => [id, riskIdFor(id)]),
-    ...(plan.retired?.models ?? []),
-    ...(plan.retired?.defeaters ?? []),
-    ...(plan.retired?.sessions ?? []),
-  ];
-  active.push(plan.featureId);
+): FeatureIds {
+  const active: FeatureDefinition[] = [];
+  const historical: FeatureDefinition[] = [];
+  const archived = plan.requirements.length === 0;
+  function define(id: string, kind: FeatureDefinition['kind'], retired = archived) {
+    (retired ? historical : active).push({ id, kind, retired });
+  }
+  for (const id of plan.retired?.requirements ?? []) {
+    define(id, 'requirement', true);
+    define(riskIdFor(id), 'risk', true);
+  }
+  for (const id of plan.retired?.models ?? []) define(id, 'model', true);
+  for (const id of plan.retired?.defeaters ?? []) define(id, 'defeater', true);
+  for (const id of plan.retired?.sessions ?? []) define(id, 'session', true);
+
+  for (const { id } of plan.requirements) {
+    define(id, 'requirement');
+    define(riskIdFor(id), 'risk');
+  }
+  define(plan.featureId, 'feature');
 
   const planOnlyModels = new Set(plan.formalTargets?.map((target) => target.modelId));
   for (const mode of design?.designModes ?? []) {
     if ('id' in mode) {
-      active.push(mode.id);
+      define(mode.id, mode.mode === 'exploratory-sbtm' ? 'inlineSession' : 'model');
       if (mode.mode === 'formal-z3-mr') planOnlyModels.delete(mode.id);
     }
   }
-  for (const id of planOnlyModels) active.push(id);
-  for (const { id } of design?.defeaters ?? []) active.push(id);
-  for (const { id } of charters) active.push(id);
-  if (plan.requirements.length === 0) return { active: [], retired: [...retired, ...active] };
-  return { active, retired };
+  for (const id of planOnlyModels) define(id, 'model');
+  for (const { id } of design?.defeaters ?? []) define(id, 'defeater');
+  for (const { id } of charters) define(id, 'externalSession');
+  return {
+    active: active.map(({ id }) => id),
+    retired: historical.map(({ id }) => id),
+    definitions: [...active, ...historical],
+  };
 }
 
-export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean) {
+export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean): GateIssue[] {
   const { plan, questions, incompleteness } = input;
   const design = planOnly ? undefined : input.design;
-  const charters = planOnly ? [] : input.charters;
-  const ids = extractFeatureIds(plan, design, charters);
-  const issues: { code: string; id: string }[] = [];
+  const { definitions } = extractFeatureIds(plan, design, planOnly ? undefined : input.charters);
+  const issues: GateIssue[] = [];
   const seen = new Set<string>();
-  for (const id of [...ids.active, ...ids.retired]) {
+  const byId = new Map<string, FeatureDefinition>();
+  for (const definition of definitions) {
+    const { id } = definition;
     const key = normalizeId(id);
     if (seen.has(key)) issues.push({ code: 'duplicate_id', id });
     seen.add(key);
+    byId.set(id, definition);
   }
-  const active = new Set(ids.active);
-  const retired = new Set(ids.retired);
+
   function check(refs?: readonly string[], historical = false) {
     for (const id of refs ?? []) {
-      if (active.has(id)) continue;
-      if (!retired.has(id)) issues.push({ code: 'undefined_reference', id });
-      else if (!historical) issues.push({ code: 'retired_reference', id });
+      const target = byId.get(id);
+      if (!target) issues.push({ code: 'undefined_reference', id });
+      else if (target.retired && !historical) issues.push({ code: 'retired_reference', id });
     }
   }
   check(plan.lightBrief?.requirements);
@@ -72,14 +107,82 @@ export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean) 
     check(entry.requirements, entry.status === 'closed');
     check(entry.defeaters, entry.status === 'closed');
   }
-  for (const defeater of design?.defeaters ?? []) check(defeater.requirements);
-  for (const mode of [...(design?.designModes ?? []), ...charters]) {
-    if ('externalCharter' in mode) {
-      check([mode.externalCharter]);
-    } else {
-      check(mode.requirements);
-      check(mode.risks);
+  if (!design) return issues;
+  for (const defeater of design.defeaters ?? []) {
+    check(defeater.requirements, defeater.resolution === 'resolved_by_spec_update');
+  }
+
+  function envelope({ id, requirements, risks }: RiskEnvelope) {
+    const before = issues.length;
+    check(requirements);
+    check(risks);
+    if (issues.length !== before) return;
+    const expected = new Set(requirements.map(riskIdFor));
+    const actual = new Set(risks);
+    if (expected.size !== actual.size || [...expected].some((risk) => !actual.has(risk))) {
+      issues.push({ code: 'traceability_bypass', id });
     }
   }
+  const inline = new Set(Object.keys(design.exploratoryCharters ?? {}));
+  const external = new Set<string>();
+  let structured = false;
+  for (const mode of design.designModes ?? []) {
+    if ('externalCharter' in mode) {
+      const id = mode.externalCharter;
+      external.add(id);
+      check([id]);
+      if (byId.get(id)?.kind === 'inlineSession') issues.push({ code: 'traceability_bypass', id });
+      continue;
+    }
+    envelope(mode);
+    const { id } = mode;
+    if (mode.mode === 'structured-model') {
+      structured = true;
+      if (!design.structuredModel) issues.push({ code: 'design_model_missing', id });
+    } else if (mode.mode === 'exploratory-sbtm' && !inline.delete(id)) {
+      issues.push({ code: 'design_model_missing', id });
+    }
+  }
+  if (design.structuredModel && !structured) {
+    issues.push({ code: 'undeclared_design_model', id: plan.featureId });
+  }
+  for (const id of inline) issues.push({ code: 'undeclared_design_model', id });
+  for (const charter of input.charters) {
+    if (!external.has(charter.id)) issues.push({ code: 'undeclared_design_model', id: charter.id });
+    envelope(charter);
+  }
+  return issues;
+}
+
+export function checkDecisionReferences(
+  record: DecisionRecord,
+  snapshot: GateInputs,
+): readonly GateIssue[] {
+  const issues: GateIssue[] = [];
+  const { plan, design } = snapshot.feature;
+  // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
+  const owners = new Map<string, Pick<QuestionRecord, 'id' | 'feature'> | null>();
+  function define(id: string, feature: string) {
+    const key = normalizeId(id);
+    owners.set(key, owners.has(key) ? null : { id, feature });
+  }
+  for (const { value } of snapshot.questions) define(value.id, value.feature);
+  for (const { value } of snapshot.incompleteness) define(value.id, value.feature);
+  design.defeaters?.forEach(({ id }) => define(id, plan.featureId));
+  // 決裁は履歴なので、廃止済みの Defeater も参照できる。
+  plan.retired?.defeaters?.forEach((id) => define(id, plan.featureId));
+
+  function check(kind: 'question' | 'incompleteness' | 'defeater', ids?: readonly string[]) {
+    for (const id of ids ?? []) {
+      const owner = owners.get(normalizeId(id));
+      if (!isValidId(id, kind)) issues.push({ code: 'traceability_bypass', id });
+      else if (owner === null) issues.push({ code: 'duplicate_id', id });
+      else if (owner?.id !== id) issues.push({ code: 'undefined_reference', id });
+      else if (owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
+    }
+  }
+  check('question', record.questions);
+  check('incompleteness', record.incompleteness);
+  check('defeater', record.defeaters);
   return issues;
 }

@@ -1,15 +1,19 @@
 import * as z from 'zod/mini';
-import { isIsoTimestampWithTimezone, isNonBlankString, isSha256Hex } from './identifiers.ts';
+import { isIsoTimestampWithTimezone, isNonBlankString } from './identifiers.ts';
 import { SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
 import {
   addCustomProblem,
   idSchema,
   isoTimestampSchema,
+  isPlainArray,
+  isPlainRecord,
+  issuesToProblems,
   nonBlankStringSchema,
   omitUndefinedProperties,
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
+  sha256Schema,
   strictPlainArray,
   strictPlainObject,
 } from './zod-helpers.ts';
@@ -76,19 +80,25 @@ const historySchema = strictPlainArray(
     decidedBy: nonBlankStringSchema(),
     answeredAt: isoTimestampSchema(),
     operationId: operationIdSchema,
-    answerHash: z.string().check(z.refine(isSha256Hex, 'SHA-256（小文字16進64桁）が必要です')),
+    answerHash: sha256Schema(),
   }),
 ).check(
-  z.superRefine((history, ctx) => {
+  z.superRefine<readonly unknown[]>((history, ctx) => {
     for (const [index, entry] of history.entries()) {
-      if (index > 0 && entry.operationId === undefined) {
+      if (index > 0 && isPlainRecord(entry) && !Object.hasOwn(entry, 'operationId')) {
         addCustomProblem(ctx, 'invalid_value', '操作 ID を省略できるのは先頭の旧回答だけです', [
           index, 'operationId',
         ]);
       }
     }
-  }),
+  }, { when: ({ value }) => isPlainArray(value) }),
 );
+
+// 未回答時は項目の存在だけを診断する。未知キーは questionBaseSchema で拒否する。
+const answerMetadataSchema = z.object({
+  operationId: operationIdSchema,
+  history: z.exactOptional(historySchema),
+});
 
 const questionBaseSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
@@ -105,8 +115,8 @@ const questionBaseSchema = z.strictObject({
   rationale: z.optional(z.unknown()),
   decidedBy: z.optional(z.unknown()),
   answeredAt: z.optional(z.unknown()),
-  operationId: operationIdSchema,
-  history: z.exactOptional(historySchema),
+  operationId: z.optional(z.unknown()),
+  history: z.optional(z.unknown()),
 });
 
 function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly SchemaProblem[] {
@@ -114,7 +124,7 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
 
   if (record.status === 'open') {
     for (const field of ALL_ANSWER_FIELDS) {
-      if (record[field] !== undefined) {
+      if (Object.hasOwn(record, field)) {
         problems.push({
           code: 'invalid_value',
           pointer: `/${field}`,
@@ -125,8 +135,12 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
     return problems;
   }
 
+  const metadata = answerMetadataSchema.safeParse(record);
+  if (!metadata.success) {
+    for (const problem of issuesToProblems(metadata.error.issues)) problems.push(problem);
+  }
   if (record.status === 'answered') {
-    if (record.history !== undefined && record.operationId === undefined) {
+    if (record.history !== undefined && !Object.hasOwn(record, 'operationId')) {
       problems.push({
         code: 'invalid_value',
         pointer: '/operationId',
@@ -215,8 +229,8 @@ export function parseQuestion(raw: unknown): Parsed<QuestionRecord> {
       rationale: data.rationale as string,
       decidedBy: data.decidedBy as string,
       answeredAt: data.answeredAt as string,
-      operationId: data.operationId,
-      history: data.history,
+      operationId: data.operationId as string | undefined,
+      history: data.history as readonly AnswerHistoryEntry[] | undefined,
     }),
   };
 }

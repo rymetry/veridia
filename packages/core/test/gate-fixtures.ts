@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parsePlan, parseDesign } from '@veridia/schema';
 import type {
   AnsweredQuestionRecord, DecisionAudit, DecisionRecord, FeaturePlan, GateKind,
   IncompletenessRecord, ProjectConfig,
@@ -6,15 +7,20 @@ import type {
 import type { GateSnapshot } from '../src/gate-decisions.ts';
 
 export const now = Date.parse('2026-03-01T00:00:00Z');
-export const plan: FeaturePlan = {
+export const featureText = JSON.stringify({
   schemaVersion: 1, featureId: 'FEAT-order', title: '注文', tailoring: 'light-brief',
   watchPaths: ['src/**'],
   requirements: [{
     id: 'REQ-a', summary: '注文を登録する',
-    risk: { impact: 1, probability: 2, effectiveLevel: 'Low' },
+    risk: { impact: 1, probability: 2 },
     source: { ref: '注文規約', version: 'v2', text: '商品を注文できる' },
   }],
-};
+});
+const parsedPlan = parsePlan(JSON.parse(featureText));
+const parsedDesign = parseDesign(JSON.parse(featureText));
+if (!parsedPlan.ok || !parsedDesign.ok) throw new Error('正本の検証に失敗しました');
+export const plan: FeaturePlan = parsedPlan.value;
+
 export const project: ProjectConfig = {
   schemaVersion: 1,
   valueProfile: { impact: { 1: '軽微', 2: '小', 3: '中', 4: '大', 5: '重大' } },
@@ -45,7 +51,7 @@ export function hash(bytes: Uint8Array | string) {
 export const snapshot: GateSnapshot = {
   project,
   feature: {
-    ...file('qa/features/order.yaml', 'title: 注文\n'), plan, design: { schemaVersion: 1 },
+    ...file('qa/features/order.yaml', featureText), plan, design: parsedDesign.value,
   },
   questions: [], incompleteness: [], charters: [], decisions: [],
   watch: { environment: { kind: 'non_git' }, files: [file('src/order.ts', 'register()')] },

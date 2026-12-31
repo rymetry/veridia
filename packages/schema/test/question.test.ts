@@ -139,6 +139,21 @@ describe('parseQuestion', () => {
     });
   });
 
+  test('checks operation IDs only on plain entries of a plain history array', () => {
+    class History extends Array<AnswerHistoryEntry> {}
+    const input = { ...validAnsweredQuestion(), operationId: 'op-1' };
+    expect(parseQuestion({ ...input, history: new History(legacyEntry, legacyEntry) })).toStrictEqual({
+      ok: false,
+      problems: [{ code: 'invalid_value', pointer: '/history', message: '配列である必要があります' }],
+    });
+    expect(parseQuestion({ ...input, history: [legacyEntry, 42] })).toStrictEqual({
+      ok: false,
+      problems: [{
+        code: 'invalid_value', pointer: '/history/1', message: 'オブジェクトである必要があります',
+      }],
+    });
+  });
+
   test.each([
     [{ operationId: '' }, '/operationId'],
     [{ operationId: undefined }, '/operationId'],

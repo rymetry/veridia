@@ -78,6 +78,8 @@ test('keeps the origin of each charter and requires an exact external declaratio
     .toStrictEqual([{ code: 'traceability_bypass', id: inline.id }]);
   expect(assess({ designModes: [external], retired: { sessions: [charter.id] } }))
     .toStrictEqual([{ code: 'retired_reference', id: charter.id }]);
+  expect(assess({ ...fields, retired: { sessions: ['SES-OUT'] } }, [charter]))
+    .toStrictEqual([{ code: 'duplicate_id', id: 'SES-OUT' }]);
 });
 
 test('compares risk sets for inline and external envelopes only when references resolve', () => {
@@ -96,6 +98,11 @@ test('compares risk sets for inline and external envelopes only when references 
   ]);
   expect(assess({ designModes: [external] }, [{ ...charter, risks: ['RISK-REQ-b'] }]))
     .toStrictEqual([{ ...error, id: charter.id }]);
+  expect(assess({
+    requirements: [...raw.requirements, { ...requirement, id: 'REQ-c' }], designModes: [external],
+  }, [{
+    ...charter, requirements: ['REQ-a', 'REQ-b'], risks: ['RISK-REQ-a', 'RISK-REQ-c'],
+  }])).toStrictEqual([{ ...error, id: charter.id }]);
 });
 
 const resolved = {
@@ -163,6 +170,13 @@ test('rejects missing or mistyped decision references even when all input hashes
     validity: 'stale',
     issues: ['Q-no', 'INC-no', 'DEF-no'].map((id) => ({ code: 'undefined_reference', id })),
   });
+  expect(compare(input, { ...broken, outcome: 'rejected' })).toStrictEqual({
+    validity: 'invalid',
+    issues: [
+      { code: 'rejected' },
+      ...['Q-no', 'INC-no', 'DEF-no'].map((id) => ({ code: 'undefined_reference', id })),
+    ],
+  });
   expect(compare(input, {
     ...approval, questions: [waiver.id], incompleteness: [resolved.id], defeaters: [question.id],
   })).toStrictEqual({
@@ -187,5 +201,19 @@ test('checks question and ledger ownership without including foreign files in ha
   expect(compare(other, { ...approval, questions: [q.id], incompleteness: [inc.id] })).toStrictEqual({
     validity: 'stale',
     issues: [q.id, inc.id].map((id) => ({ code: 'foreign_reference', id })),
+  });
+});
+
+test('rejects ambiguous decision targets regardless of snapshot order but matches references exactly', () => {
+  const { input, approval } = referencedApproval();
+  const foreign = { ...question, id: 'Q-ANSWER', feature: 'FEAT-x' };
+  const collision = { ...file('qa/questions/Q-x.yaml', JSON.stringify(foreign)), value: foreign };
+  for (const questions of [[...input.questions, collision], [collision, ...input.questions]]) {
+    expect(compare({ ...input, questions }, approval)).toStrictEqual({
+      validity: 'stale', issues: [{ code: 'duplicate_id', id: question.id }],
+    });
+  }
+  expect(compare(input, { ...approval, questions: [foreign.id] })).toStrictEqual({
+    validity: 'stale', issues: [{ code: 'undefined_reference', id: foreign.id }],
   });
 });
