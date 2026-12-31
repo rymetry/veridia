@@ -59,3 +59,67 @@ test.each(['', 'not json\n{"op":"exit","marker":"done"}\n'])('fails before exit 
   expect(child.status).toBe(1);
   expect(child.stdout).toBe('config 1\n[2,"(get-info :name)\\n(get-info :version)"]\nhello\n');
 });
+
+const delayedModule = `
+  let live = false;
+  const memory = Buffer.alloc(256, 255);
+  Object.assign(em, {
+    HEAPU8: memory,
+    _malloc(size) {
+      if (live) throw new Error('still in use');
+      live = true;
+      memory.fill(255);
+      console.log('allocated', size);
+      return 16;
+    },
+    _free(ptr) {
+      console.log('released', ptr);
+      live = false;
+    },
+    async_call: (fn, ...args) => new Promise((resolve, reject) => {
+      setImmediate(() => {
+        if (!live) return reject(new Error('already released'));
+        try { resolve(fn(...args)); } catch (error) { reject(error); }
+      });
+    }),
+    _async_Z3_eval_smtlib2_string(ctx, ptr) {
+      const end = memory.indexOf(0, ptr);
+      if (end < 0) throw new Error('unterminated');
+      const text = memory.toString('utf8', ptr, end);
+      if (text === 'reject') throw new Error('worker failed');
+      return JSON.stringify([ctx, text]);
+    },
+  });
+  export const init = () => ({ Z3, em });
+`;
+
+test('retains null-terminated UTF-8 until each asynchronous evaluation finishes', async () => {
+  const text = '(assert (= x "青🍀"))';
+  const child = await run('delayed.mjs', delayedModule, [
+    JSON.stringify({ op: 'handshake', marker: 'hello' }),
+    JSON.stringify({ op: 'step', reset: true, smt: text, marker: 'step' }),
+    JSON.stringify({ op: 'exit', marker: 'done' }),
+  ].join('\n') + '\n');
+  expect(child.status).toBe(0);
+  const hello = '(get-info :name)\n(get-info :version)';
+  const script = '(reset)\n' + text;
+  expect(child.stdout.split('\n')).toStrictEqual([
+    'config 1',
+    'allocated ' + (Buffer.byteLength(hello) + 1), 'released 16', JSON.stringify([2, hello]), 'hello',
+    'allocated ' + (Buffer.byteLength(script) + 1), 'released 16', JSON.stringify([2, script]), 'step',
+    'context 2', 'threads', 'done', '',
+  ]);
+});
+
+test('releases the script on worker rejection and does not acknowledge the request', async () => {
+  const child = await run('rejection.mjs', delayedModule, '{"op":"step","marker":"step","smt":"reject"}\n');
+  expect(child.status).toBe(1);
+  expect(child.stdout).toBe('config 1\nallocated 7\nreleased 16\n');
+});
+
+test('does not evaluate or release a null allocation', async () => {
+  const child = await run('allocation.mjs', delayedModule + 'em._malloc = () => 0;',
+    '{"op":"handshake","marker":"hello"}\n');
+  expect(child.status).toBe(1);
+  expect(child.stdout).toBe('config 1\n');
+});

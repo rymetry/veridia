@@ -150,7 +150,7 @@ export async function resolveSolver(cwd: string, config: SolverConfig): Promise<
   for (const location of workspaceSolverPaths(cwd, platform)) {
     try {
       const exists = await lstat(location).catch((error: unknown) => {
-        if (isMissing(error)) return null;
+        if (isMissing(error) || (isObject(error) && error.code === 'ENOTDIR')) return null;
         throw error;
       });
       if (exists) return selected(await workspaceSolver(location));

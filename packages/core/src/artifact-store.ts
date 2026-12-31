@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import paths, { basename, dirname, isAbsolute, join, normalize, parse, posix, relative, sep } from 'node:path';
+import paths, { basename, dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
 import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
 import { STANDARD_DIRECTORIES, TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
@@ -405,7 +405,9 @@ async function resolveCachePath(path: string, writing: boolean): Promise<string>
           ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(String(error.code)))) throw error;
       // realpath だけでは未作成のパスとリンク切れを区別できない。
       const kind = await nodeFileOps.kind(ancestor).catch((cause: unknown) => {
-        if (cause instanceof Error && 'code' in cause && cause.code === 'ENOTDIR') return 'absent';
+        // 中間のファイルや循環リンクでは子を lstat できない。親に遡って障害箇所を報告する。
+        if (cause instanceof Error && 'code' in cause &&
+            (cause.code === 'ENOTDIR' || cause.code === 'ELOOP')) return 'absent';
         throw cause;
       });
       if (kind === 'absent') continue;
@@ -434,7 +436,7 @@ async function resolveCachePath(path: string, writing: boolean): Promise<string>
 async function protectedDirectories(root: string) {
   const paths = new Set([join(root, 'qa')]);
   async function variants(parent: string, name: string, prefix: string) {
-    const matches = (await nodeFileOps.names(parent)).filter((entry) => entry.toLowerCase() === name);
+    const matches = (await nodeFileOps.names(parent)).sort().filter((entry) => entry.toLowerCase() === name);
     for (const entry of matches) {
       const path = join(parent, entry);
       const real = await nodeFileOps.resolve(path).catch((cause: unknown) => {
@@ -473,7 +475,8 @@ export async function inspectWorkspaceSolverPaths(
   }
 
   async function checkCache(cacheRoot: string, writing: boolean) {
-    const base = normalize(cacheRoot);
+    // ルートを保ちつつ末尾の区切りを除き、lstat がリンク自体を調べられるようにする。
+    const base = paths.resolve(cacheRoot);
     for (const path of [base, join(base, 'solver'), join(base, 'solver/generations')]) {
       const real = await resolveCachePath(path, writing);
       if (inside(real) || inside(path) || (path !== base &&

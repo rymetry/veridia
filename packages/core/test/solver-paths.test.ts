@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { join, posix, sep, win32 } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import * as formal from '@veridia/formal';
 import { prepareSolver } from '../src/prepare-solver.ts';
@@ -340,4 +340,30 @@ test('rejects a cyclic cache link without reporting a missing directory', async 
   });
   await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: cache }))
     .rejects.toMatchObject({ code: 'SOLVER_CONFIG_INVALID', cause });
+});
+
+test.each(['', sep, sep + 'sub', sep + '.veridia'])('refuses a cycle at the cache or its ancestor: %j', async (suffix) => {
+  const { cwd, cache, env, parent } = await fixture();
+  const other = join(parent, 'other');
+  await symlink(other, cache, 'junction');
+  await symlink(cache, other, 'junction');
+  const target = cache + suffix;
+  await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: target }))
+    .rejects.toMatchObject({
+      code: 'SOLVER_CONFIG_INVALID', details: { variable: 'VERIDIA_CACHE_DIR', externalPath: cache },
+    });
+  const { beforeCacheWrite } = await inspectWorkspaceSolverPaths(cwd, env);
+  await expect(beforeCacheWrite(target)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { externalPath: cache },
+  });
+  expect(await readdir(cwd)).toStrictEqual([]);
+});
+
+test('reports the first broken spelling in a stable order', async () => {
+  const { cwd, cache, env } = await fixture();
+  await symlink(cache, join(cwd, 'QA'), 'junction');
+  vi.spyOn(nodeFileOps, 'names').mockResolvedValueOnce(['qa', 'QA']);
+  await expect(inspectWorkspaceSolverPaths(cwd, env)).rejects.toMatchObject({
+    code: 'WORKSPACE_CONFLICT', details: { path: 'QA' },
+  });
 });

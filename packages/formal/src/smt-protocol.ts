@@ -32,7 +32,7 @@ export function parseHandshake(text: string): string {
   const name = pairValue(first, ':name');
   const version = pairValue(second, ':version');
   if (extra.length || typeof name !== 'object' || !('text' in name) ||
-      typeof version !== 'object' || !('text' in version) || !version.text) {
+      typeof version !== 'object' || !('text' in version) || !version.text.trim()) {
     throw new ProtocolError('Z3 の初期応答が不正です。');
   }
   if (name.text !== 'Z3') throw new NonZ3Error('Z3 以外のソルバが応答しました。');

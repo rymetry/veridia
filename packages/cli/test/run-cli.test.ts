@@ -4,7 +4,7 @@ import { createWriteStream } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { expectSolverExit } from '../../../tooling/expect-solver-exit.ts';
 import * as core from '@veridia/core';
 import { OperationError } from '@veridia/core';
@@ -837,6 +837,7 @@ test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as co
       });
     `;
     if (mode !== 'missing') {
+      onTestFinished(() => { vi.mocked(spawn).mockReset(); });
       vi.mocked(spawn).mockImplementationOnce((_file, _args, opts) =>
         cp.spawn(process.execPath, ['-e', stub, mode], opts));
     }
@@ -854,7 +855,10 @@ test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as co
       });
     } else {
       const expected = mode === 'invalid-reply'
-        ? { status: 'solver_error', solver: { source: 'env', version: '4' }, smoke: { passed: false, reason: 'protocol_error' } }
+        ? {
+              status: 'solver_error', solver: { source: 'env', version: '4' },
+              smoke: { passed: false, reason: 'protocol_error', message: expect.stringMatching(/before_checkpoint.*check-sat/) },
+            }
         : mode === 'path-timeout'
           ? { status: 'solver_timeout', solver: { source: 'path' }, smoke: { passed: false, timeoutMs } }
           : { status: 'solver_not_found', solver: null };

@@ -261,3 +261,37 @@ test.each([Object.assign(new Error('disk'), { code: 'EIO' }), { code: 'EMFILE' }
     }
   },
 );
+
+test('continues past a node_modules file to an installed parent workspace solver', async () => {
+  await workspace();
+  await writeFile(join(cwd, 'node_modules'), 'file');
+  const location = join(directory, pkg.main);
+  await expect(resolve()).resolves.toMatchObject({
+    ok: true, solver: { stage: 'workspace', location },
+    attempts: [noNative, { stage: 'workspace', status: 'selected', location }],
+  });
+});
+
+test('continues only a workspace search on ENOTDIR and still reports a broken cache', async () => {
+  const failure = Object.assign(new Error('directory'), { code: 'ENOTDIR' });
+  vi.mocked(lstat).mockRejectedValueOnce(failure);
+  vi.mocked(readdir).mockRejectedValueOnce(failure);
+  await expect(resolve()).resolves.toStrictEqual({
+    ok: true, solver: null,
+    attempts: [noNative, noWorkspace, {
+      stage: 'cache', source: 'cache-wasm', status: 'unusable',
+      location: join(cache, 'solver', 'generations'), reason: 'Error: directory',
+    }],
+  });
+});
+
+test('does not misclassify an unexpected workspace failure as a missing package', async () => {
+  await workspace();
+  vi.mocked(lstat).mockRejectedValueOnce(null);
+  await expect(resolve()).resolves.toStrictEqual({
+    ok: true, solver: null, attempts: [noNative, {
+      stage: 'workspace', source: 'workspace', status: 'unusable',
+      location: join(cwd, 'node_modules', 'z3-solver'), reason: 'null',
+    }, noCache],
+  });
+});

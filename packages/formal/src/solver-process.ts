@@ -21,6 +21,7 @@ type ProcessResult<T> =
   | {
       ok: false;
       failure: Failure;
+      detail?: string;
       confirmed: boolean;
       shutdown: boolean;
       exitCode: number | null;
@@ -30,7 +31,7 @@ type ProcessResult<T> =
 interface Transport {
   exchange(frame: string, marker: string): Promise<string>;
   check(): void;
-  fail(reason: ConfirmedSolverErrorReason): never;
+  fail(reason: ConfirmedSolverErrorReason, detail?: string): never;
 }
 
 type State<T> =
@@ -47,7 +48,7 @@ async function waitFor(event: Promise<void>): Promise<void> {
 }
 
 function readFrame(marker: string, accept: (text: string) => void) {
-  const escaped = marker.replace(/[.*+?^${()|[\]\\]/g, '\\$&');
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`\\n${escaped}\\r?\\n`);
   const overlap = ('\n' + marker + '\r').length;
   const initialLineBreak = '\n';
@@ -59,15 +60,14 @@ function readFrame(marker: string, accept: (text: string) => void) {
     if (!match) {
       parts.push(block.slice(0, -overlap));
       markerSuffix = block.slice(-overlap);
-      return true;
+      return;
     }
-    if (/[^ \r\n\t]/.test(block.slice(match.index + match[0].length))) return false;
+    if (/[^ \r\n\t]/.test(block.slice(match.index + match[0].length))) return 'マーカーの後に余分な出力があります。';
     parts.push(block.slice(0, match.index + 1));
     const payload = Buffer.from(parts.join('').slice(initialLineBreak.length), 'latin1');
     const text = payload.toString('utf8');
-    if (!Buffer.from(text).equals(payload)) return false;
+    if (!Buffer.from(text).equals(payload)) return '応答に不正な UTF-8 があります。';
     accept(text);
-    return true;
   };
 }
 
@@ -124,16 +124,16 @@ export async function runSolverProcess<T>(
     child.stderr.off('error', onReadError).on('error', ignore);
   }
 
-  function fail(first: Failure | { cause: unknown }) {
+  function fail(first: Failure | { cause: unknown }, detail?: string) {
     if (state.kind === 'settled' || state.kind === 'reaping') return;
     const shutdown = state.kind === 'shutdown';
     state = { kind: 'reaping' };
     pending?.reject(stopped);
     pending = undefined;
-    void recover(first, shutdown);
+    void recover(first, shutdown, detail);
   }
 
-  async function recover(first: Failure | { cause: unknown }, shutdown: boolean) {
+  async function recover(first: Failure | { cause: unknown }, shutdown: boolean, detail?: string) {
     if (alive()) child.kill('SIGKILL');
     await waitFor(closed.promise);
     child.stdin.destroy();
@@ -145,7 +145,7 @@ export async function runSolverProcess<T>(
     if (typeof first === 'object') {
       result.reject(confirmed ? first.cause : new Error('ソルバの終了を確認できません。', first));
     } else {
-      result.resolve({ ok: false, failure: first, shutdown, confirmed, exitCode, signal });
+      result.resolve({ ok: false, failure: first, detail, shutdown, confirmed, exitCode, signal });
     }
   }
 
@@ -157,8 +157,12 @@ export async function runSolverProcess<T>(
   function onOutput(chunk: Buffer) {
     stdoutBytes += chunk.length;
     if (stdoutBytes > 16 * 1024 * 1024) return fail('output_limit_exceeded');
-    const valid = pending ? pending.read(chunk) : !/[^ \r\n\t]/.test(chunk.toString('latin1'));
-    if (!valid) fail('protocol_error');
+    if (pending) {
+      const detail = pending.read(chunk);
+      if (detail) fail('protocol_error', detail);
+    } else if (/[^ \r\n\t]/.test(chunk.toString('latin1'))) {
+      fail('protocol_error', '応答待ちでないときに出力がありました。');
+    }
   }
 
   function onDiagnostic(chunk: Buffer) {
@@ -210,8 +214,9 @@ export async function runSolverProcess<T>(
     fail('premature_exit');
   }
 
-  function onReadError() {
-    fail('protocol_error');
+  function onReadError(this: ChildProcessWithoutNullStreams['stdout']) {
+    const stream = this === child.stdout ? 'stdout' : 'stderr';
+    fail('protocol_error', stream + ' の読み取りに失敗しました。');
   }
 
   function exchange(frame: string, marker: string) {
@@ -231,7 +236,7 @@ export async function runSolverProcess<T>(
     if (!alive()) return fail('premature_exit');
     state = { kind: 'shutdown', value, acknowledged: false };
     const read = readFrame(options.exit.marker, (text) => {
-      if (/[^ \r\n\t]/.test(text)) return fail('protocol_error');
+      if (/[^ \r\n\t]/.test(text)) return fail('protocol_error', '終了マーカーの前に余分な出力があります。');
       if (state.kind === 'shutdown') state.acknowledged = true;
       pending = undefined;
     });
@@ -246,8 +251,8 @@ export async function runSolverProcess<T>(
   function start() {
     void interact({
       exchange, check,
-      fail(reason) {
-        fail(reason);
+      fail(reason, detail) {
+        fail(reason, detail);
         throw stopped;
       },
     }).then(shutdown).catch((cause: unknown) => fail({ cause }));

@@ -324,7 +324,9 @@ test.each(['timeout', 'protocol_error'])('discards snapshots on unconfirmed %s a
   const outcome = await settled(result);
   expect(outcome).toStrictEqual({
     status: 'solver_error', phase: 'after_checkpoint', reason: 'termination_unconfirmed',
-    message: expect.stringContaining(event === 'timeout' ? 'solver_timeout' : 'protocol_error'),
+    message: event === 'timeout'
+      ? 'ソルバの終了を確認できません。初期異常は solver_timeout です。'
+      : expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat/),
     exitCode: null, signal: null, solver: { ...options.solver, version: '4.15.4' },
     ...(event === 'timeout' ? { timeoutMs: options.timeoutMs } : {}),
   });
@@ -414,6 +416,7 @@ test.each(['synchronous', 'asynchronous'])('handles %s spawn failure without kil
   }
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', phase: 'handshake', reason: 'spawn_failed', exitCode: null, signal: null,
+    message: 'ソルバの実行に失敗しました（spawn_failed）。',
   });
   expect(child.kill).not.toHaveBeenCalled();
   expect(child.unref).not.toHaveBeenCalled();
@@ -432,7 +435,7 @@ test.each([
   expect(callback).not.toHaveBeenCalled();
 });
 
-test.each(['before', 'after', 'separate', 'stdin', 'stderr', 'stdout'])(
+test.each(['before', 'after', 'separate', 'stdin', 'stderr', 'stdout'] as const)(
   'rejects missing shutdown integrity: %s', async (mode) => {
     const result = runQueryBatch(options, []);
     await child.greet();
@@ -447,10 +450,19 @@ test.each(['before', 'after', 'separate', 'stdin', 'stderr', 'stdout'])(
       }
     }
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-    expect(await settled(result)).toMatchObject({
+    const outcome = await settled(result);
+    expect(outcome).toMatchObject({
       status: 'solver_error', phase: 'shutdown',
       reason: mode === 'stdin' ? 'premature_exit' : 'protocol_error',
     });
+    const details = {
+      before: '終了マーカーの前', after: 'マーカーの後', separate: '応答待ちでない',
+      stdout: 'stdout の読み取り', stderr: 'stderr の読み取り',
+    };
+    if (mode !== 'stdin') {
+      expect(outcome).toHaveProperty('message', expect.stringContaining('shutdown'));
+      expect(outcome).toHaveProperty('message', expect.stringContaining(details[mode]));
+    }
   },
 );
 
@@ -461,6 +473,7 @@ test('checks the entire checkpoint barrier response before committing', async ()
   const outcome = await settled(result);
   expect(outcome).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+    message: expect.stringMatching(/before_checkpoint.*チェックポイント/),
   });
   expect(outcome.committed).toBeUndefined();
 });
@@ -580,7 +593,9 @@ test('rejects malformed UTF-8 rather than interpreting replacement characters as
   child.send('(:name "Z3") (:version "');
   child.stdout.emit('data', Buffer.of(0xff));
   await child.reply('handshake', '")\n');
-  expect(await settled(result)).toMatchObject({ status: 'solver_error', reason: 'protocol_error' });
+  expect(await settled(result)).toMatchObject({
+    status: 'solver_error', reason: 'protocol_error', message: expect.stringMatching(/handshake.*UTF-8/),
+  });
 });
 
 test('propagates the parallel call error even if the first promise is abandoned', async () => {
@@ -748,6 +763,7 @@ test('refuses a model containing an enum symbol outside the requested set', asyn
   await child.reply('value', '((x red))\n');
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+    message: expect.stringMatching(/before_checkpoint.*モデル値/),
   });
 });
 
@@ -903,6 +919,24 @@ test('treats malformed input as a protocol error even before the first query wri
   await child.greet();
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+    message: expect.stringMatching(/before_checkpoint.*閉じ括弧/),
   });
   expect(child.input).toStrictEqual([]);
+});
+
+test('reports the failed check after a checkpoint without disclosing solver output', async () => {
+  const result = runWithSolverSession<QueryAnswer, string>(options, async (session) => {
+    await session.checkpoint('verified');
+    return session.query({ id: 'private-id', script: '(assert private-input)' });
+  });
+  await child.greet();
+  await child.reply('checkpoint');
+  await child.reply('check', '(error "line 9 column 40: unexpected character private-output")\n');
+  const outcome = await settled(result);
+  expect(outcome).toMatchObject({
+    status: 'solver_error', phase: 'after_checkpoint', reason: 'protocol_error',
+    message: expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat/),
+    committed: { value: 'verified' },
+  });
+  expect(JSON.stringify(outcome)).not.toMatch(/private-|unexpected character/);
 });

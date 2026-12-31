@@ -40,7 +40,7 @@ test('distinguishes the solver name from malformed handshake frames', () => {
 
 test.each([
   '', '(:name "Z3")', '(:version "4") (:name "Z3")', '(:name "Z3") (:version "4") success',
-  '(:name "Z3") (:version "")', '(:name Z3) (:version "4")', '(:name ("Z3")) (:version "4")',
+  '(:name "Z3") (:version "  \\u{9}")', '(:name "Z3") (:version "")', '(:name Z3) (:version "4")', '(:name ("Z3")) (:version "4")',
   '(:name "Z3") (:version 4)', '(:name "Z3") (:version ("4"))', '(:name "Z3") (:wrong "4")',
   '(:name "Z3" "x") (:version "4")', '(:name "Z3") (:version "4") ; comment',
 ])('rejects malformed handshake %s', (reply) => {

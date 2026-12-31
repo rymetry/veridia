@@ -102,7 +102,7 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
             return answer;
           })
           .catch((error: unknown) => {
-            if (error instanceof ProtocolError) return transport.fail('protocol_error');
+            if (error instanceof ProtocolError) return transport.fail('protocol_error', error.message);
             throw error;
           });
         return track(answer);
@@ -113,7 +113,7 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
         if (unknown) throw new Error('判定不能の検算結果を確定できません。');
         const snapshot = cloneSnapshot(value);
         return track(step('', false, `${nonce}:checkpoint`).then((text) => {
-          if (/[^ \r\n\t]/.test(text)) transport.fail('protocol_error');
+          if (/[^ \r\n\t]/.test(text)) transport.fail('protocol_error', 'チェックポイントの応答が空ではありません。');
           transport.check();
           committed = Object.freeze({ value: snapshot });
           return snapshot;
@@ -131,18 +131,19 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
     : result.shutdown ? 'shutdown'
     : committed ? 'after_checkpoint' : 'before_checkpoint';
   const timeout = failure === 'solver_timeout';
+  const detail = result.detail ? `[${phase}] ${result.detail}` : '';
   if (!result.confirmed) {
     return {
       status: 'solver_error', solver, phase, reason: 'termination_unconfirmed', exitCode, signal,
       ...(timeout ? { timeoutMs: options.timeoutMs } : {}),
-      message: `ソルバの終了を確認できません。初期異常は ${failure} です。`,
+      message: `ソルバの終了を確認できません。初期異常は ${failure} です。${detail}`,
     };
   }
   const diagnostic = timeout
     ? { status: 'solver_timeout' as const, timeoutMs: options.timeoutMs,
         message: `ソルバの制限時間 ${options.timeoutMs} ミリ秒を超えました。` }
     : { status: 'solver_error' as const, reason: failure, exitCode, signal,
-        message: `ソルバの実行に失敗しました（${failure}）。` };
+        message: `ソルバの実行に失敗しました（${failure}）。${detail}` };
   if (!verified) return { ...diagnostic, phase: 'handshake', solver };
   if (result.shutdown) return { ...diagnostic, phase: 'shutdown', solver: verified, committed };
   if (committed) return { ...diagnostic, phase: 'after_checkpoint', solver: verified, committed };
