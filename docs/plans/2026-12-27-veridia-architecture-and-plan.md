@@ -196,7 +196,11 @@ flowchart LR
 
 利用側の `.github/CODEOWNERS` で `/qa/features/**`、`/qa/questions/**`、`/qa/exploratory/**`、`/qa/project.yaml`、`/qa/incompleteness/**`、`/qa/decisions/**` を保護し、所有者定義・検証 CI 自体にも保護を設定する。ブランチ規則で承認を必須にし、変更後の古い承認を取り消す。個人・ローカルでは自己記録と本人性の限界を示す。権限者1名の場合も PR 作成者の自己承認には頼れない。同一行に複数所有者を置くといずれかの承認で足りるため、PO と QA の双方が必要なら別々に強制する。PR 承認と Gate 決裁は別々に必要。
 
-`answer` と `decide`（差し戻しを含む）は呼出側が書込前に発行・保持する `--operation-id <id>` を必須とする。同一 ID・同内容は既確定結果を返し、異内容は拒否する。決裁は一意名で追記。回答は初回のみ未回答を条件とし、再裁定には `--expected-answer-hash <hash>` で直前の回答版（操作 ID を含む）を指定する。スキル経由ではスキルが操作 ID を発行・保持する。比較から置換まで排他し、操作 ID・内容と結果の履歴を正本に残す。再送で後続の判断を巻き戻さない。正本確定と SQLite 同期の成否を分け、出力失敗・中断後も同じ ID で復旧する。
+`answer` と `decide`（差し戻しを含む）は呼出側が書込前に発行・保持する `--operation-id <id>` を必須とする。同一 ID・同内容は既確定結果を返し、異内容は拒否する。決裁は一意名で追記。回答は初回のみ未回答を条件とし、再裁定には `--expected-answer-hash <hash>` で直前の `answerHash` を指定する。スキル経由ではスキルが操作 ID を発行・保持する。比較から置換まで排他し、操作 ID・内容と結果の履歴を正本に残す。再送で後続の判断を巻き戻さない。正本確定と SQLite 同期の成否を分け、出力失敗・中断後も同じ ID で復旧する。
+
+`review` は対象の回答済み `Q-*` ごとに、`answer` は回答した質問について、現在の `answerHash` を通常表示と `--json` の両方で返す。承認用 `reviewHash` を発行できなくても、読めた回答の版は表示する。再送時は既確定の操作結果と現在版を区別する。
+
+`answerHash` は `["answer-v1", id, answer, rationale, decidedBy, answeredAt, operationId]` をこの順で `JSON.stringify` した UTF-8 バイト列の SHA-256（小文字16進）。`id` は質問 ID。旧形式の回答は操作 ID の位置を `null` として読み取り、初回再裁定時に旧回答と版を同じ質問の履歴へ保存する。新規回答・再裁定は必ず操作 ID を含め、同文に戻っても過去の版を受理しない。
 
 ### 5.2 Tier 1 機能ファイル＆宣言的形式ルール AST の具体イメージ（`qa/features/billing-coupon.yaml`）
 
@@ -265,11 +269,13 @@ formalModel:
 defeaters:
   - id: DEF-bill-01
     requirements: [SPEC-bill-01]
-    doubt: "送料判定を割引後にすると割引で支払額が増えないか"
+    doubt: "割引率と支払額の単調性を満たしても、未裁定の端数処理で1円多く請求していないか"
     # 未裁定。解消時に resolution とその根拠 rationale を併記する。
 ```
 
 5,000円で割引率を 0% から 5% に変えると、支払額は 5,000円から 4,750 + 500 = 5,250円に増える。違反探索が SAT となる `mr_violation` の反例である。どの規則を変えるかは人間が裁定する。
+
+`DEF-bill-01` はこの逆転を解消しても残る疑問である。101円の5%引きで生じる595円と596円の差は、単調性だけでは裁定できない。
 
 #### 形式化の対象と演算
 
@@ -290,6 +296,8 @@ Anchor と MR は各1件以上、上限なし。目安と正常系フィクス�
 `syntax_or_type_error` の静的検査は位置・理由のみ。動的な `div` / `mod` のゼロ分母は同分類の定義域検査として、式 ID ごとに前提・分岐・呼出経路下の到達性を Z3 で調べる。到達時は経路・入力・分母値0の反例を付け、違反または未証明なら `complete` にしない。到達不能は許す。
 
 `non_unique` は `required` の対象だけ9種目に含める。正本と承認対象の方針から検査種別ごとの期待対象（REQ / SPEC・関数・ルールと組・Anchor・MR・動的分母の式と呼出箇所の ID）を再導出し、`executedChecks` と対象別結果の完全一致を照合する。欠落・余分・重複・誤対応・違反・unknown・timeout・実行異常は `complete` にしない。未証明を仕様違反や成功に読み替えない。
+
+MR の `where` からも仕様関数を直接またはヘルパー経由で呼べる。`non_unique` では各候補の関数解釈で、各 MR の `where` と各入力の前提を同時に満たす組が少なくとも1組必要。この条件を満たさない候補を解に数えず、成立性が未証明なら一意と判定しない。
 
 `non_unique` はルール本体を使わず、対象に関係する未確定の仕様関数群を独立に2組用意する。組間で解釈を共有せず、各組に前提・全 Anchor・全 MR を課し、有効な同一入力で対象関数の出力が異なる解の対を探す。SAT なら具体例を示す。UNSAT で一意といえるのは解の存在も確認できた場合だけ。候補対でも全域で制約を満たし差があれば非一意の証拠になる。候補切れや仕様変異の生存ゼロは、有限全数検査または健全な証明がない限り未証明とする。一意でも業務上の正しさは保証しない。
 
@@ -315,9 +323,17 @@ Gate 1・一括の承認記録に対象 ID と方針の対応を保存する。�
 
 #12 の評価器を接続後は AST の展開、中間値、端数の発生箇所、丸めの対象・順序・方向、記録済み仮定・別解と差額、原要求に未記載と指摘された点を並べる。未記録・未確認も区別する。CLI は記録と計算を決定論的に提示する。#20 のスキルが原文の未記載点を抽出し、`redteam-auditor` はモデルを見る前に別コンテキストで独立期待値と曖昧点を作り、その後に突合する。
 
+`DecisionAudit` は既存の4項目（`role`、`iterationCount`、`inputHashes`、`unresolvedFindings`）だけの記録も読み取れるようにし、独立期待値とその根拠・不一致・未確認事項を任意項目として追加する。#20 の監査ではこれらを記録する。`review` は監査要約の全内容を表示して `reviewHash` に含め、`decide` は照合した要約を決裁に保存する。指摘件数が同じでも期待値や根拠が変われば、旧ハッシュでは承認できない。
+
 承認用 `reviewHash` は版・機能・Gate・現在の入力集合と値・配分・保証方針・前提決裁・証明識別値・監査要約・提示した判断材料に束縛する。#37 と #38 で証明識別欄を予約し、不要・未接続・不完全・有効を区別する。`decide` は `--outcome approved` のときだけ `--review-hash` を必須とし、同じ監査入力で書込直前に再計算して照合する。不一致・競合はファイルも DB も変更せず拒否する。`rejected` は省略可。ハッシュは本人性・熟読の証明にはならない。
 
-Gate 2・一括の `review` は `watchPaths` と一致ファイルのパス・生バイトから求めたスナップショット識別値を表示し、`reviewHash` に含める。承認直前に再照合し、確認済みの値だけを決裁基準点に保存する。コードだけの変更はドリフトとして扱い、公開証明を失効させない。
+#### コードの確認基準点
+
+Gate 2・一括の `review`、承認時の `decide`、`drift-check` は、旧・新 `watchPaths` の和集合を使う。旧は前回の Gate 2・一括承認時の定義（失効後も参照）、新は現在の定義。初回の変更前定義は作業ツリーなら `HEAD`、Git 範囲なら `base` を参照し、新設なら旧は空とする。旧範囲が不明な場合は空とみなさず再確認を求める。`qa/` と `.veridia/` 配下は広いグロブに一致してもコード監視から除外する。正本・証明の検査は別に行う。
+
+監視コードはパスと Git 保存形式の内容で比較する。作業ツリーではパス別の属性と `core.autocrlf` に従い現在の内容を Git が格納するバイト列に変換し、その結果を使う。Git ツリーでは blob を無変換で読む。インデックスの内容で代用せず、バイナリや `-text` まで一律に改行変換しない。外部フィルターなどで安全に再現できない場合は判定不能とし、承認用ハッシュを発行せず承認も通さない。`qa/` の生バイト保護は維持する。
+
+`review` は旧・新両パターンと一致ファイルのスナップショット識別値を表示し、`reviewHash` に含める。`decide` は承認直前に再計算し、一致した両パターンと識別値を決裁基準点に保存する。`drift-check` は保存した両パターンで基準点と比較し、縮小で外れたパスの再変更も検出する。コードだけの変更では公開証明を失効させない。
 
 協調する書込は、関連正本・前提決裁・証明の再読込から決裁確定まで共通の排他範囲に置く。単一ファイルの rename だけに頼らない。外部編集は直前に再検査し、検査後の変更は次の鮮度・ドリフト検査で検出する。外部プロセスとの原子性は保証しない。
 
@@ -331,14 +347,18 @@ Gate 1 は機能パスと計画部分（版・ID・題名・watchPaths・Tailori
 
 Phase 1 の `emit` は明示した `--target`（`tanstack-oracles` / `fast-check` / `markdown`）を優先する。省略時は要求別の `allocation.shiftLeftTarget` が全件未指定なら `markdown`、指定が対応済み1種類だけならその値を使う。複数種類または未対応値（`hypothesis` 等）が1件でもあれば、出力や DB を変更せず、対応するターゲットの明示指定を求める。要求を除外したり正本を書き換えたりしない。
 
-ブリーフとシナリオ表は入力・承認・証明識別値・`featureId`・対象要求集合・実効出力ターゲット・生成規則版から共通の生成単位 ID を導出し、各内容のダイジェストを付ける。`check` / `pr-check` は期待 ID を再導出し、欠落・混在・両方が旧世代・手編集を拒否する。正本・決裁・必要な証明と境界が有効なら、同一機能の出力先 Markdown 2件の不整合は通常の再 `emit` で復旧する。上書き対象を示し、手編集分は失われることを明示する。`ArtifactStore` の原子性は1ファイル単位。証明改変は再 `prove` と必要な再承認で復旧する。
+ブリーフとシナリオ表は入力・承認・証明識別値・`featureId`・対象要求集合・実効出力ターゲット・生成規則版から共通の生成単位 ID を導出し、各内容のダイジェストを付ける。`check` / `pr-check` は期待 ID を再導出し、欠落・混在・旧世代・手編集を拒否する。
+
+旧世代とは、記録された実効ターゲットに対し、現行の入力・承認・証明識別値・生成規則版から再計算した生成単位 ID が一致しないものをいう。別ターゲットへ再生成後も、以前の対応ターゲットの2件がそろい、現行の根拠で ID と各内容が一致すれば有効とする。
+
+正本・決裁・必要な証明と境界が有効なら、同一機能の出力先 Markdown 2件の不整合は通常の再 `emit` で復旧する。上書き対象を示し、手編集分は失われることを明示する。`ArtifactStore` の原子性は1ファイル単位。証明改変は再 `prove` と必要な再承認で復旧する。
 
 新規・保存済み決裁に同じ条件を適用する。個別 Gate 2 は最新の有効な Gate 1 の ID に束縛する。差し戻しで過去の承認を復活させず、誤削除は復元する。歴史上の失効だけで新しい有効承認を拒否しない。一括から個別 Gate 2 承認へ移るには、一括より後の新しい個別 `GATE1-*` 承認が必要。`GATE12-*` の直接参照も一括以前の承認の再利用も認めない。差し戻しは可能で、同刻の相反は再決裁とする。
 
 `drift-check` の `<30ms` は固定した10〜20機能・変更なし・温キャッシュでの目標。索引同期と判定を含め、起動込みと処理本体、初回・再構築を分け、OS・Node・件数・試行数・中央値・遅い側を記録する。安全な読み取りと排他を維持する。Phase 2 の `<20ms` は非 Node・未導入リポジトリでのオフライン Hook の起動から早期終了までの別目標。
 **4層の風化防止**
 
-旧・新 watchPaths の和集合で変更を調べ、基準点が不明なら再確認する。台帳は proposed / approved の期限到来を検知し、closed は除く。
+コードの確認基準点と同じ範囲・保存形式で照合し、旧パターンや基準点が不明なら再確認を求める。台帳は proposed / approved の期限到来を検知し、closed は除く。
 
    - **① エージェント**　Phase 1 は開始時・PR 前に手順で検査し、Phase 2 にプラグインの Hook で自動化する。
    - **② ローカル Git**　Phase 1 に `init --git-hooks` で任意導入し、`pre-push` で送信ツリーを検査する。
@@ -427,13 +447,15 @@ veridia/
 ### 7.2 単一 CLI コマンド体系（全コマンド `--json` 構造化出力対応）
 
 - **初期化・環境**: `veridia init [--git-hooks]` / `veridia setup-solver` / `veridia status`
-- **検査**　`veridia check [--scope <featureId>]` / `veridia prove [<featureId>] [--diagnostics-only]` / `veridia evaluate-loop --input <file-or-stdin>` / `veridia drift-check [--base <rev> --head <rev>]` / `veridia pr-check [--base <rev>] [--head <rev>]` / `veridia impact <id>`
+- **検査**　`veridia check [--scope <featureId>]` / `veridia prove [<featureId>] [--diagnostics-only]` / `veridia evaluate-loop --input <file-or-stdin>` / `veridia drift-check [--base <rev> --head <rev>]` / `veridia pr-check [--base <rev> --head <rev>]` / `veridia impact <id>`
 - **Tier 2 導出（Dual-Emit）**: `veridia emit [<featureId>] [--target tanstack-oracles|fast-check|markdown]`
 - **実行安全・結果取込・封印**: `veridia preflight` / `veridia ingest --adapter <vitest|playwright|e2e> [--env <key>] [--partial] [--strict-cache]` / `veridia sanitize-log <file>` / `veridia seal-run`
 - **承認前**　`veridia review <featureId> --gate <gate1|gate2|gate1+2> [--audit-summary <json-or-file>]`
 - **決裁**　`veridia decide <gate1|gate2|gate1+2> --feature <featureId> --outcome <approved|rejected> --decided-by <actor> --operation-id <id> [--review-hash <hash>] [--audit-summary <json-or-file>] [--note <text>]`（approved はハッシュ必須）
 - **回答・還流**　`veridia answer <questionId> --answer <text> --rationale <text> --decided-by <actor> --operation-id <id> [--expected-answer-hash <hash>]` / `veridia defect <action>` / `veridia record-escape`
 - **可視化・Hook**: `veridia ui [--port <n>]` / `veridia report --static` / `veridia hook --platform <claude-code|codex|antigravity>`
+
+`drift-check` と `pr-check` は `--base` と `--head` の両方を指定すれば Git ツリー間、両方を省略すれば作業ツリーを検査する。片方だけの指定は用法エラー（終了コード 2）とする。
 
 ### 7.3 実行時ハードガードレール（本番保護・AI E2E 統制・機密保護）
 

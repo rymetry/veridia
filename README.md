@@ -160,7 +160,7 @@ node <このリポジトリ>/packages/cli/dist/veridia.mjs status [--json]
 
 `.veridia/index.sqlite` は再構築用に予約しています。他のデータを保存しないでください。キャッシュがない場合、破損した場合、抽出規則の版が変わった場合は、Tier 1 と既存の Tier 2 から自動で再構築します。別用途と識別できる SQLite DB は保護しますが、ヘッダーが壊れていると置換することがあります。実行中に外部ツールからキャッシュを作成・変更したり、破損した DB を開いたままにしたりすると、その DB も置換されることがあります。
 
-今後、#9 で `status` に承認の有効性と失効理由を追加し、#10 で監視対象の変更と期限を確認する予定です。承認前の `review`（#38）は読み取り専用です。`answer` と `decide` は再送時に照合する `--operation-id` を書込前に用意し、`decide` の承認時だけ `--review-hash` も指定します。
+今後、#9 で `status` に承認の有効性と失効理由を追加し、#10 で監視対象の変更と期限を確認する予定です。承認前の `review`（#38）は読み取り専用です。`answer` と `decide` は再送時に照合する `--operation-id` を書込前に用意し、`decide` の承認時だけ `--review-hash` も指定します。再裁定時は `review` または `answer` でその質問の現在の `answerHash` を取得し、 `--expected-answer-hash` に指定します。
 
 `SQLITE_LOCK_CONFLICT`（終了コード 3）が出たら、使用中の処理が終了してから再実行してください。排他用の `.veridia/index.lock` は正常終了後も 0 バイトで残ります。
 
