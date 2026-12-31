@@ -311,3 +311,128 @@ test('recovers the initial saved scope when its own predecessor is absent', () =
     baseline: { method: 'raw', previousPaths: oldPaths, currentPaths },
   });
 });
+
+const watch = { environment: raw, files };
+const unknownPaths = { ok: false, reason: 'paths_unknown' };
+
+test('orders dated approvals without mutating the caller', () => {
+  const first = { ...previous, decidedAt: '2026-02-01T00:00Z' };
+  const second = { decidedAt: '2026-02-02T00:00Z', baseline: {
+    ...saved.baseline, previousPaths: oldPaths,
+  } };
+  for (const history of [[first, second], [second, first]]) {
+    expect(reviewWatchPaths(watch, currentPaths, Object.freeze(history))).toMatchObject({
+      ok: true, matches: currentPaths, baseline: { previousPaths: currentPaths },
+    });
+  }
+  const broken = { ...second, baseline: { ...second.baseline, previousPaths: [] } };
+  for (const history of [[first, broken], [broken, first]]) {
+    expect(reviewWatchPaths(watch, currentPaths, history)).toStrictEqual(unknownPaths);
+  }
+});
+
+test('rejects ambiguous dates and invalid timestamps', () => {
+  const first = { ...previous, decidedAt: '2026-02-01T00:00Z' };
+  for (const history of [[previous, first], [first, previous], [{ ...first, decidedAt: 'bad' }]]) {
+    expect(reviewWatchPaths(watch, currentPaths, history)).toStrictEqual(unknownPaths);
+  }
+});
+
+test('retains both sides of an interrupted transition until it is restored or reconfirmed', () => {
+  const first = { ...previous, id: 'GATE2-a', decidedAt: '2026-02-01T00:00Z' };
+  const middle = { id: 'GATE2-b', decidedAt: '2026-02-02T00:00Z', baseline: {
+    ...saved.baseline, previousPaths: oldPaths, currentPaths: ['other/**'],
+  } };
+  const last = { ...saved, id: 'GATE2-c', decidedAt: '2026-02-03T00:00Z' };
+  const previousPaths = ['src/old.ts', 'other/**', 'src/new.ts'];
+  const recovery = { previousPaths, reconfirmedDecisionIds: [last.id] };
+  for (const history of [[first, last], [last, first]]) {
+    expect(reviewWatchPaths(watch, oldPaths, history)).toStrictEqual(unknownPaths);
+    for (const omitted of previousPaths) {
+      const partial = { ...recovery, previousPaths: previousPaths.filter((path) => path !== omitted) };
+      expect(reviewWatchPaths({ ...watch, recovery: partial }, oldPaths, history)).toStrictEqual(unknownPaths);
+    }
+    expect(reviewWatchPaths({ ...watch, recovery }, oldPaths, history)).toMatchObject({
+      ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'], baseline: recovery,
+    });
+    expect(reviewWatchPaths(watch, oldPaths, [middle, ...history])).toMatchObject({
+      ok: true, matches: ['src/new.ts', 'src/old.ts'], baseline: { previousPaths: currentPaths },
+    });
+  }
+});
+
+test.each([
+  { ...saved.baseline, reconfirmedDecisionIds: ['GATE2-deleted'] },
+  { ...saved.baseline, previousPaths: ['src/!(bad).ts', 'other/**'] },
+  { ...saved.baseline, currentPaths: ['src/new.ts', 'src/!(bad).ts'] },
+])('recovers orphaned confirmations and unreadable patterns without losing readable paths %#', (baseline) => {
+  const history = [{ id: 'GATE2-c', baseline }];
+  const recovery = { previousPaths: ['src/new.ts', 'other/**'], reconfirmedDecisionIds: ['GATE2-c'] };
+  expect(reviewWatchPaths(watch, oldPaths, history)).toStrictEqual(unknownPaths);
+  for (const previousPaths of [['src/new.ts'], ['other/**']]) {
+    expect(reviewWatchPaths({ ...watch, recovery: { ...recovery, previousPaths } }, oldPaths, history))
+      .toStrictEqual(unknownPaths);
+  }
+  expect(reviewWatchPaths({ ...watch, recovery }, oldPaths, history)).toMatchObject({
+    ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'], baseline: recovery,
+  });
+});
+
+test('retains the preceding scope and unresolved IDs across simultaneous approvals', () => {
+  const first = { ...previous, id: 'GATE2-a', decidedAt: '2026-02-01T00:00Z' };
+  const decidedAt = '2026-02-03T00:00Z';
+  const second = { id: 'GATE2-b', decidedAt, baseline: { ...saved.baseline, previousPaths: oldPaths } };
+  const third = { id: 'GATE2-c', decidedAt, baseline: { ...second.baseline, currentPaths: ['other/**'] } };
+  const previousPaths = ['other/**', 'src/new.ts', 'src/old.ts'];
+  const legacy = { id: 'GATE2-old', decidedAt: '2026-02-02T00:00Z' };
+  const recovery = { previousPaths, reconfirmedDecisionIds: [legacy.id] };
+  for (const approvals of [[second, third], [third, second]]) {
+    expect(reviewWatchPaths(watch, currentPaths, [first, ...approvals])).toMatchObject({
+      ok: true, baseline: { previousPaths },
+    });
+    const tied = approvals.map((approval) => ({
+      ...approval, baseline: { ...approval.baseline, reconfirmedDecisionIds: [legacy.id] },
+    }));
+    const history = [legacy, ...tied, first];
+    expect(reviewWatchPaths(watch, currentPaths, history)).toStrictEqual(unknownPaths);
+    expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).toMatchObject({
+      ok: true, baseline: recovery,
+    });
+  }
+});
+
+test.each([
+  ['{.opts,main.ts}', ['src/.opts', 'src/main.ts']],
+  ['@(main.ts|.opts)', ['src/.opts', 'src/main.ts']],
+  ['[.]opts', ['src/.opts']],
+  ['[!a]opts', ['src/bopts']],
+  ['[^a]opts', ['src/bopts']],
+  ['?opts', ['src/aopts', 'src/bopts']],
+  ['*.opts', []],
+  ['app/(auth)/page.tsx', ['src/app/(auth)/page.tsx']],
+  ['app/@(auth|main)/page.tsx', ['src/app/auth/page.tsx']],
+])('matches only explicitly named hidden files and literal parentheses for %s', (pattern, matches) => {
+  const paths = ['.opts', 'aopts', 'bopts', 'main.ts', 'app/auth/page.tsx', 'app/(auth)/page.tsx'];
+  const files = paths.map((path) => file('src/' + path, path));
+  expect(reviewWatchPaths({ environment: raw, files }, ['src/' + pattern])).toMatchObject({ ok: true, matches });
+});
+
+test.each([
+  'src/[!].ts', 'src/[^].ts', './src/**', 'src/../src/**', 'src/./x', 'src/..', '  ',
+  'src/@(unclosed', 'src/@(a|(b))', 'src/?(a)', 'src/*(a)', 'src/+(a)', 'src/!(a)',
+])('refuses invalid path %s even with an empty source tree', (pattern) => {
+  expect(reviewWatchPaths({ environment: raw, files: [] }, [pattern])).toStrictEqual(unknownPaths);
+});
+
+test('rejects an empty definition', () => {
+  expect(reviewWatchPaths(watch, [])).toStrictEqual(unknownPaths);
+});
+
+test('rejects invalid file lists even outside the selected paths', () => {
+  const first = file('other/a', '1');
+  const second = file('other/a', '2');
+  for (const files of [[file('', 'x')], [first, second], [second, first]]) {
+    expect(reviewWatchPaths({ environment: raw, files }, currentPaths))
+      .toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  }
+});

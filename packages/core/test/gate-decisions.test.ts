@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest';
 import {
-  parseDecision, parseIncompleteness, parsePlan,
+  parseDecision, parseDesign, parseIncompleteness, parsePlan,
   type DecisionRecord, type GateKind, type IncompletenessRecord,
 } from '@veridia/schema';
 import { evaluateGateCandidate, evaluateGateDecisions, reviewGate, type GateSnapshot } from '../src/index.ts';
-import { audit, decision, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
+import { audit, decision, featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 
 function approval(input: GateSnapshot, gate: GateKind, index: number): DecisionRecord {
   const review = reviewGate(input, now, gate);
@@ -524,4 +524,153 @@ test('reports a simultaneous plan conflict before supersession of the design hal
   expect(evaluateGateCandidate(input, now, decision('gate1+2', 3))).toStrictEqual({
     validity: 'invalid', issues: [{ code: 'decision_conflict' }],
   });
+});
+
+function watched(paths: string[], formal?: 'required' | 'diagnostic', policyReview?: DecisionRecord['policyReview']) {
+  const raw = JSON.parse(JSON.stringify({
+    ...JSON.parse(featureText), watchPaths: paths, policyReview,
+    ...(formal && {
+      requirements: [{
+        ...JSON.parse(featureText).requirements[0],
+        allocation: { formalZ3Mr: true, shiftLeftTarget: 'pbt', systemVerification: ['contract'] },
+      }],
+      formalTargets: [{ modelId: 'MODEL-order', functionId: 'total', requirements: ['REQ-a'], policy: formal }],
+      designModes: [{ mode: 'formal-z3-mr', id: 'MODEL-order', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+      formalModel: { functions: { total: { requirements: ['REQ-a'] } } },
+    }),
+  }));
+  const parsed = parsePlan(raw);
+  const design = parseDesign(raw);
+  if (!parsed.ok || !design.ok) expect.fail('invalid fixture');
+  return {
+    ...snapshot,
+    feature: { ...file(snapshot.feature.path, JSON.stringify(raw)), plan: parsed.value, design: design.value },
+    proof: { status: 'valid', digest: hash('証明') },
+    watch: { ...snapshot.watch, files: [file('src/a.ts', 'a'), file('src/b.ts', 'b'), file('src/c.ts', 'c')] },
+  } satisfies GateSnapshot;
+}
+
+const downgrade = {
+  alternativeVerification: '受入例を追加', lostGuarantee: '一意性',
+  mappings: [], previousDecisionId: 'GATE12-1', reason: '入力範囲の変更',
+};
+const conflict = { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
+
+test('keeps both obligations after either half of a combined approval conflicts', () => {
+  const a = watched(['src/*.ts'], 'required');
+  const first = approval(a, 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [first] };
+  const second = approval(b, 'gate1+2', 2);
+  expect(both(b, second).validity).toBe('valid');
+  const c = watched(['src/a.ts'], 'diagnostic');
+  for (const gate of ['gate1', 'gate2', 'gate1+2'] as const) {
+    const other = { ...decision(gate, 8), decidedAt: second.decidedAt, outcome: 'rejected' as const };
+    for (const decisions of [[first, second, other], [other, second, first]]) {
+      const prior = { ...c, decisions };
+      expect(evaluateGateDecisions(prior, now)).toStrictEqual({ gate1: conflict, gate2: conflict });
+      const issue = { code: 'policy_review_required', id: first.id };
+      const review = reviewGate(prior, now, 'gate1+2');
+      expect(review.issues).toStrictEqual([issue]);
+      expect(review.watch).toMatchObject({ matches: ['src/a.ts', 'src/b.ts', 'src/c.ts'] });
+      const next = approval(prior, 'gate1+2', 4);
+      expect(both(prior, next).issues).toStrictEqual([issue]);
+    }
+  }
+  const peer = { ...second, ...decision('gate2', 2), prerequisiteDecisionId: 'GATE1-unknown' };
+  const approvalTie = { ...c, decisions: [peer, first, second] };
+  expect(reviewGate(approvalTie, now, 'gate1').issues)
+    .toStrictEqual([{ code: 'policy_review_required', id: first.id }]);
+});
+
+test('keeps the old policy after contradictory proof, while accepting a legitimate later edit', () => {
+  const a = watched(['src/**'], 'required');
+  const first = approval(a, 'gate1+2', 1);
+  const b = { ...watched(['src/**'], 'diagnostic', downgrade), decisions: [first] };
+  const second = approval(b, 'gate1+2', 2);
+  const c = watched(['src/**'], 'diagnostic');
+  for (const status of [undefined, 'incomplete', 'disconnected', 'not_required'] as const) {
+    const item = { ...second, proof: status && { status } };
+    const prior = { ...c, decisions: [item, first] };
+    expect(reviewGate(prior, now, 'gate1+2').issues).toContainEqual({ code: 'policy_review_required', id: first.id });
+    expect(both(prior, approval(prior, 'gate1+2', 3)).validity).toBe('stale');
+  }
+  const prior = { ...c, decisions: [first, second] };
+  expect(evaluateGateDecisions(prior, now).gate1.issues).toContainEqual({ code: 'inputs_changed' });
+  expect(both(prior, approval(prior, 'gate1+2', 3)).validity).toBe('valid');
+});
+
+test('does not propagate isolated conflicts between individual slots', () => {
+  const { g1, g2 } = chain();
+  const design = { ...g2, decidedAt: g1.decidedAt };
+  const denied = { ...g1, id: 'GATE1-other', outcome: 'rejected' as const };
+  const at = (peer: DecisionRecord) =>
+    evaluateGateDecisions({ ...snapshot, decisions: [g1, design, peer] }, now);
+  expect(at(denied)).toMatchObject({
+    gate1: conflict, gate2: { validity: 'stale', decision: design, issues: [{ code: 'prerequisite_changed' }] },
+  });
+  expect(at({ ...design, id: 'GATE2-other' })).toMatchObject({
+    gate1: { validity: 'valid', decision: g1, issues: [] }, gate2: conflict,
+  });
+});
+
+test('does not consume an outstanding recovery in a conflicting round', () => {
+  const { g1, g2, planned } = chain();
+  const old = { ...g2, baseline: { digest: 'legacy' } };
+  const recovery = { previousPaths: ['lib/**'], reconfirmedDecisionIds: [old.id] };
+  const input = { ...planned, watch: { ...snapshot.watch, recovery }, decisions: [old, g1] };
+  const confirmed = approval(input, 'gate2', 3);
+  const rejected = { ...decision('gate2', 4), decidedAt: confirmed.decidedAt, outcome: 'rejected' as const };
+  for (const decisions of [[g1, old, confirmed, rejected], [rejected, confirmed, old, g1]]) {
+    expect(reviewGate({ ...snapshot, decisions }, now, 'gate2').watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  }
+});
+
+test('reports drift on the saved scope independently of definition changes and broken continuity', () => {
+  const a = watched(['src/a.ts']);
+  const first = approval(a, 'gate1+2', 1);
+  const b = { ...watched(['src/b.ts']), decisions: [first] };
+  const middle = approval(b, 'gate1+2', 2);
+  const c = { ...watched(['src/c.ts']), decisions: [first, middle] };
+  const last = approval(c, 'gate1+2', 3);
+  const gap = { ...c, decisions: [first, last] };
+  const unchanged = { comparison: 'match', definition: 'unchanged' };
+  const definition = 'reconfirmation_required';
+  expect(evaluateGateDecisions({ ...c, decisions: [last, middle, first] }, now).gate2)
+    .toMatchObject({ validity: 'valid', monitoring: unchanged });
+  expect(evaluateGateDecisions(gap, now).gate2)
+    .toMatchObject({ validity: 'unverified', monitoring: { comparison: 'match', definition } });
+  const changed = { ...c.watch, files: [file('src/b.ts', 'changed'), file('src/c.ts', 'c')] };
+  expect(evaluateGateDecisions({ ...gap, watch: changed }, now).gate2)
+    .toMatchObject({ validity: 'unverified', monitoring: { comparison: 'drift', definition } });
+  const updated = { ...a, decisions: [last, first, middle] };
+  for (const [files, comparison] of [[a.watch.files, 'match'], [changed.files, 'drift'], ['unavailable', 'unknown']] as const) {
+    expect(evaluateGateDecisions({ ...updated, watch: { ...a.watch, files } }, now).gate2)
+      .toMatchObject({ validity: 'stale', monitoring: { comparison, definition } });
+  }
+  expect(reviewGate(gap, now, 'gate1+2').watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  const recovery = { previousPaths: ['src/a.ts', 'src/b.ts', 'src/c.ts'], reconfirmedDecisionIds: [last.id] };
+  const restored = { ...gap, watch: { ...c.watch, recovery } };
+  expect(both(restored, approval(restored, 'gate1+2', 4)).validity).toBe('valid');
+});
+
+test('checks the optional prerequisite of a rejected design before filtering other features', () => {
+  const { g1, combined } = chain();
+  const foreign = { ...g1, id: 'GATE1-foreign', feature: 'FEAT-foreign' };
+  const input = { ...snapshot, decisions: [g1, combined, foreign] };
+  for (const [id, code] of [
+    [g1.id, undefined], [foreign.id, 'foreign_reference'], ['GATE1-404', 'undefined_reference'],
+    [combined.id, 'traceability_bypass'],
+  ] as const) {
+    const item = { ...decision('gate2', 4), outcome: 'rejected' as const, prerequisiteDecisionId: id };
+    const issues = [{ code: 'rejected' }, ...(code ? [{ code, id }] : [])];
+    expect(both(input, item)).toStrictEqual({ validity: 'invalid', decision: item, issues });
+  }
+});
+
+test('supersedes the old candidate when only later decisions are in conflict', () => {
+  const newer = [decision('gate1+2', 4), decision('gate1', 4)];
+  for (const gate of ['gate1', 'gate2', 'gate1+2'] as const) {
+    expect(evaluateGateCandidate({ ...snapshot, decisions: newer }, now, decision(gate, 3)))
+      .toStrictEqual({ validity: 'invalid', issues: [{ code: 'decision_superseded' }] });
+  }
 });

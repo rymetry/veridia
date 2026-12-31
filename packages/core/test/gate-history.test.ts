@@ -154,3 +154,78 @@ test('a prerequisite without an identifier never produces an undefined diagnosti
     { code: 'inputs_changed' }, { code: 'baseline_changed' }, { code: 'prerequisite_changed' },
   ]);
 });
+
+test('rejects transitions contradicted by the plan even if other input hashes changed', () => {
+  const forged = { ...invalid.record, policyReview: review };
+  const retry = stage(3, [weaker]);
+  check(retry, [first.record, forged], [required]);
+  check(retry, [first.record, {
+    ...forged, inputHashes: { ...forged.inputHashes, 'qa/questions/Q-removed.yaml': hash('回答') },
+  }], [required]);
+});
+
+test('never relaxes guarantees after an inconsistent audit, proof or reference', () => {
+  const approved = stage(2, [weaker], review);
+  const record = approved.record;
+  const clean = audit(record.inputHashes);
+  const retry = stage(3, [weaker]);
+  for (const patch of [
+    { audit: { ...clean, iterationCount: 0 } },
+    { audit: audit(first.record.inputHashes) },
+    { audit: { ...clean, unresolvedFindings: { P0: 1, P1: 0, minor: 0 } } },
+    { audit: { ...clean, unresolvedFindings: { P0: 0, P1: 1, minor: 0 } } },
+    { proof: { status: 'incomplete' } }, { proof: { status: 'disconnected' } },
+    { proof: { status: 'valid', digest: hash('想定外') } },
+    { questions: ['Q-orphan'] },
+  ] as const) {
+    check(retry, [first.record, { ...record, ...patch }], [required]);
+  }
+  check(retry, [first.record, { ...record, audit: clean }], []);
+});
+
+test('requires a fresh assessment after losing the middle plan, until the record is restored', () => {
+  const earlier = stage(0, [weaker]).record;
+  const approved = stage(2, [weaker], review).record;
+  const retry = stage(3, [weaker]);
+  check(retry, [approved, earlier], [{ code: 'policy_review_required', id: approved.id }]);
+  check(retry, [approved, earlier, first.record], []);
+});
+
+test('rejects case-insensitive decision collisions including self-reference and foreign identities', () => {
+  const duplicate = { ...first.record, id: 'GATE1-New' };
+  const proposal = stage(2, [weaker], { ...review, previousDecisionId: duplicate.id });
+  for (const id of ['GATE1-New', 'GATE1-new']) {
+    const item = { ...proposal.record, id };
+    const issue = { code: 'duplicate_id', id };
+    const prior = { ...snapshot, feature: proposal.feature, decisions: [duplicate] };
+    expect(evaluateGateCandidate(prior, now, item).issues).toContainEqual(issue);
+    const saved = evaluateGateDecisions({ ...prior, decisions: [item, duplicate] }, now);
+    expect(saved.gate1.validity).toBe('stale');
+    expect(saved.gate1.issues).toContainEqual(issue);
+  }
+  const foreign = { ...duplicate, feature: 'FEAT-foreign' };
+  const input = { ...snapshot, feature: first.feature, decisions: [foreign] };
+  expect(evaluateGateCandidate(input, now, { ...first.record, id: 'GATE1-new' }).issues)
+    .toStrictEqual([{ code: 'duplicate_id', id: 'GATE1-new' }]);
+  expect(evaluateGateCandidate(input, now, first.record).validity).toBe('valid');
+});
+
+test('uses one validated copy for the findings and the evidence returned to the caller', () => {
+  const input = { ...snapshot, feature: first.feature };
+  function changing() {
+    let count = 1;
+    return {
+      ...audit(first.record.inputHashes),
+      unresolvedFindings: { get P0() { return count--; }, P1: 0, minor: 0 },
+    };
+  }
+  const report = reviewGate(input, now, 'gate1', changing());
+  const findings = [{ code: 'audit_findings' }];
+  expect(report.issues).toStrictEqual(findings);
+  expect(report.audit?.unresolvedFindings.P0).toBe(1);
+  const candidate = { ...first.record, audit: changing() };
+  expect(evaluateGateCandidate(input, now, candidate).issues).toStrictEqual(findings);
+  expect(evaluateGateDecisions({ ...input, decisions: [{ ...candidate, audit: changing() }] }, now).gate1.issues)
+    .toStrictEqual(findings);
+  expect(reviewGate(input, now, 'gate1', { ...changing(), iterationCount: 0 }).audit).toBeUndefined();
+});

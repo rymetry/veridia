@@ -80,6 +80,8 @@ test('keeps the origin of each charter and requires an exact external declaratio
     .toStrictEqual([{ code: 'retired_reference', id: charter.id }]);
   expect(assess({ ...fields, retired: { sessions: ['SES-OUT'] } }, [charter]))
     .toStrictEqual([{ code: 'duplicate_id', id: 'SES-OUT' }]);
+  expect(assess({ ...fields, retired: { sessions: [charter.id] } }, [charter]))
+    .toStrictEqual([{ code: 'duplicate_id', id: charter.id }]);
 });
 
 test('compares risk sets for inline and external envelopes only when references resolve', () => {

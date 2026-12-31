@@ -1,6 +1,6 @@
 import { reviewGate } from '../src/gate-decisions.ts';
 import { expect, test } from 'vitest';
-import { answerHash, canonicalJson, projectInputHashes, selectGateInputs } from '../src/gate-inputs.ts';
+import { answerHash, canonicalJson, checkAnswerHistory, projectInputHashes, selectGateInputs } from '../src/gate-inputs.ts';
 import { featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 
 test('derives old and new answer versions from an ordered UTF-8 tuple', () => {
@@ -123,21 +123,41 @@ test('normalizes nested JSON without losing nulls, arrays or object keys', () =>
   expect(() => selectGateInputs(related, 'gate1')).not.toThrow();
 });
 
-test('rejects non-JSON roots and excludes only design retirements from the plan digest', () => {
+test('rejects non-JSON roots', () => {
   expect(() => canonicalJson(undefined)).toThrow(TypeError);
   expect(() => canonicalJson(undefined)).toThrow(/JSON/);
+});
+
+test('includes only nonempty retired requirements in the individual Gate 1 digest', () => {
   const original = selectGateInputs(snapshot, 'gate1').inputHashes;
-  function withRetired(retired: typeof plan.retired) {
-    const feature = { ...snapshot.feature, plan: { ...plan, retired } };
-    return selectGateInputs({ ...snapshot, feature }, 'gate1').inputHashes;
+  function withRetired(retired: NonNullable<typeof plan.retired>) {
+    const bytes = Buffer.from(JSON.stringify({ ...JSON.parse(featureText), retired }));
+    const feature = { ...snapshot.feature, bytes, plan: { ...plan, retired } };
+    const input = { ...snapshot, feature };
+    for (const target of ['gate2', 'gate1+2', 'proof'] as const) {
+      expect(selectGateInputs(input, target).inputHashes[feature.path]).toBe(hash(bytes));
+    }
+    return selectGateInputs(input, 'gate1').inputHashes;
   }
   expect(withRetired({ sessions: ['SES-old'], defeaters: ['DEF-old'] })).toEqual(original);
-  const retired = { models: ['MODEL-1'], requirements: ['REQ-old'] };
-  expect(withRetired({ models: retired.models })).not.toEqual(original);
-  expect(withRetired({ requirements: retired.requirements })).not.toEqual(original);
-  expect(withRetired(retired)).toEqual(withRetired({ ...retired, sessions: ['SES-run'] }));
-  expect(withRetired(retired)).not.toEqual(withRetired({ models: retired.models }));
-  expect(withRetired(retired)).not.toEqual(withRetired({ requirements: retired.requirements }));
+  expect(withRetired({ models: ['MODEL-1'] })).toEqual(original);
+  expect(withRetired({ models: [], requirements: [] })).toEqual(original);
+  const retired = { requirements: ['REQ-old'] };
+  const changed = withRetired(retired);
+  expect(changed).not.toEqual(original);
+  expect(changed).not.toEqual(withRetired({ requirements: ['REQ-other'] }));
+  expect(withRetired({ ...retired, models: ['MODEL-1'], sessions: ['SES-run'] })).toEqual(changed);
+});
+
+test('checks only defined operation IDs when called directly with legacy answers', () => {
+  const { id, answer, rationale, decidedBy, answeredAt } = question;
+  const legacy = {
+    answer, rationale, decidedBy, answeredAt,
+    answerHash: hash(JSON.stringify(['answer-v1', id, answer, rationale, decidedBy, answeredAt, null])),
+  };
+  expect(checkAnswerHistory({ ...question, history: [legacy] })).toStrictEqual([]);
+  expect(checkAnswerHistory({ ...question, history: [legacy, { ...legacy, answer: '変更後' }] }))
+    .toStrictEqual([{ code: 'answer_hash_mismatch', id }]);
 });
 
 test('rejects stale answer digests and reused operation IDs, including the current answer', () => {

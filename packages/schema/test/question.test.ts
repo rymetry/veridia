@@ -88,6 +88,20 @@ describe('parseQuestion', () => {
     });
   });
 
+  test('omits undefined answer fields on open questions but rejects explicit operation metadata', () => {
+    const open = validOpenQuestion();
+    expect(parseQuestion({
+      ...open, answer: undefined, rationale: undefined, decidedBy: undefined, answeredAt: undefined,
+    })).toStrictEqual({ ok: true, value: open });
+    expect(parseQuestion({ ...open, operationId: undefined, history: undefined })).toMatchObject({
+      ok: false,
+      problems: [
+        { code: 'invalid_value', pointer: '/operationId' },
+        { code: 'invalid_value', pointer: '/history' },
+      ],
+    });
+  });
+
   test('reports forbidden operation metadata once even when its contents are malformed', () => {
     for (const history of ['bad', [null], undefined]) {
       expect(parseQuestion({ ...validOpenQuestion(), operationId: 0, history })).toStrictEqual({
@@ -159,6 +173,7 @@ describe('parseQuestion', () => {
     [{ operationId: undefined }, '/operationId'],
     [{ history: [] }, '/operationId'],
     [{ history: [legacyEntry] }, '/operationId'],
+    [{ history: 'bad' }, '/history'],
     [{ operationId: 'op-1', history: undefined }, '/history'],
     [{ operationId: 'op-1', history: {} }, '/history'],
     [{ operationId: 'op-2', history: [legacyEntry, legacyEntry] }, '/history/1/operationId'],

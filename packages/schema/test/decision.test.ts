@@ -179,6 +179,19 @@ describe('parseDecision', () => {
         message: '再確認する旧監視パスが 1 件以上必要です',
       }],
     });
+    expect(check({ previousPaths: [], digest: 42 })).toMatchObject({
+      ok: false,
+      problems: [
+        { code: 'invalid_value', pointer: '/baseline/digest' },
+        { code: 'traceability_bypass', pointer: '/baseline/previousPaths' },
+      ],
+    });
+    expect(check({ previousPaths: '' })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/baseline/previousPaths' }],
+    });
+    expect(check({ previousPaths: [], reconfirmedDecisionIds: 'GATE2-a' })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/baseline/reconfirmedDecisionIds' }],
+    });
     expect(check({ reconfirmedDecisionIds: [] })).toStrictEqual({
       ok: false, problems: [{
         code: 'traceability_bypass', pointer: '/baseline/reconfirmedDecisionIds',
