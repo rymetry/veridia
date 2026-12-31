@@ -8,8 +8,9 @@ import {
 import type { GateDecisionValidity } from './check-workspace.ts';
 import { canonicalJson, selectGateInputs, type GateInputs, type SelectedGateInputs } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
-import { assessGatePlan, checkGateTime, type GatePlanEvaluation } from './gate-plan.ts';
-import { decisionHistory, policyMatches, readAudit, type PriorDecisions, type Slot } from './decision-history.ts';
+import { checkGateTime } from './gate-plan.ts';
+import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
+import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDecisions, type Slot } from './decision-history.ts';
 import { checkMonitoring, reviewWatch, type MonitoringResult, type WatchSnapshot, type WatchReview } from './watch-paths.ts';
 
 export interface GateSnapshot extends GateInputs {
@@ -41,12 +42,7 @@ export interface GateReview extends SelectedGateInputs, GatePlanEvaluation {
 }
 
 function history(snapshot: GateSnapshot) {
-  return decisionHistory(snapshot.decisions, {
-    ...snapshot.feature,
-    questions: snapshot.questions.map((item) => item.value),
-    incompleteness: snapshot.incompleteness.map((item) => item.value),
-    charters: snapshot.charters.map((item) => item.value),
-  }, snapshot.feature);
+  return decisionHistory(snapshot.decisions, featureInputs(snapshot), snapshot);
 }
 
 function assess(
@@ -60,7 +56,7 @@ function assess(
   const { plan, design } = snapshot.feature;
   const { questions, incompleteness, charters } = selected;
   const evaluation = assessGatePlan({
-    plan, design, gate, nowMs,
+    plan, design, gate, at: nowMs, hashes: selected.inputHashes,
     questions: questions.map((q) => q.value),
     incompleteness: incompleteness.map((inc) => inc.value),
     charters: charters.map((charter) => charter.value),
@@ -72,7 +68,17 @@ function assess(
     ? snapshot.proof ?? { status: 'disconnected' }
     : { status: 'not_required' };
   if (evaluation.proofRequired && proof.status !== 'valid') issues.push({ code: 'proof_required' });
-  return { ...selected, ...evaluation, issues, audit, proof, previousPlans: prior.policies.previousPlans };
+  return { ...selected, ...evaluation, issues, audit, proof };
+}
+
+function appendReferences(issues: GateIssue[], references: readonly GateIssue[]) {
+  const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
+  const reported = new Set(issues.map(key));
+  for (const issue of references) {
+    if (reported.has(key(issue))) continue;
+    issues.push(issue);
+  }
+  return issues;
 }
 
 function latest(
@@ -81,9 +87,9 @@ function latest(
 ): GateResult {
   if (!slot) return { validity: 'none', issues: [] };
   if (slot.conflict) return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
-  const { decision, prior, references } = slot;
+  const { prior, references, decision } = slot;
   if (decision.outcome === 'rejected') {
-    return { validity: 'invalid', decision, issues: [{ code: 'rejected' }, ...references] };
+    return { validity: 'invalid', decision, issues: appendReferences([{ code: 'rejected' }, ...prior.duplicates], references) };
   }
   const { gate } = decision;
   const selected = selectGateInputs(snapshot, gate);
@@ -92,7 +98,7 @@ function latest(
     if (audit && !issues.some(({ code }) => code === 'audit_inputs_changed')) issues.push({ code: 'audit_inputs_changed' });
     issues.push({ code: 'inputs_changed' });
   }
-  issues.push(...references);
+  appendReferences(issues, references);
   if (gate !== 'gate2' && !policyMatches(decision, snapshot.feature.plan)) {
     issues.push({ code: 'policy_snapshot_mismatch' });
   }
@@ -103,7 +109,7 @@ function latest(
   const validity = issues.length ? 'stale' : 'valid';
   if (!design) return { validity, decision, issues };
   const checked = checkMonitoring(
-    snapshot.watch, snapshot.feature.plan.watchPaths, prior.watch, decision, decision === candidate,
+    snapshot.watch, snapshot.feature.plan.watchPaths, prior.watch, decision, slot.source === candidate,
   );
   return {
     validity: validity === 'valid' && checked.issues.length ? 'unverified' : validity,
@@ -122,7 +128,7 @@ function evaluate(snapshot: GateSnapshot, nowMs: number, records: ReturnType<typ
   if (decision?.outcome === 'approved') {
     const plan = prerequisite(gate1);
     const linked = decision.gate === 'gate1+2'
-      ? gate1.decision === decision
+      ? records.gate1 === records.gate2
       : plan && decision.prerequisiteDecisionId === plan.id && compareTimestamps(plan.decidedAt, decision.decidedAt) <= 0;
     if (!linked) {
       const stale: GateResult = { ...gate2, validity: 'stale', issues: [...gate2.issues, { code: 'prerequisite_changed' }] };
@@ -151,7 +157,7 @@ export function evaluateGateCandidate(
   if (slots.some((slot) => slot?.conflict && compareTimestamps(slot.decidedAt, candidate.decidedAt) === 0)) {
     return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
   }
-  if (slots.some((slot) => slot?.conflict || slot?.decision !== candidate)) {
+  if (slots.some((slot) => slot?.conflict || slot?.source !== candidate)) {
     return { validity: 'invalid', issues: [{ code: 'decision_superseded' }] };
   }
   const result = evaluate(snapshot, nowMs, records, candidate);
@@ -174,5 +180,6 @@ export function reviewGate(
   const prerequisiteDecisionId = gate === 'gate2'
     ? prerequisite(latest(snapshot, nowMs, gate1, false))?.id : undefined;
   if (gate === 'gate2' && !prerequisiteDecisionId) review.issues.push({ code: 'gate1_required' });
-  return { ...review, watch, prerequisiteDecisionId, plan, design: gate === 'gate1' ? undefined : design };
+  const { previousPlans } = prior.policies;
+  return { ...review, watch, prerequisiteDecisionId, previousPlans, plan, design: gate === 'gate1' ? undefined : design };
 }

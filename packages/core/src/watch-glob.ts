@@ -24,7 +24,7 @@ function accepts(input: readonly string[], steps: readonly Step[]): boolean {
 }
 
 export function glob(pattern: string) {
-  if (!isNonBlankString(pattern)) return;
+  if (typeof pattern !== 'string' || !isNonBlankString(pattern) || pattern.includes('\0')) return;
   const parts = pattern.split('/');
   if (parts.at(-1) === '**') parts.push('*');
   const segments: Step[] = [];

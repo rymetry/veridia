@@ -77,44 +77,52 @@ export function extractFeatureIds(
   };
 }
 
-export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean): GateIssue[] {
-  const { plan, questions, incompleteness } = input;
+export function checkFeatureReferences(
+  input: Omit<FeatureInputs, 'design'> & { design: FeatureDesign | undefined }, planOnly: boolean, missingCharters = 0,
+): GateIssue[] {
+  const { plan } = input;
+  const archived = !plan.requirements.length;
   const design = planOnly ? undefined : input.design;
   const { definitions } = extractFeatureIds(plan, design, planOnly ? undefined : input.charters);
   const issues: GateIssue[] = [];
   const seen = new Set<string>();
   const byId = new Map<string, FeatureDefinition>();
-  for (const definition of definitions) {
-    const { id } = definition;
+  function register(id: string) {
     const key = normalizeId(id);
     if (seen.has(key)) issues.push({ code: 'duplicate_id', id });
     seen.add(key);
+  }
+  for (const definition of definitions) {
+    const { id } = definition;
+    register(id);
     if (!byId.has(id)) byId.set(id, definition);
   }
 
-  function check(refs?: readonly string[], historical = false) {
+  function check(refs: readonly string[] | undefined, historical: boolean) {
     for (const id of refs ?? []) {
       const target = byId.get(id);
       if (!target) issues.push({ code: 'undefined_reference', id });
       else if (target.retired && !historical) issues.push({ code: 'retired_reference', id });
     }
   }
-  check(plan.lightBrief?.requirements);
-  for (const target of plan.formalTargets ?? []) check(target.requirements);
-  for (const question of questions) check(question.requirements, question.status === 'answered');
-  for (const entry of incompleteness) {
+  check(plan.lightBrief?.requirements, archived);
+  for (const target of plan.formalTargets ?? []) check(target.requirements, archived);
+  for (const question of input.questions) {
+    check(question.requirements, question.status === 'answered');
+  }
+  for (const entry of input.incompleteness) {
     check(entry.requirements, entry.status === 'closed');
-    check(entry.defeaters, entry.status === 'closed');
+    if (design) check(entry.defeaters, entry.status === 'closed');
   }
   if (!design) return issues;
   for (const defeater of design.defeaters ?? []) {
-    check(defeater.requirements, defeater.resolution === 'resolved_by_spec_update');
+    check(defeater.requirements, archived || defeater.resolution === 'resolved_by_spec_update');
   }
 
   function envelope({ id, requirements, risks }: RiskEnvelope) {
     const before = issues.length;
-    check(requirements);
-    check(risks);
+    check(requirements, archived);
+    check(risks, archived);
     if (issues.length !== before) return;
     const expected = new Set(requirements.map(riskIdFor));
     const actual = new Set(risks);
@@ -129,7 +137,8 @@ export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean):
     if ('externalCharter' in mode) {
       const id = mode.externalCharter;
       external.add(id);
-      check([id]);
+      // 外部ファイルを復元できなくても、機能内の宣言と同名の ID は判別できる。
+      if (!missingCharters || seen.has(normalizeId(id))) check([id], archived);
       if (byId.get(id)?.kind === 'inlineSession') issues.push({ code: 'traceability_bypass', id });
       continue;
     }
@@ -141,6 +150,9 @@ export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean):
     } else if (mode.mode === 'exploratory-sbtm' && !inline.delete(id)) {
       issues.push({ code: 'design_model_missing', id });
     }
+  }
+  if (missingCharters && external.size !== input.charters.length + missingCharters) {
+    issues.push({ code: 'traceability_bypass' });
   }
   if (design.structuredModel && !structured) {
     issues.push({ code: 'undeclared_design_model', id: plan.featureId });
@@ -166,7 +178,16 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
   // 決裁は履歴なので、廃止済みの Defeater も参照できる。
   plan.retired?.defeaters?.forEach((id) => define(id, plan.featureId));
 
-  return (record: DecisionRecord) => {
+  function duplicates({ questions, incompleteness }: Pick<FeatureInputs, 'questions' | 'incompleteness'>) {
+    const conflicts = new Map<string, GateIssue>();
+    for (const { id } of [...questions, ...incompleteness]) {
+      const key = normalizeId(id);
+      if (owners.get(key) === null) conflicts.set(key, { code: 'duplicate_id', id });
+    }
+    return [...conflicts.values()];
+  }
+
+  function references(record: DecisionRecord) {
     const issues: GateIssue[] = [];
     function check(kind: 'question' | 'incompleteness' | 'defeater', ids?: readonly string[]) {
       for (const id of ids ?? []) {
@@ -181,5 +202,6 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
     check('incompleteness', record.incompleteness);
     check('defeater', record.defeaters);
     return issues;
-  };
+  }
+  return { references, duplicates };
 }

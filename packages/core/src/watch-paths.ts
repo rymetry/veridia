@@ -1,4 +1,4 @@
-import { isIsoTimestampWithTimezone, type DecisionBaseline, type WatchBaseline } from '@veridia/schema';
+import { isIsoTimestampWithTimezone, isSha256Hex, isValidDecisionIdForGate, normalizeId, type DecisionBaseline, type WatchBaseline } from '@veridia/schema';
 import { decisionRounds } from './decision-rounds.ts';
 import { canonicalJson, sha256, type SourceFile } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
@@ -18,7 +18,7 @@ type Scope = Pick<WatchBaseline, 'previousPaths' | 'reconfirmedDecisionIds'>;
 
 export type WatchSnapshot = {
   readonly environment: WatchEnvironment;
-  /** 正規化済みのワークスペース相対 POSIX パス。Git では保存形式へ変換済みの内容。 */
+  /** 正規化済みのワークスペース相対 POSIX パス。workspacePrefix 指定時はリポジトリ相対。Git の内容は保存形式。 */
   readonly files: readonly SourceFile[] | 'unavailable';
   /** リポジトリ相対の一覧を渡す場合の、ワークスペースまでの接頭辞（例 pkg/）。 */
   readonly workspacePrefix?: string;
@@ -45,20 +45,34 @@ export interface MonitoringResult {
   readonly definition: 'unchanged' | 'reconfirmation_required' | 'unknown';
 }
 
+function isDesignId(id: string) {
+  return typeof id === 'string' && (isValidDecisionIdForGate(id, 'gate2') || isValidDecisionIdForGate(id, 'gate1+2'));
+}
+
+export function isWatchBaseline(value: DecisionBaseline | undefined): value is WatchBaseline {
+  return Array.isArray(value?.previousPaths) && Array.isArray(value.currentPaths) &&
+    (value.method === 'raw' || value.method === 'git') && isSha256Hex(value.digest) &&
+    (value.reconfirmedDecisionIds === undefined ||
+      (Array.isArray(value.reconfirmedDecisionIds) && value.reconfirmedDecisionIds.every(isDesignId)));
+}
+
 export type WatchHistory = {
+  readonly confirmed: boolean;
   readonly paths: readonly string[];
   readonly unknown: readonly string[];
 } | 'unrecoverable';
 
 export function emptyWatchHistory(): WatchHistory {
-  return { paths: [], unknown: [] };
+  return { confirmed: false, paths: [], unknown: [] };
 }
 
 function continuous(history: WatchHistory, { previousPaths, reconfirmedDecisionIds }: Scope): boolean {
   if (history === 'unrecoverable') return false;
   const { paths, unknown } = history;
   if (!unknown.length) {
-    return !reconfirmedDecisionIds && (!paths.length || canonicalJson(paths) === canonicalJson(previousPaths));
+    if (reconfirmedDecisionIds) return false;
+    return history.confirmed ? canonicalJson(paths) === canonicalJson(previousPaths)
+      : paths.every((path) => previousPaths.includes(path));
   }
   return reconfirmedDecisionIds !== undefined &&
     canonicalJson([...reconfirmedDecisionIds].sort()) === canonicalJson(unknown) &&
@@ -74,35 +88,36 @@ export function advanceWatch(
   const paths = new Set(history.paths);
   const unknown = new Set(history.unknown);
   for (const { id, baseline } of approvals) {
-    if (baseline && 'currentPaths' in baseline) {
-      const all = [...baseline.previousPaths, ...baseline.currentPaths];
-      const readable = all.filter(glob);
-      if (baseline.currentPaths.length && readable.length === all.length && continuous(history, baseline)) {
-        if (!blocked) return { paths: baseline.currentPaths, unknown: [] };
-        for (const path of baseline.currentPaths) paths.add(path);
-        continue;
-      }
-      for (const path of readable) paths.add(path);
+    // 方式や識別値を復元できなくても、読める旧・新の範囲は再確認の対象に残す。
+    const all = [baseline?.previousPaths, baseline?.currentPaths].filter(Array.isArray).flat();
+    const readable = all.filter(glob);
+    if (isWatchBaseline(baseline) && baseline.currentPaths.length &&
+        readable.length === all.length && continuous(history, baseline)) {
+      if (!blocked) return { confirmed: true, paths: baseline.currentPaths, unknown: [] };
+      for (const path of all) paths.add(path);
+      continue;
     }
+    for (const path of readable) paths.add(path);
     if (!id) return 'unrecoverable';
     unknown.add(id);
   }
-  return { paths: [...paths].sort(), unknown: [...unknown].sort() };
+  return { confirmed: history.confirmed, paths: [...paths].sort(), unknown: [...unknown].sort() };
 }
 
 function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): Scope | undefined {
   if (history === 'unrecoverable') return;
+  let paths = history.paths;
+  if (!history.confirmed && environment.kind === 'git' && environment.previousPaths !== 'new') {
+    const fromGit = environment.previousPaths;
+    if (fromGit === 'unknown' || !fromGit.length) return;
+    paths = [...new Set([...paths, ...fromGit])];
+  }
   if (recovery) {
-    if (!continuous(history, recovery)) return;
+    if (!continuous({ ...history, paths }, recovery)) return;
     return { previousPaths: recovery.previousPaths, reconfirmedDecisionIds: history.unknown };
   }
   if (history.unknown.length) return;
-  if (history.paths.length) return { previousPaths: history.paths };
-  if (environment.kind === 'git') {
-    if (environment.previousPaths === 'unknown') return;
-    if (environment.previousPaths !== 'new') return { previousPaths: environment.previousPaths };
-  }
-  return { previousPaths: [] };
+  return { previousPaths: paths };
 }
 
 export function reviewWatch(
@@ -125,6 +140,15 @@ export function reviewWatchPaths(
   previous: readonly Approval[] = [],
   saved?: Approval,
 ): WatchReview {
+  if (snapshot.environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
+  const ids = new Set<string>();
+  for (const { id } of saved ? [...previous, saved] : previous) {
+    if (id === undefined) continue;
+    if (!isDesignId(id)) return { ok: false, reason: 'paths_unknown' };
+    const key = normalizeId(id);
+    if (ids.has(key)) return { ok: false, reason: 'paths_unknown' };
+    ids.add(key);
+  }
   let history = emptyWatchHistory();
   if (previous.every((item) => item.decidedAt === undefined)) {
     history = advanceWatch(history, previous, previous.length > 1);
@@ -136,7 +160,7 @@ export function reviewWatchPaths(
   }
   if (!saved) return reviewWatch(snapshot, currentPaths, history);
   const { baseline } = saved;
-  if (!baseline || !('currentPaths' in baseline) || !continuous(history, baseline)) {
+  if (!isWatchBaseline(baseline) || !continuous(history, baseline)) {
     return { ok: false, reason: 'paths_unknown' };
   }
   return measure(snapshot, baseline.currentPaths, baseline);
@@ -149,7 +173,7 @@ export function checkMonitoring(
   { baseline }: Approval,
   candidate: boolean,
 ): { monitoring: MonitoringResult; issues: readonly GateIssue[] } {
-  if (snapshot.environment.kind === 'unknown' || !baseline || !('currentPaths' in baseline)) {
+  if (snapshot.environment.kind === 'unknown' || !isWatchBaseline(baseline)) {
     return {
       monitoring: { comparison: 'unknown', definition: 'unknown' },
       issues: [{ code: snapshot.environment.kind === 'unknown' ? 'environment_unknown' : 'paths_unknown' }],
@@ -162,8 +186,7 @@ export function checkMonitoring(
   const scope = candidate ? previousScope(snapshot, history) : baseline;
   const definition = !scope || !currentPaths.length || !currentPaths.every(glob) ? 'unknown'
     : continuous(history, baseline) && baseline.previousPaths.every(glob) &&
-      canonicalJson([currentPaths, scope.previousPaths, scope.reconfirmedDecisionIds]) ===
-      canonicalJson([baseline.currentPaths, baseline.previousPaths, baseline.reconfirmedDecisionIds])
+      canonicalJson([currentPaths, scope.previousPaths]) === canonicalJson([baseline.currentPaths, baseline.previousPaths])
       ? 'unchanged' : 'reconfirmation_required';
   const monitoring: MonitoringResult = { comparison, definition };
   if (!review.ok) return { monitoring, issues: [{ code: review.reason }] };
@@ -185,17 +208,19 @@ function measure(
   const method = environment.kind === 'non_git' ? 'raw' : 'git';
   const patterns = [...scope.previousPaths, ...currentPaths].map(glob);
   if (!currentPaths.length || !patterns.every((match) => match !== undefined) ||
-      !/^(?:(?!\.{1,2}\/)[^/]+\/)*$/.test(workspacePrefix)) {
+      !/^(?:(?!\.{1,2}\/)[^/\0]+\/)*$/.test(workspacePrefix)) {
     return { ok: false, reason: 'paths_unknown' };
   }
   const hashes: Record<string, string> = Object.create(null);
   const seen = new Set<string>();
   for (const file of files) {
-    if (!file.path || seen.has(file.path)) return { ok: false, reason: 'code_unavailable' };
+    if (seen.has(file.path) || file.path.includes('\0') ||
+        file.path.split('/').some((part) => !part || part === '.' || part === '..')) {
+      return { ok: false, reason: 'code_unavailable' };
+    }
     seen.add(file.path);
     if (!file.path.startsWith(workspacePrefix)) continue;
     const path = file.path.slice(workspacePrefix.length);
-    if (!path) return { ok: false, reason: 'code_unavailable' };
     if (path.startsWith('qa/') || path.startsWith('.veridia/')) continue;
     if (patterns.some((match) => match(path))) hashes[path] = sha256(file.bytes);
   }

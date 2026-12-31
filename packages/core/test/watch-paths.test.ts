@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { checkMonitoring, emptyWatchHistory, reviewWatchPaths, type WatchEnvironment } from '../src/watch-paths.ts';
+import { reviewWatchPaths, type WatchEnvironment } from '../src/index.ts';
 import { file, hash } from './gate-fixtures.ts';
 
 const files = [
@@ -79,7 +79,7 @@ test('preserves a single recorded sequence and includes every path in tied appro
   for (const records of [[older, previous], [previous, older]]) {
     expect(reviewWatchPaths(watch, currentPaths, records)).toMatchObject({
       ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'],
-      baseline: { previousPaths: ['other/**', 'src/old.ts'] },
+      baseline: { previousPaths: ['legacy', 'other/**', 'src/old.ts'] },
     });
   }
 });
@@ -160,7 +160,7 @@ test('retains all simultaneous scopes and applies later transitions in chronolog
   const first = { ...previous, decidedAt: '2026-02-01T00:00Z' };
   const tie = { ...saved, decidedAt: '2026-02-01T09:00+09:00' };
   const next = { decidedAt: '2026-02-01T00:00:00.0001Z', baseline: {
-    ...saved.baseline, previousPaths: ['src/new.ts', 'src/old.ts'], currentPaths: ['other/**'],
+    ...saved.baseline, previousPaths: ['legacy', 'other/**', 'src/new.ts', 'src/old.ts'], currentPaths: ['other/**'],
   } };
   const watch = { environment: raw, files };
   for (const records of [[first, tie], [tie, first]]) {
@@ -247,7 +247,7 @@ test('refuses unreadable patterns even before any source file exists', () => {
 });
 
 test('requires a complete workspace directory prefix', () => {
-  for (const workspacePrefix of ['pkg', '../pkg/', 'a//b/', '/pkg/']) {
+  for (const workspacePrefix of ['pkg', '../pkg/', 'a//b/', '/pkg/', 'pkg\0/']) {
     expect(reviewWatchPaths({ workspacePrefix, environment: raw, files }, ['**/*']))
       .toStrictEqual({ ok: false, reason: 'paths_unknown' });
   }
@@ -459,27 +459,6 @@ test('replays both recorded patterns independently of a revised plan and HEAD', 
   });
 });
 
-test('distinguishes an unreadable recorded definition from an unreadable current plan', () => {
-  const invalid = ['src/!(skip).ts'];
-  const history = emptyWatchHistory();
-  for (const baseline of [
-    { ...saved.baseline, currentPaths: invalid },
-    { ...saved.baseline, previousPaths: invalid },
-  ]) {
-    expect(checkMonitoring(watch, currentPaths, history, { baseline }, false)).toStrictEqual({
-      monitoring: { comparison: 'unknown', definition: 'reconfirmation_required' }, issues: [{ code: 'paths_unknown' }],
-    });
-  }
-  for (const paths of [[], invalid, ['src/main.ts', ...invalid]]) {
-    expect(checkMonitoring(watch, paths, history, saved, false)).toStrictEqual({
-      monitoring: { comparison: 'drift', definition: 'unknown' }, issues: [{ code: 'paths_unknown' }],
-    });
-  }
-  expect(checkMonitoring(watch, currentPaths, history, { baseline: { digest: 'legacy' } }, false)).toStrictEqual({
-    monitoring: { comparison: 'unknown', definition: 'unknown' }, issues: [{ code: 'paths_unknown' }],
-  });
-});
-
 test('treats missing identities and mixed timestamps as unknown even during a saved review', () => {
   const review = () => reviewWatchPaths(watch, currentPaths, [previous, { ...previous, decidedAt: '2026-02-01T00:00Z' }], saved);
   expect(review).not.toThrow();
@@ -522,11 +501,43 @@ test('distinguishes malformed code paths from invalid patterns and an unknown en
 test('reports partial saved and historical watch records without throwing', () => {
   for (const patch of [{ previousPaths: undefined }, { method: undefined }, { method: 'other' },
     { digest: undefined }, { currentPaths: null }, { previousPaths: 'bad' }]) {
-    const partial = Object.assign({}, saved, { baseline: { ...saved.baseline, ...patch } });
+    const partial = structuredClone(saved);
+    Object.assign(partial.baseline, patch);
     for (const run of [() => reviewWatchPaths(watch, currentPaths, [partial]),
       () => reviewWatchPaths(watch, currentPaths, [], partial)]) {
       expect(run).not.toThrow();
       expect(run()).toStrictEqual(unknownPaths);
     }
+  }
+});
+
+test('requires the exact last confirmed paths and the complete initial Git scope on recovery', () => {
+  const extra = { baseline: { ...saved.baseline, previousPaths: [...oldPaths, 'other/**'] } };
+  expect(reviewWatchPaths(watch, currentPaths, [previous], extra)).toStrictEqual(unknownPaths);
+  const environment = { kind: 'git', source: 'HEAD', previousPaths: oldPaths } as const;
+  const legacy = { id: 'GATE2-old' };
+  const recovery = { previousPaths: ['other/**'], reconfirmedDecisionIds: [legacy.id] };
+  expect(reviewWatchPaths({ files, environment, recovery }, currentPaths, [legacy])).toStrictEqual(unknownPaths);
+  const complete = { ...recovery, previousPaths: ['other/**', ...oldPaths] };
+  expect(reviewWatchPaths({ files, environment, recovery: complete }, currentPaths, [legacy]))
+    .toMatchObject({ ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'], baseline: complete });
+});
+
+test('preserves every readable path from a damaged baseline during explicit recovery', () => {
+  const id = 'GATE12-old';
+  const recovery = { previousPaths: ['src/**', 'other/**'], reconfirmedDecisionIds: [id] };
+  const valid = { ...saved.baseline, currentPaths: ['src/**'] };
+  for (const patch of [{ digest: 'bad' }, { reconfirmedDecisionIds: ['GATE1-invalid'] },
+    { reconfirmedDecisionIds: [42] }, { currentPaths: ['src/**', 42] }]) {
+    const baseline = structuredClone(valid);
+    Object.assign(baseline, patch);
+    const assess = (previousPaths: string[]) => reviewWatchPaths({
+      ...watch, recovery: { ...recovery, previousPaths },
+    }, currentPaths, [{ id, baseline }]);
+    expect(() => assess(currentPaths)).not.toThrow();
+    for (const missing of [['src/**'], ['other/**'], currentPaths]) expect(assess(missing)).toStrictEqual(unknownPaths);
+    expect(assess(recovery.previousPaths)).toMatchObject({
+      ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'], baseline: recovery,
+    });
   }
 });

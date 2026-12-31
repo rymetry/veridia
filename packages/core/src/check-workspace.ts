@@ -102,7 +102,7 @@ type DirectorySpec = {
 };
 
 // カテゴリの順序は識別子が重複したときに優先する定義を決める。
-const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
+export const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
   { category: 'features', directory: 'qa/features', pattern: /\.yaml$/ },
   { category: 'exploratory', directory: 'qa/exploratory', pattern: /\.md$/ },
   { category: 'questions', directory: 'qa/questions', pattern: /^Q-.*\.yaml$/ },
@@ -111,7 +111,7 @@ const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
   { category: 'defects', directory: 'qa/defects', pattern: /^BUG-.*\.yaml$/ },
 ];
 
-function compareCodeUnit(a: string, b: string): number {
+export function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 

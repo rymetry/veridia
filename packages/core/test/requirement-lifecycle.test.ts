@@ -224,11 +224,20 @@ test('rejects ambiguous decision targets regardless of snapshot order but matche
 
 test('allows historical models to reference retired requirements after the feature is archived', () => {
   const document = { ...raw, requirements: [], retired: { requirements: ['REQ-a'] },
-    designModes: [structured, inline, external], structuredModel: {}, exploratoryCharters: { 'SES-in': {} } };
+    designModes: [structured, inline, external], structuredModel: {}, exploratoryCharters: { 'SES-in': {} },
+    lightBrief: { requirements: ['REQ-a'], reason: '既存', deferredScope: '海外', alternativeVerification: '照合' },
+    formalTargets: [{ modelId: 'MODEL-formal', functionId: 'calc', requirements: ['REQ-a'], policy: 'required' }],
+    defeaters: [{ id: 'DEF-old', requirements: ['REQ-a'], doubt: '履歴' }] };
   const plan = parsed(parsePlan(document));
   const design = parsed(parseDesign(document));
   for (const gate of ['gate1', 'gate2', 'gate1+2'] as const) {
     expect(evaluateGatePlan({ plan, design, gate, nowMs: now, questions: [], incompleteness: [], charters: [charter] }).issues)
       .toStrictEqual([{ code: 'feature_retired', id: plan.featureId }]);
   }
+});
+
+test('only binds the external session owned by the assessed feature', () => {
+  const foreign = { ...charter, feature: 'FEAT-other' };
+  expect(assess({ designModes: [external] }, [foreign, charter])).toStrictEqual([]);
+  expect(assess({ designModes: [external] }, [foreign])).toStrictEqual([{ code: 'undefined_reference', id: charter.id }]);
 });

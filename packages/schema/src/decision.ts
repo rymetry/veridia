@@ -33,6 +33,7 @@ export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 export const AUDIT_ROLE = 'redteam-auditor' as const;
 
 export interface WatchBaseline {
+  readonly commit?: never;
   readonly previousPaths: readonly string[];
   readonly currentPaths: readonly string[];
   readonly reconfirmedDecisionIds?: readonly string[];
@@ -40,7 +41,14 @@ export interface WatchBaseline {
   readonly digest: string;
 }
 
-export type DecisionBaseline = { readonly commit: string } | { readonly digest: string } | WatchBaseline;
+type LegacyBaseline = {
+  readonly previousPaths?: never;
+  readonly currentPaths?: never;
+  readonly reconfirmedDecisionIds?: never;
+  readonly method?: never;
+} & ({ readonly commit: string; readonly digest?: never } | { readonly digest: string; readonly commit?: never });
+
+export type DecisionBaseline = LegacyBaseline | WatchBaseline;
 
 export type ProofIdentity = Readonly<z.output<typeof proofSchema>>;
 

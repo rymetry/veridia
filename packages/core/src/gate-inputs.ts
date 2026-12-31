@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
   AnsweredQuestionRecord,
-  AnswerHistoryEntry,
   ExternalCharterFrontmatter,
   FeatureDesign,
   FeaturePlan,
@@ -11,6 +10,8 @@ import type {
   QuestionRecord,
 } from '@veridia/schema';
 import type { GateIssue } from './gate-issue.ts';
+import { TIER1_DIRECTORIES } from './check-workspace.ts';
+import { directoryOf } from './managed-path.ts';
 import { PROJECT_FILE } from './layout.ts';
 
 export interface SourceFile {
@@ -31,7 +32,8 @@ export function sha256(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export type AnswerVersion = AnsweredQuestionRecord | (AnswerHistoryEntry & { readonly id: string });
+export type AnswerVersion = Pick<AnsweredQuestionRecord,
+  'id' | 'answer' | 'rationale' | 'decidedBy' | 'answeredAt' | 'operationId'>;
 
 export function answerHash(answer: AnswerVersion): string {
   const { id, rationale, decidedBy, answeredAt, operationId } = answer;
@@ -69,18 +71,62 @@ export function canonicalJson(value: unknown): string {
   return json;
 }
 
-export function projectInputHashes(
-  project: ProjectConfig,
-  target: GateKind | 'proof' | 'gate4' | 'execution',
-): Readonly<Record<string, string>> {
+type InputTarget = GateKind | 'proof' | 'gate4' | 'execution';
+
+function projectSections(target: InputTarget) {
   const sections: (keyof ProjectConfig)[] = ['schemaVersion', 'commonAssumptions'];
   const planning = target === 'gate1' || target === 'gate1+2';
   if (planning) sections.push('valueProfile');
   if (planning || target === 'gate4') sections.push('exitCriteria');
   if (target === 'execution') sections.push('allowedEnvironments');
-  return Object.fromEntries(sections.map((key) => [
-    `${PROJECT_FILE}#${key}`, sha256(canonicalJson(project[key])),
+  return sections.map((section) => ({ section, key: PROJECT_FILE + '#' + section }));
+}
+
+export function projectInputHashes(project: ProjectConfig, target: InputTarget) {
+  return Object.fromEntries(projectSections(target).map(({ section, key }) => [
+    key, sha256(canonicalJson(project[section])),
   ]));
+}
+
+/** 鮮度では全パスの完全一致が必要。履歴では、当時のキー集合が成立し得たかを調べる。 */
+export function recordedInputs(hashes: Readonly<Record<string, string>>, gate: GateKind) {
+  const keys = new Set(Object.keys(hashes));
+  for (const { key } of projectSections(gate)) {
+    if (!keys.delete(key)) return;
+  }
+  let feature: { path: string; digest: string } | undefined;
+  const questions = new Map<string, string>();
+  const incompleteness = new Map<string, string>();
+  const charters = new Map<string, string>();
+  for (const key of keys) {
+    const planKey = key.endsWith('#plan');
+    const path = planKey ? key.slice(0, -5) : key;
+    const directory = directoryOf(path);
+    const spec = TIER1_DIRECTORIES.find(item => item.directory === directory);
+    if (!spec || !spec.pattern.test(path.slice(spec.directory.length + 1))) return;
+    const digest = hashes[key]!;
+    if (spec.category === 'features') {
+      if (feature || (gate === 'gate1') !== planKey) return;
+      feature = { path, digest };
+    } else if (planKey) return;
+    else if (spec.category === 'questions') questions.set(path, digest);
+    else if (spec.category === 'incompleteness') incompleteness.set(path, digest);
+    else if (spec.category === 'exploratory' && gate !== 'gate1') charters.set(path, digest);
+    else return;
+  }
+  if (feature) return { feature, questions, incompleteness, charters };
+}
+
+/** 個別設計は同じ機能の計画に、共通の設定と全ての計画資料を引き継ぐ。 */
+export function includesPlanInputs(
+  plan: Readonly<Record<string, string>>, design: Readonly<Record<string, string>>, path: string,
+) {
+  const key = path + '#plan';
+  for (const [name, digest] of Object.entries(plan)) {
+    if (name === key || name === PROJECT_FILE + '#valueProfile' || name === PROJECT_FILE + '#exitCriteria') continue;
+    if (design[name] !== digest) return false;
+  }
+  return true;
 }
 
 export function planHash(plan: FeaturePlan) {
@@ -95,12 +141,16 @@ export interface SelectedGateInputs extends Pick<GateInputs, 'questions' | 'inco
   readonly inputHashes: Readonly<Record<string, string>>;
 }
 
+export function belongsToGate(record: QuestionRecord | IncompletenessRecord, featureId: string, planOnly: boolean) {
+  return record.feature === featureId && (!planOnly || record.scope === 'plan');
+}
+
 export function selectGateInputs(snapshot: GateInputs, target: GateKind | 'proof'): SelectedGateInputs {
   const { feature, project } = snapshot;
   const { plan, path, bytes } = feature;
   const planOnly = target === 'gate1';
   function related({ value }: { value: QuestionRecord | IncompletenessRecord }) {
-    return value.feature === plan.featureId && (!planOnly || value.scope === 'plan');
+    return belongsToGate(value, plan.featureId, planOnly);
   }
   const questions = snapshot.questions.filter(related);
   const incompleteness = snapshot.incompleteness.filter(related);

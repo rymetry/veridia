@@ -218,12 +218,10 @@ test('checks plan and design questions, ledger scope, owner, path and raw bytes'
 
 test('preserves all audit evidence and rejects mandatory and optional audit failures', () => {
   const { g1 } = chain();
-  const standard = { ...snapshot, feature: {
-    ...snapshot.feature, plan: { ...plan, tailoring: 'standard-e2e' as const },
-    design: { schemaVersion: 1, structuredModel: {}, designModes: [
-      { mode: 'structured-model', id: 'MODEL-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] },
-    ] } as const,
-  } };
+  const standard = withFeature(snapshot, {
+    tailoring: 'standard-e2e', structuredModel: {},
+    designModes: [{ mode: 'structured-model', id: 'MODEL-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+  });
   const item = approval(standard, 'gate1+2', 1);
   const summary = audit(item.inputHashes);
   const context = { ...summary, independentExpectations: ['100'], rationale: ['規約'], discrepancies: [], unverified: ['為替'] };
@@ -243,27 +241,25 @@ test('preserves all audit evidence and rejects mandatory and optional audit fail
 
 test('uses the reviewed policy, design and proof identity for an allocated formal function', () => {
   const target = { modelId: 'MODEL-test', functionId: 'total', requirements: ['REQ-a'], policy: 'required' } as const;
-  const requirement = { ...plan.requirements[0]!, allocation: { formalZ3Mr: true, shiftLeftTarget: 'pbt', systemVerification: [] } };
-  const formal = { ...snapshot, feature: {
-    ...snapshot.feature, plan: { ...plan, requirements: [requirement], formalTargets: [target] },
-  } };
+  const requirement = { ...JSON.parse(featureText).requirements[0],
+    allocation: { formalZ3Mr: true, shiftLeftTarget: 'pbt', systemVerification: ['contract'] } };
+  const formal = withFeature(snapshot, { requirements: [requirement], formalTargets: [target] });
   const first = approval(formal, 'gate1', 1);
   expect(both(formal, first).validity).toBe('valid');
   expect(both(formal, { ...first, formalTargets: [] }).issues).toEqual([{ code: 'policy_snapshot_mismatch' }]);
-  const critical = { ...formal, feature: { ...formal.feature, plan: { ...formal.feature.plan, tailoring: 'formal-critical' as const } } };
+  const critical = withFeature(formal, { tailoring: 'formal-critical' });
   const mustAudit = approval(critical, 'gate1', 1);
   expect(both(critical, mustAudit).issues).toEqual([{ code: 'audit_missing' }]);
   expect(both(critical, { ...mustAudit, audit: audit(mustAudit.inputHashes) }).validity).toBe('valid');
-  const downgraded = { ...formal, decisions: [first], feature: { ...formal.feature, plan: {
-    ...formal.feature.plan, formalTargets: [{ ...target, policy: 'diagnostic' as const }],
-  } } };
+  const downgraded = withFeature({ ...formal, decisions: [first] }, {
+    formalTargets: [{ ...target, policy: 'diagnostic' }],
+  });
   const next = approval(downgraded, 'gate1', 2);
   expect(both(downgraded, next).issues).toStrictEqual([{ code: 'policy_review_required', id: first.id }]);
-  const complete = { ...formal, decisions: [first], feature: { ...formal.feature, design: {
-    schemaVersion: 1,
+  const complete = withFeature({ ...formal, decisions: [first] }, {
     formalModel: { functions: { total: { requirements: ['REQ-a'] } } },
     designModes: [{ mode: 'formal-z3-mr', id: target.modelId, requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
-  } as const } };
+  });
   expect(reviewGate(complete, now, 'gate2').proof).toEqual({ status: 'disconnected' });
   for (const status of ['incomplete', 'disconnected', 'not_required'] as const) {
     const input = { ...complete, proof: { status } };
@@ -291,7 +287,7 @@ test('detects method changes, restores prior scope after stale approvals and sup
   const legacy = { ...g2, baseline: { digest: 'legacy' } };
   expect(evaluateGateDecisions({ ...pair, decisions: [g1, legacy] }, now).gate2.issues)
     .toStrictEqual([{ code: 'paths_unknown' }]);
-  const narrowed = { ...pair, feature: { ...snapshot.feature, plan: { ...plan, watchPaths: ['other/**'] } } };
+  const narrowed = withFeature(pair, { watchPaths: ['other/**'] });
   const reviewed = reviewGate(narrowed, now, 'gate1+2');
   expect(reviewed.watch).toMatchObject({
     matches: ['src/order.ts'], baseline: { currentPaths: ['other/**'], previousPaths: ['src/**'] },
@@ -350,9 +346,9 @@ test('matches review scope with an external charter and detects later edits with
     ...file('qa/exploratory/run.md', '確認手順'),
     value: { schemaVersion: 1, feature: plan.featureId, id: 'SES-x', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] },
   } as const;
-  const input = { ...planned, feature: { ...planned.feature, design: {
-    schemaVersion: 1, designModes: [{ mode: 'exploratory-sbtm', externalCharter: 'SES-x' }],
-  } as const }, charters: [charter] };
+  const input = withFeature({ ...planned, charters: [charter] }, {
+    designModes: [{ mode: 'exploratory-sbtm', externalCharter: 'SES-x' }],
+  });
   const reviewed = reviewGate(input, now, 'gate2');
   expect(reviewed.plan).toEqual(plan);
   expect(reviewed.design).toEqual(input.feature.design);
@@ -431,12 +427,13 @@ test('reviews every tied approval without picking a guarantee or a watch scope b
     } };
     const review = reviewGate(input, now, 'gate1+2');
     expect(review.issues).toStrictEqual([{ code: 'policy_review_required', id: other.id }]);
-    expect(review.watch).toMatchObject({ ok: true, matches: ['lib/a', 'src/b'] });
+    if (!review.watch?.ok) expect.fail('監視結果が必要です');
+    expect(review.watch.matches).toStrictEqual(['lib/a', 'src/b']);
     expect(both(input, approval(input, 'gate1+2', 4)).validity).toBe('stale');
-    const reviewed = { ...input, feature: { ...input.feature, plan: { ...plan, policyReview: {
+    const reviewed = withFeature(input, { policyReview: {
       previousDecisionId: other.id, reason: '変更', lostGuarantee: '一意性', alternativeVerification: '照合',
       mappings: [{ from: { modelId: target.modelId, functionId: target.functionId }, to: [] }],
-    } } } };
+    } });
     const next = approval(reviewed, 'gate1+2', 5);
     expect(both(reviewed, next).validity).toBe('valid');
     expect(next.baseline).toMatchObject({ previousPaths: ['lib/**', 'src/**'] });
@@ -562,12 +559,8 @@ function watched(paths: string[], formal?: 'required' | 'diagnostic', policyRevi
       formalModel: { functions: { total: { requirements: ['REQ-a'] } } },
     }),
   }));
-  const parsed = parsePlan(raw);
-  const design = parseDesign(raw);
-  if (!parsed.ok || !design.ok) expect.fail('invalid fixture');
   return {
-    ...snapshot,
-    feature: { ...file(snapshot.feature.path, JSON.stringify(raw)), plan: parsed.value, design: design.value },
+    ...withFeature(snapshot, raw),
     proof: { status: 'valid', digest: hash('証明') },
     watch: { ...snapshot.watch, files: [file('src/a.ts', 'a'), file('src/b.ts', 'b'), file('src/c.ts', 'c')] },
   } satisfies GateSnapshot;
@@ -594,7 +587,8 @@ test('keeps both obligations after either half of a combined approval conflicts'
       const issue = { code: 'policy_review_required', id: first.id };
       const review = reviewGate(prior, now, 'gate1+2');
       expect(review.issues).toStrictEqual([issue]);
-      expect(review.watch).toMatchObject({ matches: ['src/a.ts', 'src/b.ts', 'src/c.ts'] });
+      if (!review.watch?.ok) expect.fail('監視結果が必要です');
+      expect(review.watch.matches).toStrictEqual(allFiles);
       const next = approval(prior, 'gate1+2', 4);
       expect(both(prior, next).issues).toStrictEqual([issue]);
     }
@@ -614,11 +608,13 @@ test('keeps the old policy after contradictory proof, while accepting a legitima
   for (const status of [undefined, 'incomplete', 'disconnected', 'not_required'] as const) {
     const item = { ...second, proof: status && { status } };
     const prior = { ...c, decisions: [item, first] };
-    expect(reviewGate(prior, now, 'gate1+2').issues).toContainEqual({ code: 'policy_review_required', id: first.id });
+    expect(reviewGate(prior, now, 'gate1+2').issues).toStrictEqual([{ code: 'policy_review_required', id: first.id }]);
     expect(both(prior, approval(prior, 'gate1+2', 3)).validity).toBe('stale');
   }
   const prior = { ...c, decisions: [first, second] };
-  expect(evaluateGateDecisions(prior, now).gate1.issues).toContainEqual({ code: 'inputs_changed' });
+  expect(evaluateGateDecisions(prior, now).gate1.issues).toStrictEqual([
+    { code: 'policy_review_required', id: first.id }, { code: 'inputs_changed' }, { code: 'policy_snapshot_mismatch' },
+  ]);
   expect(both(prior, approval(prior, 'gate1+2', 3)).validity).toBe('valid');
 });
 
@@ -659,16 +655,21 @@ test('reports drift on the saved scope independently of definition changes and b
   const unchanged = { comparison: 'match', definition: 'unchanged' };
   const definition = 'reconfirmation_required';
   expect(evaluateGateDecisions({ ...c, decisions: [last, middle, first] }, now).gate2)
-    .toMatchObject({ validity: 'valid', monitoring: unchanged });
+    .toStrictEqual({ validity: 'valid', monitoring: unchanged, decision: last, issues: [] });
   expect(evaluateGateDecisions(gap, now).gate2)
-    .toMatchObject({ validity: 'unverified', monitoring: { comparison: 'match', definition } });
+    .toStrictEqual({ validity: 'unverified', monitoring: { comparison: 'match', definition },
+      decision: last, issues: [{ code: 'baseline_changed' }] });
   const changed = { ...c.watch, files: [file('src/b.ts', 'changed'), file('src/c.ts', 'c')] };
   expect(evaluateGateDecisions({ ...gap, watch: changed }, now).gate2)
-    .toMatchObject({ validity: 'unverified', monitoring: { comparison: 'drift', definition } });
+    .toStrictEqual({ validity: 'unverified', monitoring: { comparison: 'drift', definition },
+      decision: last, issues: [{ code: 'baseline_changed' }] });
   const updated = { ...a, decisions: [last, first, middle] };
   for (const [files, comparison] of [[a.watch.files, 'match'], [changed.files, 'drift'], ['unavailable', 'unknown']] as const) {
     expect(evaluateGateDecisions({ ...updated, watch: { ...a.watch, files } }, now).gate2)
-      .toMatchObject({ validity: 'stale', monitoring: { comparison, definition } });
+      .toStrictEqual({
+        validity: 'stale', monitoring: { comparison, definition }, decision: last,
+        issues: [{ code: 'inputs_changed' }, { code: comparison === 'unknown' ? 'code_unavailable' : 'baseline_changed' }],
+      });
   }
   expect(reviewGate(gap, now, 'gate1+2').watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
   const recovery = { previousPaths: ['src/a.ts', 'src/b.ts', 'src/c.ts'], reconfirmedDecisionIds: [last.id] };
@@ -731,13 +732,7 @@ test('binds approval evidence to the matching feature even when an unrelated inp
   const original = watched(['src/*.ts'], 'required');
   const first = approval(original, 'gate1+2', 1);
   const narrow = watched(['src/a.ts'], 'diagnostic', downgrade);
-  const raw = { ...JSON.parse(Buffer.from(narrow.feature.bytes).toString()), tailoring: 'standard-e2e' };
-  const parsed = parsePlan(raw);
-  if (!parsed.ok) expect.fail(JSON.stringify(parsed.problems));
-  const current = {
-    ...narrow, decisions: [first],
-    feature: { ...narrow.feature, bytes: Buffer.from(JSON.stringify(raw)), plan: parsed.value },
-  };
+  const current = withFeature({ ...narrow, decisions: [first] }, { tailoring: 'standard-e2e' });
   const second = approval(current, 'gate1+2', 2);
   expect(both(current, second).issues).toStrictEqual([{ code: 'audit_missing' }]);
   const valid = { ...second, audit: audit(second.inputHashes) };
@@ -773,7 +768,11 @@ test('does not trust a design prerequisite with a mismatching gate, owner or spe
   const { g1, g2, planned } = chain();
   const fake = { ...g1, gate: 'gate1+2' as const, baseline: g2.baseline };
   for (const record of [fake, { ...fake, feature: 'FEAT-other' }]) {
-    expect(both({ ...snapshot, decisions: [record] }, g2).issues).toContainEqual({ code: 'traceability_bypass', id: g1.id });
+    expect(both({ ...snapshot, decisions: [record] }, g2).issues).toStrictEqual([
+      { code: 'traceability_bypass', id: g1.id },
+      ...(record.feature === plan.featureId ? [{ code: 'baseline_changed' }] : []),
+      { code: 'prerequisite_changed' },
+    ]);
   }
   const id = 'GATE1-case';
   const item = { ...g2, prerequisiteDecisionId: id, outcome: 'rejected' as const };
@@ -907,9 +906,21 @@ test.each(['gate1', 'gate1+2'] as const)('requires every mandatory %s key and ex
   for (const inputHashes of [
     {}, ...Object.keys(hashes).map(missing),
     { ...hashes, ['qa/features/other.yaml' + suffix]: digest },
+    { ...hashes, 'qa/project.yaml#allowedEnvironments': digest },
+    { ...hashes, 'qa/decisions/GATE12-2.yaml': digest },
+    { ...hashes, 'qa/incompleteness/readme.txt': digest },
+    { ...hashes, 'qa/questions/other.yaml': digest },
+    { ...hashes, 'qa/questions/Q-other.yaml#plan': digest },
+    { ...hashes, 'qa/defects/BUG-other.yaml': digest },
+    { ...hashes, 'qa/incompleteness/other.yaml': digest },
+    { ...hashes, 'qa/other.yaml': digest },
     { ...missing(featureKey), ['qa/questions/not-a-feature.yaml' + suffix]: digest },
+    { ...missing(featureKey), ['qa/features/other.txt' + suffix]: digest },
+    { ...missing(featureKey), ['qa/features/../questions/Q-a.yaml' + suffix]: digest },
+    { ...missing(featureKey), ['qa/features//order.yaml' + suffix]: digest },
     { ...missing(featureKey), [gate === 'gate1' ? b.feature.path : b.feature.path + '#plan']: digest },
   ]) {
+    expect(() => review(inputHashes)).not.toThrow();
     expect(review(inputHashes).issues).toStrictEqual([{ code: 'policy_review_required', id: a.id }]);
   }
 });
@@ -1072,7 +1083,9 @@ test('returns a stable audit snapshot for each decision result', () => {
   const item = { ...combined, audit: evidence };
   const proposed = evaluateGateCandidate(snapshot, now, item);
   const stored = evaluateGateDecisions({ ...snapshot, decisions: [item] }, now);
+  const prior = reviewGate({ ...snapshot, decisions: [item] }, now, 'gate1');
   observations[0] = '変更';
+  expect(prior.previousPlans[0]?.audit).toStrictEqual({ ...audit(combined.inputHashes), rationale: ['原文'] });
   for (const result of [proposed, stored.gate1, stored.gate2]) {
     expect(result.validity).toBe('valid');
     expect(result.decision?.audit).toStrictEqual({ ...audit(combined.inputHashes), rationale: ['原文'] });
@@ -1104,4 +1117,593 @@ test('compares recovered identities as a set while retaining the recorded digest
   const item = { ...approval(retry, 'gate1+2', 3), baseline: { ...recovery, currentPaths, method: 'raw' as const, digest } };
   expect(both(retry, item)).toStrictEqual({ decision: item, validity: 'valid', issues: [], monitoring: monitored });
   expect(reconfirmedDecisionIds).toStrictEqual(['GATE12-2', 'GATE12-1']);
+});
+
+test('distinguishes an unreadable recorded definition from an unreadable current plan', () => {
+  const input = watched(['src/a.ts']);
+  const record = approval(input, 'gate1+2', 1);
+  const invalid = ['src/!(skip).ts'];
+  const baseline = reviewedPaths(input).baseline;
+  for (const patch of [{ currentPaths: invalid }, { previousPaths: invalid }]) {
+    const item = { ...record, baseline: { ...baseline, ...patch } };
+    expect(evaluateGateDecisions({ ...input, decisions: [item] }, now).gate2).toStrictEqual({
+      decision: item, validity: 'unverified', issues: [{ code: 'paths_unknown' }],
+      monitoring: { comparison: 'unknown', definition: 'reconfirmation_required' },
+    });
+  }
+  for (const watchPaths of [[], invalid, ['src/main.ts', ...invalid]]) {
+    const changed = watchPaths.length ? withFeature(input, { watchPaths }) : structuredClone(input);
+    if (!watchPaths.length) Object.assign(changed.feature.plan, { watchPaths });
+    const watch = { ...input.watch, files: [file('src/a.ts', '変更')] };
+    const result = evaluateGateDecisions({ ...changed, watch, decisions: [record] }, now).gate2;
+    expect(result.monitoring).toStrictEqual({ comparison: 'drift', definition: 'unknown' });
+    expect(result.issues).toStrictEqual([
+      ...(watchPaths.length ? [{ code: 'inputs_changed' }] : []), { code: 'paths_unknown' },
+    ]);
+  }
+  const legacy = { ...record, baseline: { digest: 'legacy' } };
+  expect(evaluateGateDecisions({ ...input, decisions: [legacy] }, now).gate2).toStrictEqual({
+    decision: legacy, validity: 'unverified', issues: [{ code: 'paths_unknown' }],
+    monitoring: { comparison: 'unknown', definition: 'unknown' },
+  });
+});
+
+test('uses declared risk for historical design audits even with an inconsistent derived level', () => {
+  const first = approval(watched(['src/**']), 'gate1+2', 1);
+  const input = withFeature({ ...watched(['src/a.ts']), decisions: [first] }, {
+    tailoring: 'exploratory-first', requirements: [{ ...JSON.parse(featureText).requirements[0],
+      risk: { impact: 1, probability: 1, level: 'Medium' } }],
+    designModes: [{ mode: 'exploratory-sbtm', id: 'SES-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+    exploratoryCharters: { 'SES-test': {} },
+  });
+  Object.assign(input.feature.plan.requirements[0]!.risk, { effectiveLevel: 'Low' });
+  const plan = approval(input, 'gate1', 2);
+  const planned = { ...input, decisions: [first, plan] };
+  const design = approval(planned, 'gate2', 3);
+  const matches = (record: DecisionRecord) => reviewedPaths({ ...input, decisions: [first, plan, record] }, 'gate2').matches;
+  expect(both(planned, design).issues).toStrictEqual([{ code: 'audit_missing' }]);
+  expect(matches(design)).toStrictEqual(allFiles);
+  expect(matches({ ...design, audit: audit(design.inputHashes) })).toStrictEqual(['src/a.ts']);
+});
+
+test.each(['gate2', 'gate1+2'] as const)('checks the injected initial Git scope for %s even with an audit', (gate) => {
+  const base = gate === 'gate2' ? chain().planned : snapshot;
+  function git(previousPaths: 'new' | 'unknown' | string[]): GateSnapshot {
+    return { ...base, watch: { ...base.watch, environment: { kind: 'git', source: 'HEAD', previousPaths } } };
+  }
+  const item = approval(git('new'), gate, 2);
+  for (const record of [item, { ...item, audit: audit(item.inputHashes) }]) {
+    expect(evaluateGateCandidate(git('new'), now, record).validity).toBe('valid');
+    for (const [input, definition, code] of [
+      [git('unknown'), 'unknown', 'paths_unknown'],
+      [git([]), 'unknown', 'paths_unknown'],
+      [git(['lib/**']), 'reconfirmation_required', 'baseline_changed'],
+    ] as const) {
+      expect(evaluateGateCandidate(input, now, record)).toStrictEqual({
+        decision: record, validity: 'unverified', issues: [{ code }], monitoring: { comparison: 'match', definition },
+      });
+      expect(evaluateGateDecisions({ ...input, decisions: [...input.decisions, record] }, now).gate2.validity).toBe('valid');
+    }
+  }
+});
+
+test('does not transfer a scope through a design signed against incompatible plan inputs', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const narrow = { ...watched(['src/a.ts']), decisions: [broad] };
+  const first = approval(narrow, 'gate1', 2);
+  const files = (plan: DecisionRecord, design: DecisionRecord) =>
+    reviewedPaths({ ...narrow, decisions: [broad, plan, design, approval(narrow, 'gate1', 4)] }, 'gate2').matches;
+  const design = approval({ ...narrow, decisions: [broad, first] }, 'gate2', 3);
+  expect(files(first, design)).toStrictEqual(['src/a.ts']);
+  for (const [key, value] of [
+    ['qa/project.yaml#schemaVersion', '2'],
+    ['qa/project.yaml#commonAssumptions', '変更'],
+    ['qa/features/order.yaml#plan', '旧計画'],
+    ['qa/questions/Q-other.yaml', '未反映'],
+    ['qa/incompleteness/INC-other.yaml', '未反映'],
+  ] as const) {
+    const changed = { ...first, inputHashes: { ...first.inputHashes, [key]: hash(value) } };
+    expect(files(changed, design)).toStrictEqual(allFiles);
+  }
+  const moved = { ...narrow, feature: { ...narrow.feature, path: 'qa/features/other.yaml' } };
+  expect(files(approval(moved, 'gate1', 2), design)).toStrictEqual(allFiles);
+  const changed = { ...narrow, project: { ...project, commonAssumptions: ['変更'] }, decisions: [broad, first] };
+  const attempted = { ...design, inputHashes: reviewGate(changed, now, 'gate2').inputHashes };
+  expect(both(changed, attempted).issues).toStrictEqual([{ code: 'prerequisite_changed' }]);
+  expect(files(first, attempted)).toStrictEqual(allFiles);
+});
+
+test('only lets a historically answered question support a guarantee change', () => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [a] };
+  const c = watched(['src/a.ts'], 'diagnostic');
+  const open = {
+    schemaVersion: 1, id: 'Q-check', feature: plan.featureId, scope: 'design', source: 'undefined_spec',
+    question: '海外の扱い', status: 'open',
+  } as const;
+  const answered = { ...question, id: open.id, scope: open.scope };
+  const source = (value: typeof open | typeof answered) => ({
+    ...file('qa/questions/Q-check.yaml', JSON.stringify(value)), value,
+  });
+  for (const value of [open, answered]) {
+    const previous = { ...b, questions: [source(value)] };
+    const record = { ...approval(previous, 'gate1+2', 2), questions: [open.id] };
+    const current = { ...c, questions: previous.questions, decisions: [a, record] };
+    const expected = value.status === 'open' ? [{ code: 'policy_review_required', id: a.id }] : [];
+    expect(reviewGate(current, now, 'gate1').issues).toStrictEqual(expected);
+    expect(evaluateGatePlan({ ...current, gate: 'gate1', nowMs: now }).issues).toStrictEqual(expected);
+    expect(both(current, approval(current, 'gate1', 3)).issues).toStrictEqual(expected);
+    expect(reviewedPaths(current).matches).toStrictEqual(value.status === 'open' ? allFiles : ['src/a.ts']);
+    const moved = { ...current, questions: [{ ...source(value), path: 'qa/questions/Q-moved.yaml' }] };
+    expect(reviewGate(moved, now, 'gate1').issues).toStrictEqual(expected);
+    expect(evaluateGatePlan({ ...moved, gate: 'gate1', nowMs: now }).issues).toStrictEqual(expected);
+    expect(both(moved, approval(moved, 'gate1', 3)).issues).toStrictEqual(expected);
+    expect(reviewedPaths(moved).matches).toStrictEqual(value.status === 'open' ? allFiles : ['src/a.ts']);
+    const edited = { ...current, questions: [source(value.status === 'open' ? answered : open)] };
+    expect(reviewGate(edited, now, 'gate1').issues).toStrictEqual([]);
+  }
+});
+
+test('checks historical deadlines against the decision time, not the time of the next review', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts']), decisions: [a] };
+  for (const [revisitAt, expected] of [
+    ['2026-03-01', allFiles], ['2026-03-01T00:00:00.002Z', allFiles], ['2026-03-01T00:00:00.0021Z', ['src/a.ts']],
+  ] as const) {
+    const value = { ...waiver, revisitAt };
+    const entry = { ...file('qa/incompleteness/INC-waiver.yaml', JSON.stringify(value)), value };
+    const prior = { ...b, incompleteness: [entry] };
+    const record = approval(prior, 'gate1+2', 2);
+    const current = { ...prior, decisions: [a, record] };
+    expect(() => reviewGate(current, now + 1000, 'gate1+2')).not.toThrow();
+    const result = reviewGate(current, now + 1000, 'gate1+2');
+    expect(result.issues).toStrictEqual([{ code: 'revisit_at_due', id: value.id }]);
+    if (!result.watch?.ok) expect.fail('監視結果が必要です');
+    expect(result.watch.matches).toStrictEqual(expected);
+    const moved = { ...current, incompleteness: [{ ...entry, path: 'qa/incompleteness/INC-moved.yaml' }] };
+    expect(reviewedPaths(moved).matches).toStrictEqual(expected);
+  }
+});
+
+test('keeps the broad scope when the decision inputs could not contain a required waiver', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const narrow = { ...watched(['src/a.ts']), decisions: [broad] };
+  const base = JSON.parse(featureText).requirements[0];
+  const medium = withFeature(narrow, {
+    requirements: [{ ...base, risk: { impact: 5, probability: 1, probabilityRationale: '追跡' } }],
+    lightBrief: { requirements: ['REQ-a'], reason: '既存', deferredScope: '海外', alternativeVerification: '照合' },
+  });
+  const high = withFeature(narrow, {
+    tailoring: 'exploratory-first', requirements: [{ ...base, risk: { impact: 5, probability: 5 } }],
+    designModes: [{ mode: 'exploratory-sbtm', id: 'SES-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+    exploratoryCharters: { 'SES-test': {} }, defeaters: [{ id: 'DEF-old', requirements: ['REQ-a'], doubt: '取消' }],
+  });
+  for (const [input, value, missing] of [
+    [medium, { ...waiver, requirements: ['REQ-a'] }, { code: 'light_brief_waiver_missing', id: 'REQ-a' }],
+    [high, { ...waiver, scope: 'design', defeaters: ['DEF-old'] }, { code: 'defeater_unresolved', id: 'DEF-old' }],
+  ] as const) {
+    const entry = { ...file('qa/incompleteness/INC-waiver.yaml', JSON.stringify(value)), value };
+    const covered = { ...input, incompleteness: [entry] };
+    const first = approval(input, 'gate1', 2);
+    const valid = approval(covered, 'gate1', 2);
+    const design = approval({ ...covered, decisions: [broad, valid] }, 'gate2', 3);
+    const hashes = reviewGate(input, now, 'gate2').inputHashes;
+    const attempted = { ...design, inputHashes: hashes, audit: audit(hashes) };
+    expect(both({ ...input, decisions: [broad, first] }, attempted).issues).toStrictEqual(
+      input === medium ? [missing, { code: 'prerequisite_changed' }] : [missing],
+    );
+    const files = (plan: DecisionRecord, record: DecisionRecord) =>
+      reviewedPaths({ ...covered, decisions: [broad, plan, record, approval(covered, 'gate1', 4)] }, 'gate2').matches;
+    expect(files(first, attempted)).toStrictEqual(allFiles);
+    expect(files(valid, { ...design, audit: audit(design.inputHashes) })).toStrictEqual(['src/a.ts']);
+    const changed = { ...entry, bytes: Buffer.from(JSON.stringify(value) + ' ') };
+    const edited = { ...covered, incompleteness: [changed] };
+    const after = (plan: DecisionRecord, record: DecisionRecord) =>
+      reviewedPaths({ ...edited, decisions: [broad, plan, record] }, 'gate2').matches;
+    expect(after(valid, { ...design, audit: audit(design.inputHashes) })).toStrictEqual(['src/a.ts']);
+    const formatted = { ...covered, feature: { ...covered.feature, bytes: Buffer.concat([covered.feature.bytes, Buffer.from(' ')]) } };
+    const approved = { ...design, audit: audit(design.inputHashes) };
+    expect(reviewedPaths({ ...formatted, decisions: [broad, valid, approved] }, 'gate2').matches).toStrictEqual(['src/a.ts']);
+    if (input === high) {
+      const planOnly = { ...input, incompleteness: [{ ...file(entry.path, JSON.stringify(waiver)), value: waiver }] };
+      const g1 = approval(planOnly, 'gate1', 2);
+      const g2 = approval({ ...planOnly, decisions: [broad, g1] }, 'gate2', 3);
+      expect(after(g1, { ...g2, audit: audit(g2.inputHashes) })).toStrictEqual(allFiles);
+    }
+  }
+});
+
+test('checks unique identities globally only for artifacts used by this gate', () => {
+  const checked = (value: IncompletenessRecord) =>
+    ({ ...file('qa/incompleteness/' + value.id + '.yaml', JSON.stringify(value)), value });
+  for (const patch of [{ scope: 'design' as const }, { feature: 'FEAT-other' }]) {
+    const shadow = { ...waiver, id: 'INC-Waiver', ...patch };
+    const input = { ...snapshot, incompleteness: [checked(waiver), checked(shadow)] };
+    const issues = [{ code: 'duplicate_id', id: waiver.id }];
+    expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(issues);
+    expect(both(input, approval(input, 'gate1', 1)).issues).toStrictEqual(issues);
+    expect(evaluateGatePlan({ ...input, gate: 'gate1', nowMs: now }).issues).toStrictEqual(issues);
+    const unrelated = { ...input, incompleteness: [checked(shadow), checked({ ...shadow, id: waiver.id })] };
+    expect(reviewGate(unrelated, now, 'gate1').issues).toStrictEqual([]);
+  }
+});
+
+test('resolves mapped targets from the plan for a design, and the rejected proposal for a plan', () => {
+  const source = watched(['src/**'], 'required');
+  const first = approval(source, 'gate1', 1);
+  const input = { ...source, decisions: [first] };
+  const from = { modelId: 'MODEL-order', functionId: 'total' };
+  const review = { ...downgrade, previousDecisionId: first.id, mappings: [{ from, to: [from] }] };
+  const design = { ...approval(input, 'gate2', 2), policyReview: review };
+  expect(both(input, design).issues).toStrictEqual([]);
+  const rejected = { ...decision('gate1', 2), formalTargets: [], outcome: 'rejected' as const, policyReview: review };
+  expect(both(input, rejected).issues).toStrictEqual([
+    { code: 'rejected' }, { code: 'policy_mapping_invalid', id: 'MODEL-order/total' },
+  ]);
+});
+
+test('marks a malformed saved reconfirmation as unreadable, even if only one ID is invalid', () => {
+  const input = watched(['src/a.ts']);
+  const record = approval(input, 'gate1+2', 1);
+  for (const ids of [['GATE2-old', 'GATE1-plan'], 'GATE12-old']) {
+    const invalid = structuredClone(record);
+    Object.assign(invalid.baseline!, { reconfirmedDecisionIds: ids });
+    const read = () => evaluateGateDecisions({ ...input, decisions: [invalid] }, now).gate2;
+    expect(read).not.toThrow();
+    expect(read().monitoring).toStrictEqual({ comparison: 'unknown', definition: 'unknown' });
+    expect(read().issues).toStrictEqual([{ code: 'paths_unknown' }]);
+  }
+});
+
+test('ignores an unrelated watch baseline in a plan-only decision', () => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [a] };
+  const approved = { ...approval(b, 'gate1', 2), baseline: a.baseline };
+  expect(both(b, approved).issues).toStrictEqual([]);
+  expect(reviewGate({ ...b, decisions: [a, approved] }, now, 'gate1').previousPlans).toStrictEqual([approved]);
+});
+
+test('replays only sources proven to belong to the decision and the prerequisite scope', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts']), decisions: [a] };
+  const saved = approval(b, 'gate1', 2);
+  const design = approval({ ...b, decisions: [a, saved] }, 'gate2', 3);
+  for (const value of [question, { ...question, scope: 'design' as const }, { ...question, feature: 'FEAT-foreign' }]) {
+    const source = { ...file('qa/questions/Q-answer.yaml', JSON.stringify(value)), value };
+    const key = { [source.path]: hash(source.bytes) };
+    const amended = { ...design, inputHashes: { ...design.inputHashes, ...key } };
+    const input = { ...b, questions: [source] };
+    const paths = (first: DecisionRecord, record: DecisionRecord) =>
+      reviewedPaths({ ...input, decisions: [a, first, record] }, 'gate2').matches;
+    expect(paths(saved, amended)).toStrictEqual(value.scope === 'design' ? ['src/a.ts'] : allFiles);
+    const updated = { ...saved, inputHashes: { ...saved.inputHashes, ...key } };
+    expect(paths(updated, amended)).toStrictEqual(value === question ? ['src/a.ts'] : allFiles);
+    const priorPlans = () => reviewGate({ ...input, decisions: [a, updated] }, now, 'gate1').previousPlans;
+    expect(priorPlans).not.toThrow();
+    const prior = priorPlans();
+    expect(prior).toStrictEqual(value === question ? [updated] : [a, updated]);
+    if (value.scope === 'design') {
+      const reference = { ...saved, questions: [value.id] };
+      expect(both(input, reference).issues).toStrictEqual([]);
+      expect(paths(reference, amended)).toStrictEqual(['src/a.ts']);
+    }
+    expect(paths(updated, design)).toStrictEqual(allFiles);
+    const duplicate = { ...source, path: 'qa/questions/Q-second.yaml' };
+    const history = { ...input, decisions: [a, updated, amended], questions: [source, duplicate] };
+    expect(reviewedPaths(history, 'gate2').matches).toStrictEqual(value === question ? ['src/a.ts'] : allFiles);
+    if (value === question) {
+      expect(reviewGate(history, now, 'gate2').issues).toStrictEqual([
+        { code: 'duplicate_id', id: question.id }, { code: 'gate1_required' },
+      ]);
+    }
+  }
+});
+
+test('distinguishes a missing external session from a later edit to the session', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = withFeature({ ...watched(['src/a.ts']), decisions: [a] }, {
+    designModes: [{ mode: 'exploratory-sbtm', externalCharter: 'SES-out' }],
+  });
+  const value = { schemaVersion: 1, id: 'SES-out', feature: plan.featureId, requirements: ['REQ-a'], risks: ['RISK-REQ-a'] } as const;
+  const source = { ...file('qa/exploratory/SES-out.md', JSON.stringify(value)), value };
+  const present = { ...b, charters: [source] };
+  const complete = {
+    ...present,
+    questions: [{ ...file('qa/questions/Q-answer.yaml', JSON.stringify(question)), value: question }],
+    incompleteness: [{ ...file('qa/incompleteness/INC-waiver.yaml', JSON.stringify(waiver)), value: waiver }],
+  };
+  const assess = () => evaluateGatePlan({ ...complete, gate: 'gate1+2', nowMs: now });
+  expect(assess).not.toThrow();
+  expect(assess().issues).toStrictEqual([]);
+  const record = approval(present, 'gate1+2', 2);
+  const paths = (item: DecisionRecord, charters: GateSnapshot['charters']) =>
+    reviewedPaths({ ...b, decisions: [a, item], charters }).matches;
+  expect(paths(record, [source])).toStrictEqual(['src/a.ts']);
+  expect(paths(record, [])).toStrictEqual(['src/a.ts']);
+  expect(paths(record, [{ ...source, bytes: Buffer.from(JSON.stringify(value) + ' ') }])).toStrictEqual(['src/a.ts']);
+  expect(paths(approval(b, 'gate1+2', 2), [source])).toStrictEqual(allFiles);
+  const undeclared = { ...value, id: 'SES-wrong' };
+  const renamed = { ...file(source.path, JSON.stringify(undeclared)), value: undeclared };
+  expect(paths({ ...record, inputHashes: { ...record.inputHashes, [source.path]: hash(renamed.bytes) } }, [renamed]))
+    .toStrictEqual(allFiles);
+  const foreign = { ...value, feature: 'FEAT-foreign' };
+  const other = { ...file(source.path, JSON.stringify(foreign)), value: foreign };
+  expect(paths({ ...record, inputHashes: { ...record.inputHashes, [other.path]: hash(other.bytes) } }, [other]))
+    .toStrictEqual(allFiles);
+  const first = approval(present, 'gate1', 2);
+  const amended = { ...first, inputHashes: { ...first.inputHashes, [source.path]: hash(source.bytes) } };
+  expect(reviewGate({ ...present, decisions: [a, amended] }, now, 'gate1').previousPlans).toStrictEqual([a, amended]);
+});
+
+test('keeps the plan-derived obligations of a design after a format-only change', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const input = withFeature({ ...watched(['src/a.ts']), decisions: [broad] }, {
+    tailoring: 'standard-e2e',
+    designModes: [{ mode: 'structured-model', id: 'MODEL-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+    structuredModel: {},
+  });
+  const first = approval(input, 'gate1', 2);
+  const planned = { ...input, decisions: [broad, first] };
+  const design = approval(planned, 'gate2', 3);
+  const approved = { ...design, audit: audit(design.inputHashes) };
+  const other = approval({ ...watched(['src/c.ts']), decisions: [broad] }, 'gate1+2', 3);
+  const mismatch = { ...approved, baseline: other.baseline };
+  const formatted = { ...input, feature: { ...input.feature, bytes: Buffer.concat([input.feature.bytes, Buffer.from('\n')]) } };
+  for (const current of [input, formatted, withFeature(input, { designModes: undefined, structuredModel: undefined })]) {
+    const paths = (record: DecisionRecord) =>
+      reviewedPaths({ ...current, decisions: [broad, first, record] }, 'gate2').matches;
+    expect(paths(approved)).toStrictEqual(['src/a.ts']);
+    expect(paths(design)).toStrictEqual(allFiles);
+    expect(paths(mismatch)).toStrictEqual(allFiles);
+  }
+});
+
+test.each(['gate1', 'gate1+2'] as const)('rejects invalid feature paths at every %s entry point', gate => {
+  const input = { ...snapshot, feature: { ...snapshot.feature, path: 'qa/features/../order.yaml' } };
+  const issues = [{ code: 'traceability_bypass', id: plan.featureId }];
+  expect(reviewGate(input, now, gate).issues).toStrictEqual(issues);
+  expect(evaluateGatePlan({ ...input, nowMs: now, gate }).issues).toStrictEqual(issues);
+  expect(both(input, approval(input, gate, 1)).issues).toStrictEqual(issues);
+});
+
+test('keeps the old scope when required references outnumber recorded files', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts']), decisions: [a] };
+  const q = { ...file('qa/questions/Q-any.yaml', JSON.stringify(question)), value: question };
+  const inc = { ...file('qa/incompleteness/INC-any.yaml', JSON.stringify(waiver)), value: waiver };
+  const current = { ...b, questions: [q], incompleteness: [inc] };
+  const record = approval(b, 'gate1+2', 2);
+  const matches = (item: DecisionRecord) => reviewedPaths({ ...current, decisions: [a, item] }).matches;
+  expect(matches(record)).toStrictEqual(['src/a.ts']);
+  expect(matches({ ...record, questions: [question.id] })).toStrictEqual(allFiles);
+  expect(matches({ ...record, incompleteness: [waiver.id] })).toStrictEqual(allFiles);
+  const linked = approval(current, 'gate1+2', 2);
+  expect(matches({ ...linked, questions: [question.id], incompleteness: [waiver.id] })).toStrictEqual(['src/a.ts']);
+});
+
+test('does not treat one edited charter as evidence of two declared sessions', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const ids = ['SES-a', 'SES-b'];
+  const b = withFeature({ ...watched(['src/a.ts']), decisions: [a] }, {
+    designModes: ids.map(externalCharter => ({ mode: 'exploratory-sbtm', externalCharter })),
+  });
+  const charters = ids.map(id => {
+    const value = { schemaVersion: 1, id, feature: plan.featureId, requirements: ['REQ-a'], risks: ['RISK-REQ-a'] } as const;
+    return { ...file('qa/exploratory/' + id + '.md', JSON.stringify(value)), value };
+  });
+  const current = { ...b, charters: charters.map(c => ({ ...c, bytes: Buffer.concat([c.bytes, Buffer.from(' ')]) })) };
+  for (const count of [1, 2]) {
+    const record = approval({ ...b, charters: charters.slice(0, count) }, 'gate1+2', 2);
+    expect(reviewedPaths({ ...current, decisions: [a, record] }).matches).toStrictEqual(count === 1 ? allFiles : ['src/a.ts']);
+  }
+});
+
+test('requires distinct matching inputs for explicit references even when counts agree', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts']), decisions: [a] };
+  const q = { ...file('qa/questions/Q-saved.yaml', JSON.stringify(question)), value: question };
+  const inc = { ...file('qa/incompleteness/INC-saved.yaml', JSON.stringify(waiver)), value: waiver };
+  const nextQ = { ...question, id: 'Q-new' };
+  const nextInc = { ...waiver, id: 'INC-new' };
+  const current = {
+    ...b,
+    questions: [q, { ...file('qa/questions/Q-extra.yaml', JSON.stringify(nextQ)), value: nextQ }],
+    incompleteness: [inc, { ...file('qa/incompleteness/INC-extra.yaml', JSON.stringify(nextInc)), value: nextInc }],
+  };
+  const record = approval({ ...b, questions: [q], incompleteness: [inc] }, 'gate1+2', 2);
+  const files = (item: DecisionRecord) => reviewedPaths({ ...current, decisions: [a, item] }).matches;
+  expect(files({ ...record, questions: [nextQ.id] })).toStrictEqual(allFiles);
+  expect(files({ ...record, incompleteness: [nextInc.id] })).toStrictEqual(allFiles);
+  const removed = { ...record.inputHashes, [q.path]: hash('編集前の質問'), [inc.path]: hash('編集前の台帳') };
+  expect(files({ ...record, inputHashes: removed, questions: [nextQ.id], incompleteness: [nextInc.id] }))
+    .toStrictEqual(['src/a.ts']);
+});
+
+test('only accepts ledger inputs owned by the feature in the correct current and past scope', () => {
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const input = { ...watched(['src/a.ts']), decisions: [broad] };
+  const planned = approval(input, 'gate1', 2);
+  const d = approval({ ...input, decisions: [broad, planned] }, 'gate2', 3);
+  for (const value of [waiver, { ...waiver, scope: 'design' as const }, { ...waiver, feature: 'FEAT-other' }]) {
+    const entry = { ...file('qa/incompleteness/INC-1.yaml', JSON.stringify(value)), value };
+    const amended = (record: DecisionRecord) => ({
+      ...record, inputHashes: { ...record.inputHashes, [entry.path]: hash(entry.bytes) },
+    });
+    const current = { ...input, incompleteness: [entry] };
+    const paths = (p: DecisionRecord) =>
+      reviewedPaths({ ...current, decisions: [broad, p, amended(d)] }, 'gate2').matches;
+    expect(paths(planned)).toStrictEqual(value.scope === 'design' ? ['src/a.ts'] : allFiles);
+    expect(paths(amended(planned))).toStrictEqual(value === waiver ? ['src/a.ts'] : allFiles);
+    const joint = amended(approval(input, 'gate1+2', 2));
+    const replay = () => reviewedPaths({ ...current, decisions: [broad, joint] });
+    expect(replay).not.toThrow();
+    expect(replay().matches).toStrictEqual(value.feature === plan.featureId ? ['src/a.ts'] : allFiles);
+  }
+});
+
+test.each(['questions', 'incompleteness'] as const)('distinguishes current and recorded %s duplicates', kind => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts'], 'diagnostic', downgrade), decisions: [a] };
+  const c = watched(['src/a.ts'], 'diagnostic');
+  const value = { ...(kind === 'questions' ? question : waiver), scope: 'design' as const };
+  const path = 'qa/' + kind + '/' + value.id;
+  const source = { ...file(path + '.yaml', JSON.stringify(value)), value };
+  const copy = { ...source, path: path + '-copy.yaml' };
+  const other = { ...value, feature: 'FEAT-other' };
+  const added = { ...file(copy.path, JSON.stringify(other)), value: other };
+  const alias = { ...value, id: value.id.toUpperCase() };
+  const second = { ...file(copy.path, JSON.stringify(alias)), value: alias };
+  const bothFiles = [source, second];
+  const collision = approval({ ...b, [kind]: bothFiles }, 'gate1+2', 2);
+  const repeated = { ...b, [kind]: [source, copy] };
+  const failed = approval(repeated, 'gate1+2', 2);
+  expect(both(repeated, failed).issues).toStrictEqual([{ code: 'duplicate_id', id: value.id }]);
+  const normal = approval({ ...b, [kind]: [source] }, 'gate1+2', 2);
+  const required = [{ code: 'policy_review_required', id: a.id }];
+  for (const [record, files, expected] of [
+    [failed, [source], required], [failed, [], required], [collision, bothFiles, required], [normal, [source, added], []],
+  ] as const) {
+    const current = { ...c, [kind]: files, decisions: [a, record] };
+    expect(reviewGate(current, now, 'gate1').issues).toStrictEqual(expected);
+    expect(evaluateGatePlan({ ...current, nowMs: now, gate: 'gate1' }).issues).toStrictEqual(expected);
+    expect(both(current, approval(current, 'gate1', 3)).issues).toStrictEqual(expected);
+    expect(reviewedPaths(current).matches).toStrictEqual(expected.length ? allFiles : ['src/a.ts']);
+  }
+});
+
+test('keeps the prior scope for a recorded multi-model plan even if the title changes later', () => {
+  const a = approval(watched(['src/**'], 'required'), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts'], 'required'), decisions: [a] };
+  const targets = b.feature.plan.formalTargets!;
+  const invalid = withFeature(b, { formalTargets: [...targets, { ...targets[0], modelId: 'MODEL-extra', functionId: 'amt' }] });
+  const record = approval(invalid, 'gate1+2', 2);
+  expect(both(invalid, record).issues).toStrictEqual([
+    { code: 'multiple_formal_models', id: plan.featureId }, { code: 'formal_scope_mismatch', id: 'MODEL-extra/amt' },
+  ]);
+  for (const input of [invalid, withFeature(invalid, { title: '別の題名' })]) {
+    expect(reviewedPaths({ ...input, decisions: [a, record] }).matches).toStrictEqual(allFiles);
+  }
+});
+
+test('presents the same audit values used when selecting a prior approval', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = { ...watched(['src/a.ts']), decisions: [a] };
+  const approved = approval(b, 'gate1+2', 2);
+  let reads = 0;
+  const attached = { ...audit(approved.inputHashes), unresolvedFindings: { get P0() { return reads++; }, P1: 0, minor: 1 } };
+  const item = { ...approved, audit: attached };
+  const result = reviewGate({ ...b, decisions: [a, item] }, now, 'gate1+2');
+  expect(result.previousPlans.map(record => record.audit)).toStrictEqual([audit(approved.inputHashes)]);
+  expect(result.watch).toMatchObject({ matches: ['src/a.ts'] });
+});
+
+test('keeps a retired external ID out of history even when its charter is no longer available', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = withFeature({ ...watched(['src/a.ts']), decisions: [a] }, {
+    designModes: [{ mode: 'exploratory-sbtm', externalCharter: 'SES-old' }], retired: { sessions: ['SES-old'] },
+  });
+  const value = { schemaVersion: 1, id: 'SES-old', feature: plan.featureId, requirements: ['REQ-a'], risks: ['RISK-REQ-a'] } as const;
+  const c = { ...file('qa/exploratory/old.md', JSON.stringify(value)), value };
+  const record = approval({ ...b, charters: [c] }, 'gate1+2', 2);
+  for (const charters of [[c], [], [{ ...c, bytes: Buffer.from(JSON.stringify(value) + ' ') }]]) {
+    expect(reviewedPaths({ ...b, charters, decisions: [a, record] }).matches).toStrictEqual(allFiles);
+  }
+});
+
+test('reports a broken reference in a recorded policy along with the changed snapshot', () => {
+  const item = { ...approval(snapshot, 'gate1', 1), policyReview: downgrade };
+  expect(both(snapshot, item).issues).toStrictEqual([
+    { code: 'undefined_reference', id: downgrade.previousDecisionId }, { code: 'policy_snapshot_mismatch' },
+  ]);
+});
+
+test('keeps separate immutable audit summaries for competing proposals', () => {
+  const one = approval(snapshot, 'gate1', 1);
+  const two = { ...one, id: 'GATE1-b' };
+  const reasons = ['原本'];
+  const first = { ...one, audit: { ...audit(one.inputHashes), rationale: reasons } };
+  const second = { ...two, audit: { ...audit(two.inputHashes), rationale: ['別の監査'] } };
+  const assess = () => reviewGate({ ...snapshot, decisions: [second, first] }, now, 'gate1');
+  expect(assess).not.toThrow();
+  const result = assess();
+  reasons[0] = '変更';
+  expect(result.previousPlans.map(p => p.audit?.rationale)).toStrictEqual([['原本'], ['別の監査']]);
+});
+
+test('can replay an initial combined decision with multiple distinct files of each scope', () => {
+  const questions = [question, { ...question, id: 'Q-other', scope: 'design' as const }].map(value => ({
+    ...file('qa/questions/' + value.id + '.yaml', JSON.stringify(value)), value,
+  }));
+  const incompleteness = [waiver, { ...waiver, id: 'INC-other', scope: 'design' as const }].map(value => ({
+    ...file('qa/incompleteness/' + value.id + '.yaml', JSON.stringify(value)), value,
+  }));
+  const input = { ...snapshot, questions, incompleteness };
+  const record = { ...approval(input, 'gate1+2', 1), questions: [question.id], incompleteness: [waiver.id] };
+  const assess = () => both(input, record);
+  expect(assess).not.toThrow();
+  expect(assess().validity).toBe('valid');
+  const next = { ...input, decisions: [record], watch: { ...input.watch,
+    environment: { kind: 'git', source: 'HEAD', previousPaths: 'unknown' } as const } };
+  expect(reviewedPaths(next).matches).toStrictEqual(['src/order.ts']);
+});
+
+test.each(['gate2', 'gate1+2'] as const)('keeps %s charter collisions after an edit, even with different casing', gate => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const value = { schemaVersion: 1, id: 'SES-out', feature: plan.featureId, requirements: ['REQ-a'], risks: ['RISK-REQ-a'] } as const;
+  const c = { ...file('qa/exploratory/out.md', JSON.stringify(value)), value };
+  const external = { mode: 'exploratory-sbtm', externalCharter: value.id };
+  const inline = { mode: 'exploratory-sbtm', id: 'SES-OUT', requirements: value.requirements, risks: value.risks };
+  for (const [fields, expected] of [
+    [{ retired: { sessions: ['SES-other'] } }, ['src/a.ts']],
+    [{ retired: { sessions: ['SES-OUT'] } }, allFiles],
+    [{ designModes: [inline, external], exploratoryCharters: { 'SES-OUT': {} } }, allFiles],
+  ] as const) {
+    const b = withFeature({ ...watched(['src/a.ts']), decisions: [a], charters: [c] }, { designModes: [external], ...fields });
+    const decisions = gate === 'gate2' ? [a, approval(b, 'gate1', 2)] : [a];
+    const design = approval({ ...b, decisions }, gate, 3);
+    for (const charters of [[c], [{ ...c, bytes: Buffer.from(JSON.stringify(value) + '\n') }], []]) {
+      expect(reviewedPaths({ ...b, charters, decisions: [...decisions, design] }, gate).matches).toStrictEqual(expected);
+    }
+  }
+});
+
+test('never rereads an audit that was absent at the approval check', () => {
+  const a = approval(watched(['src/**']), 'gate1+2', 1);
+  const b = withFeature({ ...watched(['src/a.ts']), decisions: [a] }, {
+    tailoring: 'standard-e2e',
+    designModes: [{ mode: 'structured-model', id: 'MODEL-test', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] }],
+    structuredModel: {},
+  });
+  const record = approval(b, 'gate1+2', 2);
+  function changingAudit() {
+    let reads = 0;
+    return { ...record, get audit() { return reads++ ? audit(record.inputHashes) : undefined; } };
+  }
+  expect(evaluateGateCandidate(b, now, changingAudit()).issues).toStrictEqual([{ code: 'audit_missing' }]);
+  const input = { ...b, decisions: [a, changingAudit()] };
+  const result = reviewGate(input, now, 'gate1+2');
+  expect(result.previousPlans.map(p => p.id)).toStrictEqual([a.id, record.id]);
+  expect(result.watch).toMatchObject({ matches: allFiles });
+});
+
+test('distinguishes equal IDs with different failures and different IDs with equal failures', () => {
+  const { g1, g2 } = chain();
+  const decisions = [
+    g2, { ...g2, feature: 'FEAT-other' },
+    { ...g1, feature: 'FEAT-left' }, { ...g1, feature: 'FEAT-right' },
+  ];
+  const input = { ...snapshot, decisions };
+  const duplicate = { code: 'duplicate_id', id: g2.id };
+  const wrongKind = { code: 'traceability_bypass', id: g2.id };
+  const planWithInvalidRef = { ...plan, policyReview: { ...downgrade, previousDecisionId: g2.id } };
+  const review = evaluateGatePlan({
+    ...snapshot.feature, plan: planWithInvalidRef, gate: 'gate1', nowMs: now, decisionHistory: decisions,
+    questions: [], incompleteness: [], charters: [],
+  });
+  expect(review.issues).toStrictEqual([duplicate, wrongKind]);
+  const rejected = { ...decision('gate2', 3), outcome: 'rejected' as const };
+  for (const [id, issue] of [[g2.id, wrongKind], [g1.id, { code: 'duplicate_id', id: g1.id }]] as const) {
+    expect(both(input, { ...rejected, prerequisiteDecisionId: id }).issues)
+      .toStrictEqual([{ code: 'rejected' }, duplicate, issue]);
+  }
 });

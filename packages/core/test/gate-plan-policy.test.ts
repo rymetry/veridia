@@ -4,7 +4,19 @@ import type {
 import { describe, expect, test } from 'vitest';
 import { evaluateGatePlan, type GatePlanInput } from '../src/gate-plan.ts';
 import { extractFeatureIds } from '../src/requirement-lifecycle.ts';
-import { audit, decision, hash, now, plan } from './gate-fixtures.ts';
+import { audit, decision as baseDecision, hash, now, plan } from './gate-fixtures.ts';
+
+function decision(gate: DecisionRecord['gate'], index: number): DecisionRecord {
+  const key = gate === 'gate1' ? 'qa/features/old.yaml#plan' : 'qa/features/old.yaml';
+  return { ...baseDecision(gate, index), inputHashes: {
+    [key]: hash('承認時の機能'),
+    'qa/project.yaml#schemaVersion': hash('1'),
+    'qa/project.yaml#commonAssumptions': hash('[]'),
+    ...(gate === 'gate2' ? {} : {
+      'qa/project.yaml#exitCriteria': hash('[]'), 'qa/project.yaml#valueProfile': hash('以前の値'),
+    }),
+  } };
+}
 
 const plain = plan.requirements[0]!;
 const formal: FeatureRequirement = {

@@ -284,8 +284,9 @@ test('checks only matching plan hashes when replaying records without a feature 
     decisionHistory: [first.record, { ...fabricated, inputHashes }],
   }).issues;
   expect(assess(invalid.record.inputHashes)).toStrictEqual([required]);
-  expect(assess({ 'qa/features/order.yaml': digest })).toStrictEqual([]);
-  expect(assess({ 'qa/features/order.yaml#plan': hash('過去の計画') })).toStrictEqual([]);
+  expect(assess({ 'qa/features/order.yaml': digest })).toStrictEqual([required]);
+  expect(assess({ 'qa/features/order.yaml#plan': hash('過去の計画') })).toStrictEqual([required]);
+  expect(assess({ ...invalid.record.inputHashes, 'qa/features/order.yaml#plan': hash('過去の計画') })).toStrictEqual([]);
 });
 
 test('checks a design without any plan and preserves the diagnosis for a missing reference', () => {
