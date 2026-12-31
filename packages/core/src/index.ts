@@ -43,3 +43,30 @@ export {
 export type { ArtifactDirectory } from './layout.ts';
 export { managedPath, type ManagedPath } from './managed-path.ts';
 export { OperationError, type ErrorCode, type ErrorDetails } from './operation-error.ts';
+export {
+  answerHash,
+  projectInputHashes,
+  selectGateInputs,
+  type GateInputs,
+  type SourceFile,
+} from './gate-inputs.ts';
+export {
+  reviewWatchPaths,
+  type WatchEnvironment,
+  type WatchReview,
+  type WatchSnapshot,
+} from './watch-paths.ts';
+export {
+  evaluateGateCandidate,
+  evaluateGateDecisions,
+  reviewGate,
+  type GateResult,
+  type GateSnapshot,
+} from './gate-decisions.ts';
+export {
+  evaluateGatePlan,
+  type GateIssue,
+  type GatePlanEvaluation,
+  type GatePlanInput,
+} from './gate-plan.ts';
+export { extractFeatureIds } from './requirement-lifecycle.ts';
