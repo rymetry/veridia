@@ -8,6 +8,7 @@ import {
   expectedPrefixLabel,
   inputHashesSchema,
   isoTimestampSchema,
+  isPlainArray,
   isPlainRecord,
   issuesToProblems,
   nonBlankStringSchema,
@@ -109,10 +110,10 @@ const watchBaselineSchema = strictPlainObject({
   method: z.enum(['git', 'raw']),
   digest: sha256Schema(),
 }).check(z.superRefine(({ reconfirmedDecisionIds, previousPaths }, ctx) => {
-  if (reconfirmedDecisionIds && previousPaths.length === 0) {
+  if (isPlainArray(reconfirmedDecisionIds) && isPlainArray(previousPaths) && previousPaths.length === 0) {
     addCustomProblem(ctx, 'traceability_bypass', '再確認する旧監視パスが 1 件以上必要です', ['previousPaths']);
   }
-}));
+}, { when: () => true }));
 
 function hasWatchFields(baseline: Readonly<Record<string, unknown>>): boolean {
   return 'previousPaths' in baseline || 'currentPaths' in baseline || 'method' in baseline

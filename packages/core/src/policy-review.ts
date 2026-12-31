@@ -1,6 +1,8 @@
 import {
-  compareTimestamps, type ApprovedTarget, type DecisionRecord, type FeatureDesign, type FeaturePlan, type FormalTarget,
+  compareTimestamps, type ApprovedTarget, type DecisionRecord, type FeatureDesign,
+  type FeaturePlan, type FormalTarget, type PolicyReview,
 } from '@veridia/schema';
+import { canonicalJson } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
 import { isPlainRecord } from './workspace-facts.ts';
 
@@ -8,59 +10,55 @@ export function targetId(target: Pick<FormalTarget, 'modelId' | 'functionId'>) {
   return `${target.modelId}/${target.functionId}`;
 }
 
-interface PolicyHistory {
+export interface PolicyHistory {
   readonly previousPlans: readonly DecisionRecord[];
-  readonly ids: ReadonlySet<string>;
+  readonly resolvePlan: (id: string) => DecisionRecord | GateIssue;
+  readonly unknown: ReadonlySet<string>;
+  readonly lastReview?: PolicyReview;
 }
 
-// 現在の正本の鮮度では、過去の時点で降格が承認されたかを判断できない。
-// 当時の対象と根拠を同刻ごとに検査し、比較元だけを進める。決裁の効力は復活させない。
-export function policyHistory(records: readonly DecisionRecord[], feature: string): PolicyHistory {
-  const ordered = records.filter((d) => d.feature === feature && d.gate !== 'gate2')
-    .sort((a, b) => compareTimestamps(a.decidedAt, b.decidedAt));
-  let previousPlans: DecisionRecord[] = [];
-  const ids = new Set<string>();
-  let group: DecisionRecord[] = [];
-  function advance() {
-    const approved = group.filter((d) => d.outcome === 'approved');
-    const next: DecisionRecord[] = [];
-    let retain = group.length > 1;
-    for (const record of approved) {
-      if (!record.formalTargets) {
-        retain = true;
-        next.push(record);
-        continue;
-      }
-      const problems = checkPolicyReview(record, { previousPlans, ids });
-      if (!problems.length) next.push(record);
-      else if (!previousPlans.length) next.push({ ...record, formalTargets: undefined });
-    }
-    if (next.length) previousPlans = retain ? previousPlans.concat(next) : next;
-    for (const record of approved) ids.add(record.id);
-  }
-  for (const record of ordered) {
-    const head = group[0];
-    if (head && compareTimestamps(head.decidedAt, record.decidedAt) !== 0) {
-      advance();
-      group = [];
-    }
-    group.push(record);
-  }
-  advance();
-  return { previousPlans, ids };
+export function emptyPolicyHistory(resolvePlan: PolicyHistory['resolvePlan']): PolicyHistory {
+  return { previousPlans: [], unknown: new Set(), resolvePlan };
 }
 
-export function checkPolicyReview(
-  plan: Pick<FeaturePlan, 'policyReview' | 'formalTargets'>,
-  { previousPlans, ids }: PolicyHistory,
-): GateIssue[] {
+export function advancePolicy(
+  history: PolicyHistory, approvals: readonly DecisionRecord[], blocked: boolean,
+): { policies: PolicyHistory; applied: boolean } {
+  const unknown = new Set(history.unknown);
+  for (const record of approvals) {
+    const { issues, brokenReference } = assessPolicy(record, history);
+    if (!record.formalTargets || brokenReference) {
+      unknown.add(record.id);
+    } else if (!blocked && !issues.length) {
+      return {
+        applied: true,
+        policies: { ...emptyPolicyHistory(history.resolvePlan), previousPlans: approvals, lastReview: record.policyReview },
+      };
+    }
+  }
+  return {
+    applied: false,
+    policies: { ...history, previousPlans: history.previousPlans.concat(approvals), unknown },
+  };
+}
+
+type PolicyPlan = Pick<FeaturePlan, 'policyReview' | 'formalTargets'>;
+
+export function checkPolicyReview(plan: PolicyPlan, history: PolicyHistory): GateIssue[] {
+  return assessPolicy(plan, history).issues;
+}
+
+function assessPolicy(
+  plan: PolicyPlan,
+  { previousPlans, resolvePlan, unknown, lastReview }: PolicyHistory,
+) {
   const review = plan.policyReview;
   const after = new Map(plan.formalTargets?.map((target) => [targetId(target), target]));
   const known = new Set<string>();
   const affected = new Set<string>();
   const changed: { old: ApprovedTarget; before: Map<string, ApprovedTarget> }[] = [];
   for (const decision of previousPlans) {
-    if (!decision.formalTargets) affected.add(decision.id);
+    if (unknown.has(decision.id)) affected.add(decision.id);
     // 同刻の別の承認に同じ要求があっても、この承認からの移動とは別に検査する。
     const before = new Map(decision.formalTargets?.map((target) => [targetId(target), target]));
     for (const [key, old] of before) {
@@ -74,40 +72,56 @@ export function checkPolicyReview(
     }
   }
   const issues: GateIssue[] = [];
+  const outstanding = new Set(affected);
+  const referencedTargets = new Set<string>();
   if (review) {
     const references = [review.previousDecisionId, ...(review.additionalDecisionIds ?? [])];
+    const through = previousPlans.at(-1);
     for (const id of references) {
-      if (!ids.has(id)) issues.push({ code: 'undefined_reference', id });
-      if (known.size || !review.mappings.length) affected.delete(id);
+      const decision = resolvePlan(id);
+      if ('code' in decision) {
+        issues.push(decision);
+        continue;
+      }
+      if (!through || decision.outcome === 'rejected' || compareTimestamps(decision.decidedAt, through.decidedAt) > 0) {
+        issues.push({ code: 'undefined_reference', id });
+        continue;
+      }
+      for (const target of decision.formalTargets ?? []) referencedTargets.add(targetId(target));
+      if (known.size || !review.mappings.length) outstanding.delete(id);
     }
   }
-  for (const id of affected) issues.push({ code: 'policy_review_required', id });
-  if (!review || issues.length || !changed.length) return issues;
-
-  const mappings = new Map<string, Set<string>>();
-  const invalid = new Set<string>();
-  for (const { from, to } of review.mappings) {
-    const id = targetId(from);
-    const destinations = new Set(to.map(targetId));
-    if (!known.has(id) || mappings.has(id) || to.some((target) => !after.has(targetId(target)))) {
-      invalid.add(id);
-    } else {
-      mappings.set(id, destinations);
+  const brokenReference = issues.length > 0;
+  for (const id of outstanding) issues.push({ code: 'policy_review_required', id });
+  if (review) {
+    const canReusePriorMappings = !affected.size && lastReview && canonicalJson(lastReview) === canonicalJson(review);
+    const sources = affected.size ? known : referencedTargets;
+    const mappings = new Map<string, Set<string>>();
+    const invalid = new Set<string>();
+    for (const { from, to } of review.mappings) {
+      const id = targetId(from);
+      const destinations = new Set(to.map(targetId));
+      if ((!canReusePriorMappings && !sources.has(id)) || mappings.has(id) || to.some((target) => !after.has(targetId(target)))) {
+        invalid.add(id);
+      } else {
+        mappings.set(id, destinations);
+      }
     }
+    for (const { old, before } of changed) {
+      const id = targetId(old);
+      const current = after.get(id);
+      const destinations = mappings.get(id);
+      const sameScope = current && old.requirements.every((r) => current.requirements.includes(r));
+      if (!destinations && (sameScope || outstanding.size)) continue;
+      const missingDestination = [...after].some(([key, target]) => !destinations?.has(key) && (
+        key === id || target.requirements.some((r) =>
+          old.requirements.includes(r) && !before.get(key)?.requirements.includes(r))
+      ));
+      if (!destinations || missingDestination) invalid.add(id);
+    }
+    for (const id of invalid) issues.push({ code: 'policy_mapping_invalid', id });
   }
-  for (const { old, before } of changed) {
-    const id = targetId(old);
-    const current = after.get(id);
-    const destinations = mappings.get(id);
-    const sameScope = current && old.requirements.every((r) => current.requirements.includes(r));
-    if (!destinations && sameScope) continue;
-    const missingDestination = [...after].some(([key, target]) => !destinations?.has(key) && (
-      key === id || target.requirements.some((r) =>
-        old.requirements.includes(r) && !before.get(key)?.requirements.includes(r))
-    ));
-    if (!destinations || missingDestination) invalid.add(id);
-  }
-  return [...invalid].map((id) => ({ code: 'policy_mapping_invalid', id }));
+  return { issues, brokenReference };
 }
 
 function sameRequirements(expected: readonly string[], actual: unknown): boolean {

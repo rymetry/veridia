@@ -28,7 +28,7 @@ export const approvedTargetSchema = strictPlainObject({ ...target, policy });
 export type FormalTarget = Readonly<z.output<typeof formalTargetSchema>>;
 export type ApprovedTarget = Readonly<z.output<typeof approvedTargetSchema>>;
 
-type TargetIdentity = Readonly<z.output<typeof targetIdentitySchema>>;
+export type TargetIdentity = Readonly<z.output<typeof targetIdentitySchema>>;
 
 export interface PolicyReview {
   readonly previousDecisionId: string;

@@ -10,14 +10,15 @@ import {
   type DecisionRecord,
   type GateKind,
 } from '@veridia/schema';
+import { decisionHistory, type PriorDecisions } from './decision-history.ts';
 import type { GateIssue } from './gate-issue.ts';
 import { checkAnswerHistory } from './gate-inputs.ts';
-import { checkFormalScope, checkPolicyReview, policyHistory, targetId } from './policy-review.ts';
+import { checkFormalScope, checkPolicyReview, targetId } from './policy-review.ts';
 import { checkFeatureReferences, type FeatureInputs } from './requirement-lifecycle.ts';
 
 export interface GatePlanInput extends FeatureInputs {
   readonly gate: GateKind;
-  readonly previousPlans?: readonly DecisionRecord[];
+  readonly decisionHistory?: readonly DecisionRecord[];
   readonly nowMs: number;
 }
 
@@ -38,14 +39,14 @@ export function checkGateTime(nowMs: number): void {
 /** 質問・台帳・外部チャーターは対象機能とゲートで絞り込んだものを受け取る。 */
 export function evaluateGatePlan(input: GatePlanInput): GatePlanEvaluation {
   checkGateTime(input.nowMs);
-  return assessGatePlan(input, policyHistory(input.previousPlans ?? [], input.plan.featureId));
+  return assessGatePlan(input, decisionHistory(input.decisionHistory ?? [], input).prior);
 }
 
-export function assessGatePlan(input: GatePlanInput, history: ReturnType<typeof policyHistory>): GatePlanEvaluation {
+export function assessGatePlan(input: GatePlanInput, history: PriorDecisions): GatePlanEvaluation {
   const { gate, plan, questions, incompleteness, nowMs } = input;
   const { featureId, tailoring } = plan;
   const planOnly = gate === 'gate1';
-  const issues: GateIssue[] = checkFeatureReferences(input, planOnly);
+  const issues = [...checkFeatureReferences(input, planOnly), ...history.duplicates];
   const warnings: GateIssue[] = [];
   if (plan.requirements.length === 0) {
     issues.push({ code: 'feature_retired', id: featureId });
@@ -104,7 +105,9 @@ export function assessGatePlan(input: GatePlanInput, history: ReturnType<typeof 
     return { id, level: result.ok ? result.value.effectiveLevel : result.computedLevel };
   });
   if (gate !== 'gate2') {
-    for (const issue of checkPolicyReview(plan, history)) issues.push(issue);
+    for (const issue of checkPolicyReview(plan, history.policies)) {
+      if (issue.code !== 'duplicate_id' || !history.duplicates.some(({ id }) => id === issue.id)) issues.push(issue);
+    }
   }
 
   const design = planOnly ? undefined : input.design;

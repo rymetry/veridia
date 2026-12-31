@@ -149,4 +149,4 @@ export {
   type WatchBaseline,
 } from './decision.ts';
 export { parseDefect, type DefectRecord } from './defect-record.ts';
-export type { ApprovedTarget, FormalTarget, PolicyReview } from './targets.ts';
+export type { ApprovedTarget, FormalTarget, PolicyReview, TargetIdentity } from './targets.ts';

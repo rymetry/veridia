@@ -9,7 +9,6 @@ import {
   type IncompletenessRecord,
   type QuestionRecord,
 } from '@veridia/schema';
-import type { GateInputs } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
 
 export interface FeatureInputs {
@@ -90,7 +89,7 @@ export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean):
     const key = normalizeId(id);
     if (seen.has(key)) issues.push({ code: 'duplicate_id', id });
     seen.add(key);
-    byId.set(id, definition);
+    if (!byId.has(id)) byId.set(id, definition);
   }
 
   function check(refs?: readonly string[], historical = false) {
@@ -154,35 +153,33 @@ export function checkFeatureReferences(input: FeatureInputs, planOnly: boolean):
   return issues;
 }
 
-export function checkDecisionReferences(
-  record: DecisionRecord,
-  snapshot: GateInputs,
-): readonly GateIssue[] {
-  const issues: GateIssue[] = [];
-  const { plan, design } = snapshot.feature;
+export function decisionReferenceChecker({ plan, design, questions, incompleteness }: FeatureInputs) {
   // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
   const owners = new Map<string, Pick<QuestionRecord, 'id' | 'feature'> | null>();
   function define(id: string, feature: string) {
     const key = normalizeId(id);
     owners.set(key, owners.has(key) ? null : { id, feature });
   }
-  for (const { value } of snapshot.questions) define(value.id, value.feature);
-  for (const { value } of snapshot.incompleteness) define(value.id, value.feature);
+  for (const q of questions) define(q.id, q.feature);
+  for (const inc of incompleteness) define(inc.id, inc.feature);
   design.defeaters?.forEach(({ id }) => define(id, plan.featureId));
   // 決裁は履歴なので、廃止済みの Defeater も参照できる。
   plan.retired?.defeaters?.forEach((id) => define(id, plan.featureId));
 
-  function check(kind: 'question' | 'incompleteness' | 'defeater', ids?: readonly string[]) {
-    for (const id of ids ?? []) {
-      const owner = owners.get(normalizeId(id));
-      if (!isValidId(id, kind)) issues.push({ code: 'traceability_bypass', id });
-      else if (owner === null) issues.push({ code: 'duplicate_id', id });
-      else if (owner?.id !== id) issues.push({ code: 'undefined_reference', id });
-      else if (owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
+  return (record: DecisionRecord) => {
+    const issues: GateIssue[] = [];
+    function check(kind: 'question' | 'incompleteness' | 'defeater', ids?: readonly string[]) {
+      for (const id of ids ?? []) {
+        const owner = owners.get(normalizeId(id));
+        if (!isValidId(id, kind)) issues.push({ code: 'traceability_bypass', id });
+        else if (owner === null) issues.push({ code: 'duplicate_id', id });
+        else if (owner?.id !== id) issues.push({ code: 'undefined_reference', id });
+        else if (owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
+      }
     }
-  }
-  check('question', record.questions);
-  check('incompleteness', record.incompleteness);
-  check('defeater', record.defeaters);
-  return issues;
+    check('question', record.questions);
+    check('incompleteness', record.incompleteness);
+    check('defeater', record.defeaters);
+    return issues;
+  };
 }

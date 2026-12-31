@@ -158,7 +158,9 @@ function compare(input: GateSnapshot, record: DecisionRecord) {
   const proposed = evaluateGateCandidate(input, now, record);
   const saved = evaluateGateDecisions({ ...input, decisions: [record] }, now);
   expect(proposed).toStrictEqual(saved.gate2);
-  expect(saved.gate1).toStrictEqual(saved.gate2);
+  expect(saved.gate2).toStrictEqual({
+    ...saved.gate1, ...(record.outcome === 'approved' ? { monitoring: { comparison: 'match', definition: 'unchanged' } } : {}),
+  });
   return { validity: proposed.validity, issues: proposed.issues };
 }
 

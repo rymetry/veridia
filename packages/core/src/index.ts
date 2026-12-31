@@ -51,12 +51,15 @@ export {
   checkAnswerHistory,
   projectInputHashes,
   selectGateInputs,
+  type AnswerVersion,
   type GateInputs,
   type SelectedGateInputs,
   type SourceFile,
 } from './gate-inputs.ts';
 export {
   reviewWatchPaths,
+  type Approval,
+  type MonitoringResult,
   type WatchEnvironment,
   type WatchReview,
   type WatchSnapshot,
@@ -68,7 +71,6 @@ export {
   type GateDecisions,
   type GateReview,
   type GateResult,
-  type MonitoringIssue,
   type GateSnapshot,
 } from './gate-decisions.ts';
 export {

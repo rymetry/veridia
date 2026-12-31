@@ -3,7 +3,7 @@ import {
   parseDecision, parseDesign, parsePlan, type DecisionRecord, type Parsed,
 } from '@veridia/schema';
 import {
-  evaluateGateCandidate, evaluateGateDecisions, reviewGate, type GateSnapshot,
+  evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot,
 } from '../src/index.ts';
 import { audit, decision, file, hash, now, snapshot } from './gate-fixtures.ts';
 
@@ -84,7 +84,7 @@ test('replays the rationale of a transition independently of the current plan', 
   check(approved, [first.record, invalid.record], []);
   check(approved, [], [{ code: 'undefined_reference', id: first.record.id }]);
   check(approved, [{ ...first.record, feature: 'FEAT-another' }], [
-    { code: 'undefined_reference', id: first.record.id },
+    { code: 'foreign_reference', id: first.record.id },
   ]);
   check(approved, [first.record], []);
   check(stage(4, [weaker]), [approved.record, first.record], []);
@@ -131,7 +131,7 @@ test('validates clocks even for empty inputs and checks raw audit evidence at ev
 
 test('retains required obligations across an unknown snapshot and a same-time rejected transition', () => {
   const accepted = stage(2, [weaker], review);
-  const denied = { ...decision('gate1', 2), outcome: 'rejected' as const };
+  const denied = { ...decision('gate1', 2), id: 'GATE1-rejected', outcome: 'rejected' as const };
   const retry = stage(3, [weaker]);
   check(retry, [first.record, accepted.record, denied], [required]);
   const missing = { ...decision('gate1', 2), formalTargets: undefined };
@@ -151,7 +151,7 @@ test('a prerequisite without an identifier never produces an undefined diagnosti
   const orphan = decision('gate2', 7);
   const issues = evaluateGateCandidate(snapshot, now, orphan).issues;
   expect(issues).toStrictEqual([
-    { code: 'inputs_changed' }, { code: 'baseline_changed' }, { code: 'prerequisite_changed' },
+    { code: 'inputs_changed' }, { code: 'paths_unknown' }, { code: 'prerequisite_changed' },
   ]);
 });
 
@@ -198,10 +198,13 @@ test('rejects case-insensitive decision collisions including self-reference and 
     const item = { ...proposal.record, id };
     const issue = { code: 'duplicate_id', id };
     const prior = { ...snapshot, feature: proposal.feature, decisions: [duplicate] };
-    expect(evaluateGateCandidate(prior, now, item).issues).toContainEqual(issue);
+    const issues = [
+      ...(id === duplicate.id ? [issue] : [{ code: 'duplicate_id', id: duplicate.id }, issue]),
+      { code: 'policy_review_required', id: duplicate.id },
+    ];
+    expect(evaluateGateCandidate(prior, now, item).issues).toStrictEqual(issues);
     const saved = evaluateGateDecisions({ ...prior, decisions: [item, duplicate] }, now);
-    expect(saved.gate1.validity).toBe('stale');
-    expect(saved.gate1.issues).toContainEqual(issue);
+    expect(saved.gate1).toStrictEqual({ validity: 'stale', decision: item, issues });
   }
   const foreign = { ...duplicate, feature: 'FEAT-foreign' };
   const input = { ...snapshot, feature: first.feature, decisions: [foreign] };
@@ -228,4 +231,84 @@ test('uses one validated copy for the findings and the evidence returned to the 
   expect(evaluateGateDecisions({ ...input, decisions: [{ ...candidate, audit: changing() }] }, now).gate1.issues)
     .toStrictEqual(findings);
   expect(reviewGate(input, now, 'gate1', { ...changing(), iterationCount: 0 }).audit).toBeUndefined();
+});
+
+test('evaluates a combined audit consistently across both slots', () => {
+  let remaining = 1;
+  const record = {
+    ...decision('gate1+2', 1), formalTargets: [],
+    audit: { ...audit({}), unresolvedFindings: { get P1() { return remaining--; }, P0: 0, minor: 0 } },
+  };
+  const { gate1, gate2 } = evaluateGateDecisions({ ...snapshot, decisions: [record] }, now);
+  expect(gate1.issues).toStrictEqual([
+    { code: 'audit_findings' }, { code: 'audit_inputs_changed' }, { code: 'inputs_changed' },
+  ]);
+  expect(gate2.issues).toStrictEqual([...gate1.issues, { code: 'paths_unknown' }]);
+});
+
+test('rejects references to a future or rejected plan even if the decision ID exists', () => {
+  const proposal = stage(2, [weaker], review);
+  const older = stage(0, [weaker]).record;
+  const issue = [{ code: 'undefined_reference', id: first.record.id }];
+  const source = { ...first.record, outcome: 'rejected' as const };
+  check(proposal, [older, source], issue);
+  check(stage(3, [weaker], review), [source, invalid.record], issue);
+  const later = { ...first.record, decidedAt: decision('gate1', 3).decidedAt };
+  const retry = stage(4, [weaker]);
+  const input = { ...snapshot, feature: proposal.feature, decisions: [older, proposal.record, later] };
+  expect(reviewGate(input, now, 'gate1').previousPlans).toStrictEqual([older, proposal.record, later]);
+  check(retry, input.decisions, [
+    { code: 'policy_review_required', id: proposal.record.id }, { code: 'policy_review_required', id: later.id },
+  ]);
+});
+
+test('validates decision references after a tie and after a successful approval', () => {
+  const other = { ...first.record, id: 'GATE1-z' };
+  const after = stage(2, [weaker], { ...review, previousDecisionId: 'GATE1-404' });
+  const input = { ...snapshot, feature: after.feature };
+  for (const decisions of [[first.record], [other, first.record]]) {
+    const inspect = () => reviewGate({ ...input, decisions }, now, 'gate1');
+    expect(inspect).not.toThrow();
+    expect(inspect().issues).toStrictEqual([
+      { code: 'undefined_reference', id: 'GATE1-404' },
+      ...[...decisions].reverse().map(({ id }) => ({ code: 'policy_review_required', id })),
+    ]);
+  }
+});
+
+test('checks only matching plan hashes when replaying records without a feature file', () => {
+  const fabricated = { ...invalid.record, policyReview: review };
+  const digest = invalid.record.inputHashes['qa/features/order.yaml#plan']!;
+  const assess = (inputHashes: DecisionRecord['inputHashes']) => evaluateGatePlan({
+    ...invalid.feature, gate: 'gate1', nowMs: now, questions: [], incompleteness: [], charters: [],
+    decisionHistory: [first.record, { ...fabricated, inputHashes }],
+  }).issues;
+  expect(assess(invalid.record.inputHashes)).toStrictEqual([required]);
+  expect(assess({ 'qa/features/order.yaml': digest })).toStrictEqual([]);
+  expect(assess({ 'qa/features/order.yaml#plan': hash('過去の計画') })).toStrictEqual([]);
+});
+
+test('checks a design without any plan and preserves the diagnosis for a missing reference', () => {
+  const evaluate = () => evaluateGateDecisions({ ...snapshot, decisions: [decision('gate2', 2)] }, now);
+  expect(evaluate).not.toThrow();
+  expect(evaluate().gate2.issues).toStrictEqual([
+    { code: 'inputs_changed' }, { code: 'paths_unknown' }, { code: 'prerequisite_changed' },
+  ]);
+});
+
+test('rejects an orphan that cites a future decision without throwing or guessing the plan order', () => {
+  const future = { ...first.record, decidedAt: decision('gate1', 5).decidedAt };
+  const orphan = stage(2, [weaker], review).record;
+  const assess = () => reviewGate({ ...snapshot, feature: first.feature, decisions: [future, orphan] }, now, 'gate1');
+  expect(assess).not.toThrow();
+  expect(assess().issues).toStrictEqual([{ code: 'policy_review_required', id: orphan.id }]);
+});
+
+test('reports ambiguity even when both owners of the cited policy belong to other features', () => {
+  const proposal = stage(2, [weaker], review);
+  const foreign = ['FEAT-new', 'FEAT-second'].map((feature) => ({ ...first.record, feature }));
+  const ambiguous = { code: 'duplicate_id', id: first.record.id };
+  check(proposal, foreign, [ambiguous]);
+  const local = stage(0, [weaker]).record;
+  check(proposal, [local, local, ...foreign], [{ code: 'duplicate_id', id: local.id }, ambiguous]);
 });

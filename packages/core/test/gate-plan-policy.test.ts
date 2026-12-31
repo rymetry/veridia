@@ -158,7 +158,7 @@ describe('planned and actual formal scope', () => {
 describe('policy review against the previous plan approval', () => {
   const proof = { status: 'valid', digest: hash('証明') } as const;
   const approval = { ...decision('gate1+2', 1), proof };
-  const previousPlans = [{ ...approval, formalTargets: [target] }];
+  const decisionHistory = [{ ...approval, formalTargets: [target] }];
   const policyReview = {
     previousDecisionId: approval.id, reason: '対象の再編', lostGuarantee: '出力の一意性',
     alternativeVerification: '契約例の照合', mappings: [],
@@ -169,34 +169,56 @@ describe('policy review against the previous plan approval', () => {
   const priced = { ...key, functionId: 'priced' };
   const tax = { ...key, functionId: 'tax' };
 
-  function assess(previousPlans: readonly DecisionRecord[], policyReview?: PolicyReview, formalTargets = [diagnostic] as readonly ApprovedTarget[]) {
-    return evaluateGatePlan({ ...input, previousPlans, plan: { ...planned, formalTargets, policyReview } }).issues;
+  function assess(
+    decisionHistory: readonly DecisionRecord[], policyReview?: PolicyReview, formalTargets: readonly ApprovedTarget[] = [diagnostic],
+  ) {
+    return evaluateGatePlan({ ...input, decisionHistory, plan: { ...planned, formalTargets, policyReview } }).issues;
   }
 
-  test.each(['gate1', 'gate2', 'gate1+2'] as const)('retains old and new obligations when a %s rejection conflicts with a combined downgrade', (gate) => {
+  test.each(['gate1', 'gate2', 'gate1+2'] as const)('retains both policies after a conflicting %s rejection', (gate) => {
     const downgrade = {
       ...decision('gate1+2', 2), proof, formalTargets: [diagnostic, { ...target, ...tax }], policyReview,
     };
-    const rejected = { ...decision(gate, 2), id: gate === 'gate1+2' ? 'GATE12-rejected' : decision(gate, 2).id, outcome: 'rejected' as const };
+    const rejected = { ...decision(gate, 3), decidedAt: downgrade.decidedAt, outcome: 'rejected' as const };
     const lost = { ...required, id: downgrade.id };
     for (const round of [[rejected, downgrade], [downgrade, rejected]]) {
-      const history = [...previousPlans, ...round];
+      const history = [...decisionHistory, ...round];
       expect(assess(history)).toStrictEqual([required, lost]);
       expect(assess(history, policyReview)).toStrictEqual([lost]);
       expect(assess(history, {
         ...policyReview, additionalDecisionIds: [downgrade.id], mappings: [{ from: tax, to: [] }],
       })).toStrictEqual([]);
     }
-    expect(assess([...previousPlans, downgrade])).toStrictEqual([lost]);
+    expect(assess([...decisionHistory, downgrade])).toStrictEqual([lost]);
+  });
+
+  test('allows simultaneous individual approvals but does not let Gate 2 compete with a combined downgrade', () => {
+    const original = { ...decision('gate1', 1), formalTargets: [target] };
+    const review = { ...policyReview, previousDecisionId: original.id };
+    const joint = { ...decision('gate1+2', 2), proof, formalTargets: [diagnostic], policyReview: review };
+    const individual = { ...decision('gate1', 2), formalTargets: [diagnostic], policyReview: review };
+    const gate2 = { ...decision('gate2', 2), prerequisiteDecisionId: original.id };
+    expect(assess([original, joint, gate2])).toStrictEqual([{ ...required, id: original.id }]);
+    expect(assess([gate2, joint, original])).toStrictEqual([{ ...required, id: original.id }]);
+    expect(assess([original, individual, { ...gate2, prerequisiteDecisionId: individual.id }])).toStrictEqual([]);
+  });
+
+  test('retains new targets even when a tied approval lost an existing guarantee without review', () => {
+    const lost = { ...decision('gate1', 2), formalTargets: [diagnostic, { ...target, ...tax }] };
+    const peer = { ...decision('gate1+2', 2), proof, formalTargets: [target] };
+    for (const round of [[lost, peer], [peer, lost]]) {
+      const history = [...decisionHistory, ...round];
+      expect(assess(history, undefined, [target])).toStrictEqual([{ ...required, id: lost.id }]);
+    }
   });
 
   test('keeps obligations across incomplete proof and audit findings', () => {
     const downgrade = { ...decision('gate1+2', 2), proof, formalTargets: [diagnostic], policyReview };
     const summary = audit(downgrade.inputHashes);
     const findings = { ...summary, unresolvedFindings: { ...summary.unresolvedFindings, P0: 1 } };
-    expect(assess([...previousPlans, { ...downgrade, proof: { status: 'incomplete' } }])).toStrictEqual([required]);
-    expect(assess([...previousPlans, { ...downgrade, audit: findings }])).toStrictEqual([required]);
-    expect(assess([...previousPlans, { ...downgrade, audit: summary }])).toStrictEqual([]);
+    expect(assess([...decisionHistory, { ...downgrade, proof: { status: 'incomplete' } }])).toStrictEqual([required]);
+    expect(assess([...decisionHistory, { ...downgrade, audit: findings }])).toStrictEqual([required]);
+    expect(assess([...decisionHistory, { ...downgrade, audit: summary }])).toStrictEqual([]);
   });
 
   test('requires a new review after an intermediate approval disappears until recovery or restoration', () => {
@@ -208,7 +230,7 @@ describe('policy review against the previous plan approval', () => {
     expect(assess(missing)).toStrictEqual(pending);
     expect(assess([...missing, retry])).toStrictEqual(pending);
     expect(assess([...missing, { ...retry, policyReview: { ...policyReview, previousDecisionId: later.id } }])).toStrictEqual([]);
-    expect(assess([...missing, ...previousPlans])).toStrictEqual([]);
+    expect(assess([...missing, ...decisionHistory])).toStrictEqual([]);
   });
 
   test('requires both reevaluation and a complete mapping of known targets on an orphaned approval', () => {
@@ -220,10 +242,28 @@ describe('policy review against the previous plan approval', () => {
     expect(assess([orphan], { ...review, mappings: [{ from: key, to: [priced] }] }, renamed)).toStrictEqual([]);
   });
 
+  test('requires a prior approval and keeps a broken reference through a conflicting recovery', () => {
+    const source = { ...decision('gate1', 1), formalTargets: [target] };
+    const dependent = {
+      ...decision('gate1', 2), formalTargets: [target], policyReview: { ...policyReview, previousDecisionId: source.id },
+    };
+    const pending = [{ ...required, id: dependent.id }];
+    const check = (history: DecisionRecord[]) => assess([dependent, ...history], undefined, [target]);
+    expect(check([source])).toStrictEqual([]);
+    expect(check([{ ...source, outcome: 'rejected' }])).toStrictEqual(pending);
+    expect(check([{ ...source, decidedAt: dependent.decidedAt }])).toStrictEqual(pending);
+    expect(check([{ ...source, decidedAt: decision('gate1', 3).decidedAt }])).toStrictEqual(pending);
+    const recovery = {
+      ...decision('gate1+2', 4), proof, formalTargets: [target], policyReview: { ...policyReview, previousDecisionId: dependent.id },
+    };
+    expect(check([recovery, { ...decision('gate2', 4), outcome: 'rejected' }])).toStrictEqual(pending);
+    expect(check([recovery])).toStrictEqual([]);
+  });
+
   test('checks mappings during whole-plan review even when all known targets are unchanged', () => {
     const legacy = { ...decision('gate1', 1), id: 'GATE1-legacy' };
     const check = (mappings: PolicyReview['mappings']) =>
-      assess([...previousPlans, legacy], { ...policyReview, additionalDecisionIds: [legacy.id], mappings }, [target]);
+      assess([...decisionHistory, legacy], { ...policyReview, additionalDecisionIds: [legacy.id], mappings }, [target]);
     const unchanged = { from: key, to: [key] };
     expect(check([unchanged])).toStrictEqual([]);
     expect(check([{ from: tax, to: [key] }])).toStrictEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
@@ -236,43 +276,58 @@ describe('policy review against the previous plan approval', () => {
     const mapping = { from: key, to: [priced] };
     const review = { ...policyReview, mappings: [mapping] };
     const accepted = { ...decision('gate1', 2), formalTargets: renamed, policyReview: review };
-    const history = [...previousPlans, accepted];
+    const history = [...decisionHistory, accepted];
     expect(assess(history, review, renamed)).toStrictEqual([]);
     expect(assess(history, { ...review, reason: '再評価' }, renamed)).toStrictEqual([]);
     expect(assess(history, { ...review, previousDecisionId: accepted.id }, renamed)).toStrictEqual([invalid]);
     expect(assess(history, { ...review, mappings: [{ from: key, to: [tax] }] }, renamed)).toStrictEqual([invalid]);
     expect(assess(history, { ...review, mappings: [mapping, mapping] }, renamed)).toStrictEqual([invalid]);
+    expect(assess(history, { ...review, additionalDecisionIds: [accepted.id] }, [{ ...diagnostic, ...priced }]))
+      .toStrictEqual([invalid]);
+  });
+
+  test('carries forward only an identical accepted review whose extra mapping came from a tied approval', () => {
+    const other = { ...target, ...tax };
+    const peer = { ...decision('gate1', 1), formalTargets: [other] };
+    const review = { ...policyReview, mappings: [{ from: tax, to: [tax] }] };
+    const retained = [diagnostic, other];
+    const accepted = { ...decision('gate1', 2), formalTargets: retained, policyReview: review };
+    const history = [...decisionHistory, peer, accepted];
+    expect(assess(history, { ...review }, retained)).toStrictEqual([]);
+    expect(assess(history, { ...review, reason: '別の根拠' }, retained)).toStrictEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
+    expect(assess(history, review, [diagnostic, { ...other, policy: 'diagnostic' }]))
+      .toStrictEqual([{ ...required, id: accepted.id }]);
   });
 
   test('binds downgrades to the last decision but does not block upgrades or independent Gate 2', () => {
     const downgraded = { ...planned, formalTargets: [diagnostic] };
-    const assess = (plan: FeaturePlan) => evaluateGatePlan({ ...input, previousPlans, plan }).issues;
+    const assess = (plan: FeaturePlan) => evaluateGatePlan({ ...input, decisionHistory, plan }).issues;
     expect(assess(planned)).toEqual([]);
     expect(assess(downgraded)).toEqual([required]);
     expect(evaluateGatePlan({
-      ...input, plan: downgraded, previousPlans: [{ ...approval, formalTargets: [diagnostic] }],
+      ...input, plan: downgraded, decisionHistory: [{ ...approval, formalTargets: [diagnostic] }],
     }).issues).toEqual([]);
     expect(assess({
       ...downgraded, policyReview: { ...policyReview, previousDecisionId: 'GATE1-older' },
     })).toEqual([{ code: 'undefined_reference', id: 'GATE1-older' }, required]);
     expect(assess({ ...downgraded, policyReview })).toEqual([]);
     expect(evaluateGatePlan({
-      ...input, gate: 'gate2', design, previousPlans, plan: downgraded,
+      ...input, gate: 'gate2', design, decisionHistory, plan: downgraded,
     }).issues).toEqual([]);
     expect(evaluateGatePlan({
-      ...input, previousPlans: [{ ...approval, formalTargets: [diagnostic] }],
+      ...input, decisionHistory: [{ ...approval, formalTargets: [diagnostic] }],
     }).issues).toEqual([]);
   });
 
   test('requires explicit whole-plan review for unknown policy and distinguishes known-empty scope', () => {
-    const assess = (plan: FeaturePlan) => evaluateGatePlan({ ...input, previousPlans: [approval], plan }).issues;
+    const assess = (plan: FeaturePlan) => evaluateGatePlan({ ...input, decisionHistory: [approval], plan }).issues;
     expect(assess(planned)).toEqual([required]);
     expect(assess({ ...planned, policyReview })).toEqual([]);
     expect(assess({
       ...planned, policyReview: { ...policyReview, mappings: [{ from: key, to: [key] }] },
     })).toEqual([required, invalid]);
     expect(evaluateGatePlan({
-      ...input, previousPlans: [{ ...approval, formalTargets: [] }],
+      ...input, decisionHistory: [{ ...approval, formalTargets: [] }],
     }).issues).toEqual([]);
   });
 
@@ -281,7 +336,7 @@ describe('policy review against the previous plan approval', () => {
     const renamed = { ...planned, formalTargets: [{ ...target, ...priced }] };
     const assess = (plan: FeaturePlan, mappings?: NonNullable<FeaturePlan['policyReview']>['mappings']) =>
       evaluateGatePlan({
-        ...input, previousPlans, plan: mappings ? { ...plan, policyReview: { ...policyReview, mappings } } : plan,
+        ...input, decisionHistory, plan: mappings ? { ...plan, policyReview: { ...policyReview, mappings } } : plan,
       }).issues;
     expect(assess(renamed)).toEqual([required]);
     expect(assess(renamed, [{ from: key, to: [] }])).toEqual([invalid]);
@@ -307,26 +362,26 @@ describe('policy review against the previous plan approval', () => {
       ...planned, requirements: [formal, extra], policyReview: review,
       formalTargets: [origin, unrelated],
     };
-    expect(evaluateGatePlan({ ...input, previousPlans, plan: renamed }).issues).toEqual([]);
+    expect(evaluateGatePlan({ ...input, decisionHistory, plan: renamed }).issues).toEqual([]);
     const mixed = { ...unrelated, requirements: [extra.id, formal.id] };
     const split = { ...renamed, formalTargets: [origin, mixed] };
-    expect(evaluateGatePlan({ ...input, previousPlans, plan: split }).issues).toEqual([invalid]);
+    expect(evaluateGatePlan({ ...input, decisionHistory, plan: split }).issues).toEqual([invalid]);
     expect(evaluateGatePlan({
-      ...input, previousPlans: [{ ...approval, formalTargets: [target, mixed] }], plan: split,
+      ...input, decisionHistory: [{ ...approval, formalTargets: [target, mixed] }], plan: split,
     }).issues).toEqual([]);
   });
 
   test('requires a mapping for every lost target across tied policies', () => {
     const second = { ...approval, id: 'GATE12-tax', formalTargets: [{ ...target, ...tax }] };
-    const tied = [...previousPlans, second];
+    const tied = [...decisionHistory, second];
     const first = { from: key, to: [] };
     const assess = (mappings: NonNullable<FeaturePlan['policyReview']>['mappings']) =>
       evaluateGatePlan({
-        ...input, previousPlans: tied, plan: { ...plan, policyReview: { ...policyReview, additionalDecisionIds: [second.id], mappings } },
+        ...input, decisionHistory: tied, plan: { ...plan, policyReview: { ...policyReview, additionalDecisionIds: [second.id], mappings } },
       }).issues;
     expect(assess([first])).toEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
     expect(assess([first, { from: tax, to: [] }])).toEqual([]);
-    expect(evaluateGatePlan({ ...input, previousPlans: tied, plan }).issues)
+    expect(evaluateGatePlan({ ...input, decisionHistory: tied, plan }).issues)
       .toEqual([required, { ...required, id: second.id }]);
   });
 
@@ -336,7 +391,7 @@ describe('policy review against the previous plan approval', () => {
     const mixed = { ...independent, requirements: [extra.id, formal.id] };
     const check = (first: ApprovedTarget, second: ApprovedTarget, to: (typeof key)[]) =>
       evaluateGatePlan({
-        ...input, previousPlans: [
+        ...input, decisionHistory: [
           { ...approval, formalTargets: [target, first] },
           { ...approval, id: 'GATE12-other', formalTargets: [second] },
         ],
@@ -353,7 +408,7 @@ describe('policy review against the previous plan approval', () => {
   test('detects losing a requirement without renaming the original target in combined approval', () => {
     const old = { ...target, requirements: [plain.id, formal.id] };
     const combined = {
-      ...input, gate: 'gate1+2', design, previousPlans: [{ ...approval, formalTargets: [old] }],
+      ...input, gate: 'gate1+2', design, decisionHistory: [{ ...approval, formalTargets: [old] }],
     } as const;
     expect(evaluateGatePlan(combined).issues).toEqual([required]);
     expect(evaluateGatePlan({ ...combined, plan: { ...planned, policyReview } }).issues).toEqual([invalid]);
@@ -383,7 +438,7 @@ test('rejects a plan that would require more than one formal model and duplicate
 
 test('treats removal of a required policy as loss and emits one issue per invalid mapping', () => {
   const old = { ...decision('gate1', 1), formalTargets: [target] };
-  const assess = (next: FeaturePlan) => evaluateGatePlan({ ...input, previousPlans: [old], plan: next }).issues;
+  const assess = (next: FeaturePlan) => evaluateGatePlan({ ...input, decisionHistory: [old], plan: next }).issues;
   expect(assess({ ...planned, formalTargets: [{ ...target, policy: undefined }] })).toStrictEqual([
     { code: 'formal_policy_missing', id: mismatch.id },
     { code: 'policy_review_required', id: old.id },
@@ -403,8 +458,8 @@ test('considers only approved plans of the same feature, in chronological order'
   const older = { ...decision('gate1', 1), formalTargets: [target] };
   const promoted = { ...decision('gate1+2', 3), formalTargets: [target], proof: { status: 'valid', digest: hash('証明') } } as const;
   const downgrade = { ...planned, formalTargets: [{ ...target, policy: 'diagnostic' as const }] };
-  const assess = (previousPlans: GatePlanInput['previousPlans']) =>
-    evaluateGatePlan({ ...input, previousPlans, plan: downgrade }).issues;
+  const assess = (decisionHistory: GatePlanInput['decisionHistory']) =>
+    evaluateGatePlan({ ...input, decisionHistory, plan: downgrade }).issues;
   expect(assess([{ ...older, feature: 'FEAT-elsewhere' }])).toStrictEqual([]);
   expect(assess([{ ...decision('gate2', 4), formalTargets: [target] }])).toStrictEqual([]);
   expect(assess([{ ...older, outcome: 'rejected' }])).toStrictEqual([]);

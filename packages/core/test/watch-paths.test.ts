@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { reviewWatchPaths, type WatchEnvironment } from '../src/watch-paths.ts';
+import { checkMonitoring, emptyWatchHistory, reviewWatchPaths, type WatchEnvironment } from '../src/watch-paths.ts';
 import { file, hash } from './gate-fixtures.ts';
 
 const files = [
@@ -10,6 +10,8 @@ const raw = { kind: 'non_git' } as const;
 const unborn = { kind: 'unborn' } as const;
 const currentPaths = ['src/new.ts'];
 const oldPaths = ['src/old.ts'];
+const watch = { environment: raw, files };
+const unknownPaths = { ok: false, reason: 'paths_unknown' };
 const previous = { baseline: { method: 'raw', digest: '0'.repeat(64), previousPaths: ['legacy'], currentPaths: oldPaths } } as const;
 const saved = { baseline: { ...previous.baseline, previousPaths: ['other/**'], currentPaths } };
 
@@ -128,20 +130,26 @@ test('keeps the last confirmed scope across unsupported shrinkage until the unio
   const first = { decidedAt: '2026-02-01T00:00Z', baseline: {
     ...previous.baseline, previousPaths: [], currentPaths: broad,
   } };
-  const next = { decidedAt: '2026-02-02T00:00Z', baseline: {
+  const next = { id: 'GATE2-b', decidedAt: '2026-02-02T00:00Z', baseline: {
     ...previous.baseline, previousPaths: [], currentPaths,
   } };
   const watch = { environment: raw, files };
-  const review = reviewWatchPaths(watch, currentPaths, [next, first]);
+  const review = reviewWatchPaths(watch, currentPaths, [first]);
   expect(review).toMatchObject({
     ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'],
     baseline: { previousPaths: broad, currentPaths },
   });
-  expect(reviewWatchPaths(watch, currentPaths, [first])).toStrictEqual(review);
+  const recovery = { previousPaths: [...broad, ...currentPaths], reconfirmedDecisionIds: [next.id] };
   const claimed = { ...next, baseline: { ...next.baseline, previousPaths: currentPaths } };
-  expect(reviewWatchPaths(watch, currentPaths, [claimed, first])).toStrictEqual(review);
+  for (const item of [next, claimed]) {
+    const history = [item, first];
+    expect(reviewWatchPaths(watch, currentPaths, history)).toStrictEqual(unknownPaths);
+    expect(reviewWatchPaths({ ...watch, recovery }, currentPaths, history)).toMatchObject({
+      ok: true, matches: ['other/a', 'src/new.ts', 'src/old.ts'], baseline: { ...recovery, currentPaths },
+    });
+  }
   const proper = { decidedAt: '2026-02-03T00:00Z', baseline: {
-    ...next.baseline, previousPaths: broad,
+    ...next.baseline, ...recovery,
   } };
   expect(reviewWatchPaths(watch, currentPaths, [proper, next, first])).toMatchObject({
     ok: true, matches: ['src/new.ts'], baseline: { previousPaths: currentPaths },
@@ -312,9 +320,6 @@ test('recovers the initial saved scope when its own predecessor is absent', () =
   });
 });
 
-const watch = { environment: raw, files };
-const unknownPaths = { ok: false, reason: 'paths_unknown' };
-
 test('orders dated approvals without mutating the caller', () => {
   const first = { ...previous, decidedAt: '2026-02-01T00:00Z' };
   const second = { decidedAt: '2026-02-02T00:00Z', baseline: {
@@ -405,6 +410,9 @@ test.each([
   ['{.opts,main.ts}', ['src/.opts', 'src/main.ts']],
   ['@(main.ts|.opts)', ['src/.opts', 'src/main.ts']],
   ['[.]opts', ['src/.opts']],
+  ['.[o]pts', ['src/.opts']],
+  ['*[.]opts', []],
+  ['[+-0]opts', []],
   ['[!a]opts', ['src/bopts']],
   ['[^a]opts', ['src/bopts']],
   ['?opts', ['src/aopts', 'src/bopts']],
@@ -435,4 +443,46 @@ test('rejects invalid file lists even outside the selected paths', () => {
     expect(reviewWatchPaths({ environment: raw, files }, currentPaths))
       .toStrictEqual({ ok: false, reason: 'code_unavailable' });
   }
+  expect(reviewWatchPaths({ environment: raw, files: [file('pkg/', 'x')], workspacePrefix: 'pkg/' }, ['*']))
+    .toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test('replays both recorded patterns independently of a revised plan and HEAD', () => {
+  const source = { environment: { kind: 'git', source: 'HEAD', previousPaths: 'unknown' }, files } as const;
+  const digest = hash(JSON.stringify({
+    currentPaths, hashes: { 'other/a': hash('別'), 'src/new.ts': hash('新') },
+    method: 'git', previousPaths: ['other/**'],
+  }));
+  expect(reviewWatchPaths(source, oldPaths, [], saved)).toStrictEqual({
+    ok: true, matches: ['other/a', 'src/new.ts'],
+    baseline: { ...saved.baseline, method: 'git', digest },
+  });
+});
+
+test('distinguishes an unreadable recorded definition from an unreadable current plan', () => {
+  const invalid = ['src/!(skip).ts'];
+  const history = emptyWatchHistory();
+  for (const baseline of [
+    { ...saved.baseline, currentPaths: invalid },
+    { ...saved.baseline, previousPaths: invalid },
+  ]) {
+    expect(checkMonitoring(watch, currentPaths, history, { baseline }, false)).toStrictEqual({
+      monitoring: { comparison: 'unknown', definition: 'reconfirmation_required' }, issues: [{ code: 'paths_unknown' }],
+    });
+  }
+  for (const paths of [[], invalid, ['src/main.ts', ...invalid]]) {
+    expect(checkMonitoring(watch, paths, history, saved, false)).toStrictEqual({
+      monitoring: { comparison: 'drift', definition: 'unknown' }, issues: [{ code: 'paths_unknown' }],
+    });
+  }
+  expect(checkMonitoring(watch, currentPaths, history, { baseline: { digest: 'legacy' } }, false)).toStrictEqual({
+    monitoring: { comparison: 'unknown', definition: 'unknown' }, issues: [{ code: 'paths_unknown' }],
+  });
+});
+
+test('treats missing identities and mixed timestamps as unknown even during a saved review', () => {
+  const review = () => reviewWatchPaths(watch, currentPaths, [previous, { ...previous, decidedAt: '2026-02-01T00:00Z' }], saved);
+  expect(review).not.toThrow();
+  expect(review()).toStrictEqual(unknownPaths);
+  expect(reviewWatchPaths(watch, currentPaths, [{}], saved)).toStrictEqual(unknownPaths);
 });

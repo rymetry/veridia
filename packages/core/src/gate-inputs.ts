@@ -31,7 +31,7 @@ export function sha256(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-type AnswerVersion = AnsweredQuestionRecord | (AnswerHistoryEntry & { readonly id: string });
+export type AnswerVersion = AnsweredQuestionRecord | (AnswerHistoryEntry & { readonly id: string });
 
 export function answerHash(answer: AnswerVersion): string {
   const { id, rationale, decidedBy, answeredAt, operationId } = answer;
@@ -44,13 +44,18 @@ export function checkAnswerHistory(question: AnsweredQuestionRecord): readonly G
   const { history, id, operationId } = question;
   if (!history) return [];
   const issues: GateIssue[] = [];
-  const seen = new Set([operationId]);
+  const seen = new Set<string>();
+  function checkOperation(value: string | undefined) {
+    if (value === undefined) return;
+    if (seen.has(value)) issues.push({ code: 'operation_id_reused', id });
+    seen.add(value);
+  }
+  checkOperation(operationId);
   for (const entry of history) {
     if (answerHash({ ...entry, id }) !== entry.answerHash) {
       issues.push({ code: 'answer_hash_mismatch', id });
     }
-    if (seen.has(entry.operationId)) issues.push({ code: 'operation_id_reused', id });
-    seen.add(entry.operationId);
+    checkOperation(entry.operationId);
   }
   return issues;
 }
@@ -78,12 +83,11 @@ export function projectInputHashes(
   ]));
 }
 
-function planHash(plan: FeaturePlan) {
+export function planHash(plan: FeaturePlan) {
   const requirements = plan.requirements.map(({ risk: { effectiveLevel: _, ...risk }, ...fields }) =>
     ({ ...fields, risk }));
-  // セッションと Defeater の廃止は設計の履歴であり、計画単独の鮮度に影響しない。
-  const { requirements: retiredRequirements, models } = plan.retired ?? {};
-  const retired = retiredRequirements || models ? { requirements: retiredRequirements, models } : undefined;
+  const retiredRequirements = plan.retired?.requirements;
+  const retired = retiredRequirements?.length ? { requirements: retiredRequirements } : undefined;
   return sha256(canonicalJson({ ...plan, requirements, retired }));
 }
 

@@ -124,7 +124,10 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
 
   if (record.status === 'open') {
     for (const field of ALL_ANSWER_FIELDS) {
-      if (Object.hasOwn(record, field)) {
+      const present = field === 'operationId' || field === 'history'
+        ? Object.hasOwn(record, field)
+        : record[field] !== undefined;
+      if (present) {
         problems.push({
           code: 'invalid_value',
           pointer: `/${field}`,
@@ -140,7 +143,7 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
     for (const problem of issuesToProblems(metadata.error.issues)) problems.push(problem);
   }
   if (record.status === 'answered') {
-    if (record.history !== undefined && !Object.hasOwn(record, 'operationId')) {
+    if (isPlainArray(record.history) && !Object.hasOwn(record, 'operationId')) {
       problems.push({
         code: 'invalid_value',
         pointer: '/operationId',
