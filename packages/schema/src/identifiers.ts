@@ -130,7 +130,7 @@ export function compareTimestamps(left: string, right: string): number {
   const length = Math.max(a.remainder.length, b.remainder.length);
   const x = a.remainder.padEnd(length, '0');
   const y = b.remainder.padEnd(length, '0');
-  return x === y ? 0 : x < y ? -1 : 1;
+  return Number(x > y) - Number(x < y);
 }
 
 function instant(value: string) {

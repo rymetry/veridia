@@ -131,6 +131,19 @@ describe('parseDecision', () => {
     expect(parseDecision(input)).toEqual({ ok: true, value: input });
   });
 
+  test('reports an invalid proof as a diagnostic without throwing', () => {
+    const input = { ...validGate2Approved(), proof: { status: 'valid', digest: 'not-a-digest' } };
+    expect(() => parseDecision(input)).not.toThrow();
+    expect(parseDecision({ ...input, proof: 'valid' })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/proof', message: 'オブジェクトである必要があります' }],
+    });
+    expect(parseDecision(input)).toEqual({
+      ok: false, problems: [{
+        code: 'invalid_value', pointer: '/proof/digest', message: 'SHA-256（小文字16進64桁）が必要です',
+      }],
+    });
+  });
+
   test('preserves the complete review baseline and proof identity', () => {
     const baseline: WatchBaseline = {
       previousPaths: ['apps/**', 'lib/**'],
@@ -167,7 +180,7 @@ describe('parseDecision', () => {
     };
     expect(parseDecision({ ...validGate2Approved(), baseline })).toMatchObject({
       ok: false,
-      problems: [{ code: 'invalid_value', pointer: `/baseline${path}` }],
+      problems: [{ code: 'invalid_value', pointer: `/baseline${path}`, message: expect.stringMatching(/\S/) }],
     });
   });
 
@@ -184,6 +197,13 @@ describe('parseDecision', () => {
 
   test('requires a digest and forbids a commit on a watch baseline', () => {
     const paths = { previousPaths: [], currentPaths: ['src/**'], method: 'raw' };
+    expect(parseDecision({
+      ...validGate2Approved(), baseline: { ...paths, currentPaths: [], digest: VALID_SHA256 },
+    })).toMatchObject({
+      ok: false, problems: [{
+        code: 'invalid_value', pointer: '/baseline/currentPaths', message: '現在の監視パスが 1 件以上必要です',
+      }],
+    });
     expect(parseDecision({ ...validGate2Approved(), baseline: paths })).toMatchObject({
       ok: false,
       problems: [{ code: 'invalid_value', pointer: '/baseline/digest' }],
@@ -215,7 +235,7 @@ describe('parseDecision', () => {
   ] as const)('rejects an invalid proof %o', (proof, pointer) => {
     expect(parseDecision({ ...validGate2Approved(), proof })).toMatchObject({
       ok: false,
-      problems: [{ code: 'invalid_value', pointer }],
+      problems: [{ code: 'invalid_value', pointer, message: expect.stringMatching(/\S/) }],
     });
   });
 
@@ -240,7 +260,9 @@ describe('parseDecision', () => {
     });
     expect(parseDecision({ ...input, formalTargets: [approved, approved] })).toMatchObject({
       ok: false,
-      problems: [{ code: 'duplicate_id', pointer: '/formalTargets/1' }],
+      problems: [{
+        code: 'duplicate_id', pointer: '/formalTargets/1', message: expect.stringMatching(/モデル.*対象関数.*重複/),
+      }],
     });
   });
 

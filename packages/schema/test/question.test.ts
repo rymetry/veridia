@@ -99,7 +99,10 @@ describe('parseQuestion', () => {
   ] as const)('rejects missing or malformed operation metadata %o', (fields, pointer) => {
     expect(parseQuestion({ ...validAnsweredQuestion(), ...fields })).toMatchObject({
       ok: false,
-      problems: [{ code: 'invalid_value', pointer }],
+      problems: [{
+        code: 'invalid_value', pointer,
+        message: expect.stringMatching(pointer === '/history/1/operationId' ? /操作 ID.*先頭.*旧回答/ : /\S/),
+      }],
     });
   });
 
@@ -121,7 +124,10 @@ describe('parseQuestion', () => {
     };
     expect(parseQuestion(input)).toMatchObject({
       ok: false,
-      problems: [{ code, pointer: `/history/0/${field}` }],
+      problems: [{
+        code, pointer: `/history/0/${field}`,
+        message: expect.stringMatching(field === 'answerHash' ? /SHA-256.*小文字16進64桁/ : /\S/),
+      }],
     });
   });
 

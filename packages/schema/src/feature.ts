@@ -334,15 +334,14 @@ function checkRetirement(record: Readonly<Record<string, unknown>>): readonly Sc
     });
   }
 
-  // 現役同士の重複はワークスペース全体で検査する。
-  const seen = new Set<string>();
+  const reservedIds = new Set<string>();
   const active = [[record.requirements, 'id'], [record.formalTargets, 'modelId']] as const;
   for (const [entries, key] of active) {
     if (!isPlainArray(entries)) continue;
     for (const entry of entries) {
       if (!isPlainRecord(entry)) continue;
       const id = entry[key];
-      if (typeof id === 'string') seen.add(normalizeId(id));
+      if (typeof id === 'string') reservedIds.add(normalizeId(id));
     }
   }
   for (const key of Object.keys(retiredIds)) {
@@ -351,14 +350,14 @@ function checkRetirement(record: Readonly<Record<string, unknown>>): readonly Sc
     for (const [index, id] of ids.entries()) {
       if (typeof id !== 'string') continue;
       const normalized = normalizeId(id);
-      if (seen.has(normalized)) {
+      if (reservedIds.has(normalized)) {
         problems.push({
           code: 'duplicate_id',
           pointer: joinPointer(['retired', key, index]),
           message: '廃止した識別子が現役または廃止済みの識別子と重複しています',
         });
       }
-      seen.add(normalized);
+      reservedIds.add(normalized);
     }
   }
 

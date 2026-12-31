@@ -42,7 +42,9 @@ const retired = {
 
 function problems(raw: unknown) {
   const result = parsePlan(raw);
-  if (result.ok) throw new Error('不正な計画を受理しました');
+  if (result.ok) expect.fail('不正な計画を受理しました');
+  expect(result.problems.length).toBeGreaterThan(0);
+  for (const problem of result.problems) expect(problem.message.trim()).not.toBe('');
   return result.problems.map(({ code, pointer }) => [code, pointer]);
 }
 
@@ -117,6 +119,14 @@ describe('plan extensions', () => {
   });
 
   test('requires a plan decision, review rationale and strict old and new identities', () => {
+    expect(parsePlan({ ...plan, policyReview: { ...policyReview, previousDecisionId: 'GATE2-x' } }))
+      .toMatchObject({
+        ok: false,
+        problems: [{
+          code: 'traceability_bypass', pointer: '/policyReview/previousDecisionId',
+          message: expect.stringMatching(/GATE1-.*GATE12-/),
+        }],
+      });
     expect(problems({
       ...plan,
       policyReview: {

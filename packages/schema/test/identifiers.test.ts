@@ -320,6 +320,7 @@ describe('date, timestamp, hash, and string validators', () => {
 test('orders timestamps by the full instant including fractional milliseconds and offsets', () => {
   const moment = '0007-02-03T04:05:06.123401Z';
   expect(compareTimestamps(moment, '0007-02-03T13:05:06.1234010+09')).toBe(0);
+  expect(compareTimestamps('0007-02-03T13:05:06.1234010+09', moment)).toBe(0);
   expect(compareTimestamps(moment, '0007-02-03T00:35:06.123401-03:30')).toBe(0);
   expect(compareTimestamps(moment, '0007-02-03T04:05:06.1234Z')).toBeGreaterThan(0);
   expect(compareTimestamps('0007-02-03T04:05:06.1234Z', moment)).toBeLessThan(0);
