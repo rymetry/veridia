@@ -66,10 +66,25 @@ test('propagates a workspace conflict before starting installation', async () =>
 
 test.each(['workspace', 'cache'])('does not install or report absence when %s lookup fails', async (stage) => {
   const cause = Object.assign(new Error('disk'), { code: 'EIO' });
+  const generations = join(cache, 'solver', 'generations');
+  if (stage === 'cache') {
+    // 祖先に有効なパッケージがあっても、最寄りの候補に WASM がなければキャッシュへ進む。
+    const directory = join(cwd, 'node_modules', 'z3-solver');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'package.json'), JSON.stringify({
+      name: 'z3-solver', version: '1.0.0', main: 'node.js',
+    }));
+    await writeFile(join(directory, 'node.js'), '');
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(readdir).mockImplementation(async (path, options) => {
+      if (path === generations) throw cause;
+      return fs.readdir(path, options);
+    });
+  }
   for (const flag of ['0', '1']) {
     if (stage === 'workspace') vi.mocked(lstat).mockRejectedValueOnce(cause);
-    else vi.mocked(readdir).mockRejectedValueOnce(cause);
     await expect(setup({ VERIDIA_CACHE_DIR: cache, VERIDIA_SOLVER_INSTALL: flag })).rejects.toBe(cause);
+    if (stage === 'cache') expect(readdir).toHaveBeenCalledWith(generations);
   }
   expect(beforeCacheWrite).not.toHaveBeenCalled();
   expect(install).not.toHaveBeenCalled();

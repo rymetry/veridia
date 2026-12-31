@@ -166,7 +166,7 @@ test('reports distinct spellings even when the canonical directory exists', asyn
   });
 });
 
-test.each(['ENOENT', 'ENOTDIR', 'EPERM', 'EACCES', 'ELOOP', 'EIO'])(
+test.each(['ENOENT', 'ENOTDIR', 'EPERM', 'EACCES', 'ELOOP', 'ENAMETOOLONG', 'EIO'])(
   'checks the next temporary candidate for a known filesystem failure: %s', async (code) => {
     const { cwd, cache, parent } = await fixture();
     const { resolve } = nodeFileOps;

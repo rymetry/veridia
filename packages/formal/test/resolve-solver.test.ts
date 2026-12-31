@@ -204,6 +204,30 @@ test.each(['node.cjs', 'node.mjs', 'node.js.bak', 'node.xjs'])(
   },
 );
 
+test.each(['node.cjs', 'node.mjs', 'z3-built.wasm'])(
+  'checks the resolved workspace entry when node.js points to %s', async (name) => {
+    await workspace();
+    const location = join(directory, 'build', name);
+    if (name !== 'z3-built.wasm') await writeFile(location, '');
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const inspect: (path: string) => Promise<string> = realpath;
+    vi.mocked(inspect).mockImplementation(async (path) =>
+      path === join(directory, pkg.main) ? location : fs.realpath(path));
+    if (name === 'z3-built.wasm') {
+      expect(await resolve()).toStrictEqual({
+        ok: true, solver: null, attempts: [
+          noNative,
+          { stage: 'workspace', source: 'workspace', status: 'unusable', location: directory,
+            reason: expect.stringContaining('JavaScript') },
+          noCache,
+        ],
+      });
+    } else {
+      expect(await resolve()).toMatchObject({ solver: { stage: 'workspace', location } });
+    }
+  },
+);
+
 test.each([
   ['missing manifest', null, 'ENOENT'],
   ['malformed manifest', '{', 'SyntaxError'],
@@ -241,7 +265,7 @@ test.each([
   });
 });
 
-test.each(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'])(
+test.each(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'])(
   'skips a non-executable PATH entry but never falls back from an explicit binary on %s', async (code) => {
     const error = Object.assign(new Error(code), { code });
     vi.mocked(stat).mockRejectedValueOnce(error);
@@ -253,14 +277,15 @@ test.each(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'])(
       attempts: [{ stage: 'native', source: 'path', status: 'selected', location }],
     });
     vi.mocked(stat).mockRejectedValueOnce(error);
-    await expect(resolve({ PATH, VERIDIA_Z3_PATH: process.execPath })).resolves.toMatchObject({
+    await expect(resolve({ PATH, VERIDIA_Z3_PATH: process.execPath })).resolves.toStrictEqual({
       ok: false, code: 'SOLVER_CONFIG_INVALID', variable: 'VERIDIA_Z3_PATH',
+      externalPath: process.execPath, message: expect.stringContaining('実行'),
     });
   },
 );
 
 test.each([
-  Object.assign(new Error('disk'), { code: 'EIO' }), { code: 'EMFILE' }, { code: 'ENAMETOOLONG' }, new Error('stat'), null,
+  Object.assign(new Error('disk'), { code: 'EIO' }), { code: 'EMFILE' }, new Error('stat'), null,
 ])(
   'propagates an unexpected native lookup failure: %j', async (error) => {
     for (const env of [{ PATH: root }, { VERIDIA_Z3_PATH: process.execPath }]) {
