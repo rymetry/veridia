@@ -43,19 +43,20 @@ export type Prepare<T, O extends OptionDefinitions = OptionDefinitions, P extend
   args: CommandArguments<O, P>,
 ) => Handler<T> | Promise<Handler<T>>;
 
-type PreparedCommand<O extends OptionDefinitions, P extends Arity> = {
-  readonly name: string;
-  readonly options?: O;
-  readonly positional?: P;
-} & (
+type Preparation<O extends OptionDefinitions, P extends Arity> =
   | { readonly access: 'no-store'; readonly prepare: Prepare<void, O, P> }
   | { readonly access: 'read'; readonly prepare: Prepare<ArtifactReader, O, P> }
   | {
       readonly access: 'write';
       readonly directories: readonly [ArtifactDirectory, ...ArtifactDirectory[]];
       readonly prepare: Prepare<ArtifactStore, O, P>;
-    }
-);
+    };
+
+type PreparedCommand<O extends OptionDefinitions, P extends Arity> = {
+  readonly name: string;
+} & ({} extends O ? { readonly options?: O } : { readonly options: O })
+  & ([P] extends ['required'] ? { readonly positional: P } : { readonly positional?: P })
+  & Preparation<NoInfer<O>, NoInfer<P>>;
 
 export type NamedCommand = PreparedCommand<OptionDefinitions, Arity> | {
   readonly name: string;

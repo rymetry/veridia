@@ -57,10 +57,13 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
       for (const stream of Object.values(streams)) watches.push(watch(stream, () => {}));
       const selected = selectCommand(argv, candidate);
       command = selected.command.name;
-      const { cwd, now, env, stdin } = context;
-      const { exitCode, data, text } = await execute(
-        selected.command, selected.args, { cwd, now, env, stdin, ...streams },
-      );
+      const { exitCode, data, text } = await execute(selected.command, selected.args, {
+        ...streams,
+        cwd: context.cwd,
+        get now() { return context.now; },
+        get env() { return context.env; },
+        get stdin() { return context.stdin; },
+      });
       const output = json ? JSON.stringify({ ok: exitCode === 0, command, data }) : text;
       return (await send(streams.stdout, output)) ? exitCode : EXIT_FAILURE;
     } catch (error) {
@@ -73,33 +76,65 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
 
 export const runCli: Cli = (argv, context) => createCli(COMMANDS)(argv, context);
 
-function register(commands: readonly NamedCommand[]) {
-  let entries: NamedCommand[];
-  try {
-    // 予備解析と本解析が常に同じ宣言を使うよう、各オプションを登録時に写す。
-    entries = commands.map((command) => {
-      const { options: declared, ...rest } = command;
-      const options = Object.fromEntries(
-        Object.entries(declared ?? {}).map(([key, option]) => [key, { ...option }] as const),
-      );
-      return rest.access === 'write'
-        ? { ...rest, options, directories: [...rest.directories] as const }
-        : { ...rest, options };
-    });
-  } catch (error) {
-    // 宣言自体を読めない場合も、呼び出し側の出力先に実行失敗を返す。
-    return { error };
-  }
-  const types = new Map<string, OptionDefinitions[string]>();
-  for (const command of entries) {
-    for (const [key, option] of Object.entries(command.options ?? {})) {
-      if (key === 'json') throw new TypeError('--json は共通オプションです。');
-      const previous = types.get(key);
-      if (previous && previous.type !== option.type) {
-        throw new TypeError(`--${key} の型がコマンド間で異なります。`);
-      }
-      types.set(key, option);
+class DefinitionError extends TypeError {}
+
+function copyOption(key: string, option: OptionDefinitions[string]) {
+  if (key === 'json') throw new DefinitionError('--json は共通オプションです。');
+  if (key === '__proto__') throw new DefinitionError('--__proto__ の値は取得できません。');
+  for (const field of Object.getOwnPropertyNames(option)) {
+    if (field !== 'type' && field !== 'required') {
+      throw new DefinitionError(`--${key} では ${field} を指定できません。`);
     }
+  }
+  const { type, required } = option;
+  if (type !== 'string' && type !== 'boolean') throw new DefinitionError(`--${key} の type が不正です。`);
+  if (required !== undefined && typeof required !== 'boolean') {
+    throw new DefinitionError(`--${key} の required が不正です。`);
+  }
+  return { type, required };
+}
+
+function register(commands: readonly NamedCommand[]) {
+  const entries: NamedCommand[] = [];
+  const types = new Map<string, OptionDefinitions[string]>();
+  try {
+    for (const command of commands) {
+      if (!command) throw new DefinitionError('コマンド定義がありません。');
+      const { name, access, positional } = command;
+      if (entries.some((entry) => entry.name === name)) {
+        throw new DefinitionError(`コマンド名 ${name} が重複しています。`);
+      }
+      // 予備解析と本解析で同じ型を使い、必須性はコマンドごとに保持する。
+      const options = Object.fromEntries(Object.entries(command.options ?? {}).map(([key, definition]) => {
+        const option = copyOption(key, definition);
+        const previous = types.get(key);
+        if (previous && previous.type !== option.type) {
+          throw new DefinitionError(`--${key} の型がコマンド間で異なります。`);
+        }
+        types.set(key, option);
+        return [key, option] as const;
+      }));
+      switch (access) {
+        case undefined:
+          entries.push({ name, options, run: command.run.bind(command) });
+          break;
+        case 'no-store':
+          entries.push({ name, options, positional, access, prepare: command.prepare.bind(command) });
+          break;
+        case 'read':
+          entries.push({ name, options, positional, access, prepare: command.prepare.bind(command) });
+          break;
+        case 'write':
+          entries.push({
+            name, options, positional, access, prepare: command.prepare.bind(command),
+            directories: [...command.directories],
+          });
+      }
+    }
+  } catch (error) {
+    if (error instanceof DefinitionError) throw error;
+    // 宣言の getter からの例外は呼び出し側の出力先に返す。
+    return { error };
   }
   return { entries, allOptions: Object.fromEntries(types) };
 }

@@ -11,22 +11,27 @@ const run = promisify(execFile);
 const READ = `
   require('node:fs/promises').readFile(process.argv[1]).then(
     bytes => process.stdout.write(bytes),
-    error => { process.stderr.write(error.code); process.exitCode = 1; }
+    error => { process.stderr.write(String(error?.code ?? '')); process.exitCode = 1; }
   );`;
 
-export function inputFilePath(cwd: string, path: string, { isAbsolute, sep } = native): string {
+export function inputFilePath(cwd: string, path: string, { parse, sep } = native): string {
   if (!path) throw new OperationError('USAGE', '入力ファイルのパスを指定してください。');
-  if (!isAbsolute(cwd)) {
+  // Windows の完全な根は D:\ または UNC 共有。単独の \ や D: はドライブや作業場所を補う必要がある。
+  const minimumRoot = sep === '\\' ? 3 : 1;
+  if (parse(cwd).root.length < minimumRoot) {
     throw new OperationError('READ_FAILED', '作業ディレクトリには絶対パスが必要です。');
   }
+  const { root } = parse(path);
+  if (root.length >= minimumRoot) return path;
+  if (root) throw new OperationError('USAGE', 'ドライブに依存する入力パスは指定できません。');
   // join や resolve で .. を先に消すと、リンクや存在しないディレクトリを飛ばしてしまう。
-  return isAbsolute(path) ? path : cwd + sep + path;
+  return cwd + (cwd.endsWith('/') || cwd.endsWith(sep) ? '' : sep) + path;
 }
 
 export async function readInputFile(cwd: string, path: string): Promise<Uint8Array> {
   const file = inputFilePath(cwd, path);
   try {
-    const reading = run(execPath, ['-e', READ, file], {
+    const reading = run(execPath, ['--no-warnings', '-e', READ, file], {
       encoding: 'buffer', env: {}, maxBuffer: Infinity,
     });
     reading.child.stdin?.end();

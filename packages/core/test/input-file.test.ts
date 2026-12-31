@@ -1,8 +1,8 @@
-import { ChildProcess, execFileSync } from 'node:child_process';
-import { channel } from 'node:diagnostics_channel';
+import { execFileSync } from 'node:child_process';
 import { mkdir, symlink } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { readInputFile } from '../src/index.ts';
 import { inputFilePath } from '../src/input-file.ts';
@@ -142,22 +142,13 @@ test('an input path rejected before starting the reader keeps the original cause
   });
 });
 
-test('the isolated file reader starts with its input closed', async () => {
-  const root = await workspaceWith({ 'audit.json': '42' });
-  const launches = channel('child_process');
-  const inputs: boolean[] = [];
-  function observe(message: unknown) {
-    if (typeof message !== 'object' || !message || !('process' in message)) return;
-    const child = message.process;
-    if (child instanceof ChildProcess) {
-      child.once('spawn', () => inputs.push(child.stdin?.writableEnded === true));
-    }
-  }
-  launches.subscribe(observe);
-  try {
-    await expect(readInputFile(root, 'audit.json')).resolves.toEqual(Buffer.from('42'));
-    expect(inputs).toEqual([true]);
-  } finally {
-    launches.unsubscribe(observe);
-  }
+test.skipIf(process.platform === 'win32')('an explicit /dev/stdin never waits for input', async () => {
+  // OS によって、閉じた標準入力の再オープンは EOF になるか、デバイスから拒否される。
+  const read = readInputFile('/', '/dev/stdin');
+  await Promise.race([read, setTimeout(2000, 'still reading', { ref: false })]).then(
+    (bytes) => expect(bytes).toEqual(Buffer.alloc(0)),
+    (error) => expect(error).toMatchObject({
+      code: 'READ_FAILED', cause: { code: expect.stringMatching(/^(EACCES|ENXIO|ENODEV)$/) },
+    }),
+  );
 });

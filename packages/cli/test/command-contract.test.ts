@@ -88,6 +88,15 @@ test('registration rejects an option whose value parseArgs discards', () => {
     .toThrow(/--__proto__/);
 });
 
+test.each([
+  ['type', { type: 'number' }],
+  ['required', { type: 'boolean', required: 'false' }],
+] as const)('registration rejects an invalid %s from JavaScript', (key, mode) => {
+  const command = { name: 'show', options: { mode }, run: async () => result({}) };
+  // @ts-expect-error JavaScript から渡された宣言にも同じ制約を適用する
+  expect(() => createCli([command])).toThrow(new RegExp('--mode.*' + key));
+});
+
 test('a command name cannot select different permissions in a different order', () => {
   const prepare = () => async () => result({});
   const read = { name: 'same', access: 'read', prepare } as const;
@@ -112,12 +121,32 @@ test('registration preserves the receiver of prototype methods', async () => {
     #value = 42;
     prepare() { return async () => result({ value: this.#value }); }
   }
-  const custom = createCli([new Legacy(), new Prepared()]);
+  class Reader {
+    readonly name = 'reader';
+    readonly access = 'read';
+    #value = 56;
+    prepare() { return async () => result({ value: this.#value }); }
+  }
+  class Writer {
+    readonly name = 'writer';
+    readonly access = 'write';
+    readonly directories = ['qa/questions'] as const;
+    #value = 94;
+    prepare() { return async () => result({ value: this.#value }); }
+  }
+  const custom = createCli([new Legacy(), new Prepared(), new Reader(), new Writer()]);
   expect(await invoke(custom, '', ['legacy'])).toEqual({
     code: 0, ok: true, command: 'legacy', data: { value: 23 },
   });
   expect(await invoke(custom, '', ['prepared'])).toEqual({
     code: 0, ok: true, command: 'prepared', data: { value: 42 },
+  });
+  const cwd = await emptyWorkspace();
+  expect(await invoke(custom, cwd, ['reader'])).toEqual({
+    code: 0, ok: true, command: 'reader', data: { value: 56 },
+  });
+  expect(await invoke(custom, cwd, ['writer'])).toEqual({
+    code: 0, ok: true, command: 'writer', data: { value: 94 },
   });
 });
 
@@ -134,6 +163,17 @@ test('check validates scope without accessing unused stdin', async () => {
   });
   expect(context.stderr.text).toBe('');
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test('a no-store command receives its declared positional and named arguments', async () => {
+  const custom = createCli([defineCommand({
+    name: 'show', access: 'no-store', positional: 'required',
+    options: { name: { type: 'string', required: true } },
+    prepare: (_, { positional, options }) => async () => result({ id: positional, name: options.name }),
+  })]);
+  expect(await invoke(custom, '', ['show', 'FEAT-pay', '--name', 'Ada'])).toEqual({
+    code: 0, ok: true, command: 'show', data: { id: 'FEAT-pay', name: 'Ada' },
+  });
 });
 
 test('shared option types keep per-command requiredness and cannot be changed after registration', async () => {
