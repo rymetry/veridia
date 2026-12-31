@@ -551,6 +551,28 @@ test('decodes split UTF-8 and split markers without accepting unframed data', as
   expect(await settled(result)).toMatchObject({ status: 'completed', solver: { version: '版' } });
 });
 
+test('returns the exact payload when a long line and CRLF marker span many chunks', async () => {
+  const marker = 'nonce:0:value';
+  const result = runSolverProcess({
+    ...options, executable: options.solver.location, args: [],
+    exit: { frame: 'exit\n', marker: 'nonce:exit' },
+  }, (transport) => transport.exchange('query\n', marker));
+  child.emit('spawn');
+  const payload = '値' + 'a'.repeat(128 * 1024) + marker + '\r\n末尾\r\n';
+  const bytes = Buffer.from(payload + marker + '\r');
+  for (let i = 0; i < bytes.length; i += 4096) {
+    child.stdout.emit('data', bytes.subarray(i, i + 4096));
+  }
+  child.send('\n');
+  await flush();
+  expect(child.input).toStrictEqual(['query\n', 'exit\n']);
+  child.send('nonce:exit\n');
+  child.stdout.emit('end');
+  child.exit();
+  child.close();
+  expect(await settled(result)).toStrictEqual({ ok: true, value: payload });
+});
+
 test('rejects malformed UTF-8 rather than interpreting replacement characters as data', async () => {
   const result = runQueryBatch(options, []);
   child.emit('spawn');

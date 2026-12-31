@@ -113,7 +113,7 @@ async function changeOneByte(path: string) {
 
 test('installs real WASM, reuses it offline and never starts a second process on a broken JS entry', async () => {
   const installed = await setup();
-  expect(installed).toMatchObject({
+  expect(installed, installed.ok ? undefined : JSON.stringify(installed)).toMatchObject({
     ok: true,
     report: { status: 'ready', cache: { directory: cache, action: 'installed' }, smoke: { passed: true } },
   });

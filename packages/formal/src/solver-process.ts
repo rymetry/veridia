@@ -46,23 +46,23 @@ async function waitFor(event: Promise<void>): Promise<void> {
   clearTimeout(timer);
 }
 
-// マーカー行が分割されても、検索し直すのは直前の末尾だけ。UTF-8 は応答が揃ってから復号する。
 function readFrame(marker: string, accept: (text: string) => void) {
   const pattern = new RegExp(`\\n${marker}\\r?\\n`);
-  let markerSuffix = '\n';
-  const parts: Buffer[] = [];
+  const overlap = ('\n' + marker + '\r').length;
+  const initialLineBreak = '\n';
+  let markerSuffix = initialLineBreak;
+  const parts: string[] = [];
   return (chunk: Buffer) => {
     const block = markerSuffix + chunk.toString('latin1');
     const match = pattern.exec(block);
-    parts.push(chunk);
     if (!match) {
-      // mutator-disable-next-line MethodExpression: マーカー未検出の接頭辞を再走査しても一致位置と応答は同じ。
-      markerSuffix = block.slice(-marker.length - 2);
+      parts.push(block.slice(0, -overlap));
+      markerSuffix = block.slice(-overlap);
       return true;
     }
     if (/[^ \r\n\t]/.test(block.slice(match.index + match[0].length))) return false;
-    const bytes = Buffer.concat(parts);
-    const payload = bytes.subarray(0, bytes.length - block.length + match.index + 1);
+    parts.push(block.slice(0, match.index + 1));
+    const payload = Buffer.from(parts.join('').slice(initialLineBreak.length), 'latin1');
     const text = payload.toString('utf8');
     if (!Buffer.from(text).equals(payload)) return false;
     accept(text);
