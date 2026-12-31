@@ -17,14 +17,27 @@
 | **② 中流**（コード実装・内部ロジック検証） | 開発リポジトリ / PR CI（`veridia` 管轄外） | 実装コード内部の単体・結合テスト、PBT / Stateful MBT、コード変異テストの実行と開発フィードバック | TypeScript: `@tanstack/oracles`（`oracleProperty` / `oracle-gaps`）・`Vitest + fast-check`・`@mizchi/mutator` / 他言語: `Hypothesis`・`proptest`・`rapid` 等 |
 | **③ 下流**（システム検証・探索・出荷決裁） | `veridia` Core（実環境ブラックボックス直轄） | 実環境ブラックボックス自動検証、定性・探索的テスト（SBTM チャーター / PROOF / FEW HICCUPPS / ISO 25010 NFR）、Gate 3（異常トリガー発火時のみの動的制御）、Gate 4（`EXIT` 突合・不完全さ受容/Waiver `revisitAt`・証跡封印・ODC 評価・出荷決裁）、Shift-Right 本番/後工程流出還流（`record-escape`） | `IngestAdapter` 取込（`Vitest` JSON 契約 / `Playwright` JSON / `e2e.com --strict-cache`）、SBTM 記録、封印ラン（`qa/runs/RUN-*/`） |
 
-### 一方通行の Shift-Left 引き渡し（Dual-Track 分岐と逆結合禁止）
+### Dual-Track で分ける検証の責務
 
-Gate 2 の承認後、テスト実装は以下の2トラックへ明確に分岐します。
+Gate 2 または一括承認の後、開発層と `veridia` が次の責務を担います。
 
 1. **Track 1（上流 → 中流）**　`veridia emit` で Markdown のブリーフとシナリオ表を渡します。形式化した範囲と代替検証、境界、受容済みの不完全さを示し、必要に応じて `tanstack-oracles` / `fast-check` のコード例を添えます。
 2. **Track 2（上流 → 下流：直轄システム検証導出）**: `veridia` が直接管理するブラックボックス検証（API 契約・Web E2E・Mobile/変動 UI E2E）および SBTM セッションシートを導出します。
 
-**二重管理・逆結合の禁止ルール**:
+### Dual-Emit で共有するケース
+
+承認済みの同じ構造化ケースから、人間向けシナリオと機械向け検証データを導きます。入力・期待値・適用前提・要求との対応を出力別に解釈し直しません。Phase 1 では `emit` 内の `CASE-*` をシナリオ表とブリーフで共有します。違反時にも保存される `proof.json` を開発テストの直接入力にしません。
+
+形式モデルでは Anchor と境界ペアを優先し、残る到達可能な仕様ルールだけに代表点を補います。未導出のルールと理由を示し、代表点の不足だけでは `emit` を止めません。境界導出の `incomplete` では従来どおり出力を止めます。
+
+### Phase 2 の実 API 検証（Track 2）
+
+Vitest で単一の応答と、同じ前提を共有する複数リクエスト間の MR を検証します。検索ではフィクスチャを固定し、全件取得と重複の有無を確認して、OR 検索の ID 集合を各検索の和集合と照合します。包除原理による件数検査と独立した Anchor も併用します。データ変動や全件取得不能は `blocked` とし、適用件数0件を Pass にしません。
+
+Phase 2 の検収では正常系の成功と仕込んだ欠陥の検出を確認し、取込結果と封印した証跡から `CASE-*` を経て要求まで追えるようにします。詳細なスキーマと実装は Phase 2 に決めます。
+
+### 二重管理・逆結合の禁止
+
 - `veridia` は開発リポジトリ側の単体・結合・PBT テストファイルやコードカバレッジ結果へ逆依存・同期管理しません。
 - Gate 4 の出荷判定は「対象別の上流承認（形式対象の証明と非形式対象の代替検証）＋下流の直轄ブラックボックス検証（API 契約 / Playwright / `e2e.com` / SBTM）」で自立完結させます。
 - 承認前の確認とドリフト検査で同じ旧・新 `watchPaths` の和集合を使い、`qa/` と `.veridia/` をコード監視から除外し、人間が仕様への影響を確認します。流出時も該当する検算・監査・再承認を経て再生成します。
@@ -61,7 +74,7 @@ flowchart LR
 
 | パス | 分類 | Git 管理・運用ルール |
 |---|---|---|
-| `qa/project.yaml`, `qa/features/*.yaml`, `qa/exploratory/*.md`, `qa/questions/Q-*.yaml`, `qa/defects/BUG-*.yaml`, `qa/incompleteness/INC-*.yaml`, `qa/decisions/GATE*.yaml` | **Tier 1（人間の判断正本）** | Git 管理。機能単位の凝集ファイル（`features/*.yaml`）と運用イベント単位の1件1ファイル分割（`questions/`, `defects/`, `incompleteness/`, `decisions/`）で競合を減らす。決裁だけでなく根拠も保護する |
+| `qa/project.yaml`, `qa/features/*.yaml`, `qa/exploratory/*.md`, `qa/questions/Q-*.yaml`, `qa/defects/BUG-*.yaml`, `qa/incompleteness/INC-*.yaml`, `qa/decisions/GATE*.yaml` | **Tier 1（人間の判断正本）** | チームでは Git 管理。機能単位の凝集ファイル（`features/*.yaml`）と運用イベント単位の1件1ファイル分割（`questions/`, `defects/`, `incompleteness/`, `decisions/`）で競合を減らす。決裁だけでなく根拠も保護する |
 | `qa/generated/`（`proofs/*.proof.json`, `briefs/*.brief.md`, `specs/*.scenarios.md`） | **Tier 2（機械導出レイヤ）** | ここでの `*` はファイル名の `<featureId>` に対応する（例 `proofs/<featureId>.proof.json`）。 `.gitattributes` で `linguist-generated=true` を指定して PR 差分を自動折りたたみ。**人間・エージェントによる手動編集禁止**。入力・承認・必要な証明・実効ターゲット・生成規則版が同じなら同じ内容を再生成できる |
 | `qa/runs/RUN-*/`（`summary.json`, `run-info.json`, `manifest.sha256`） | **マイルストーン封印ラン** | マイルストーン封印ランのみ Git 記録する（日常の PR CI 結果は CI Artifacts のみ）。大容量の動画・トレース本体は Git に置かず、S3 / R2 / CI Artifacts の外部 URI と SHA-256 のみを記録する |
 | `.gitignore`, `.gitattributes`, `qa/.gitattributes` | **Git の設定** | `veridia init` が、足りない行だけを先頭に足す（後にある利用者の指定が優先される）。キャッシュと一時ファイルを Git から外す行は、ワークスペースより上のディレクトリの指定にかかわらず足す。折りたたみと改行の行は、上のディレクトリが反対の指定をしていれば、足さずに警告する。`qa/.gitattributes` は成果物の生バイトを保護する（`-text`）。監視コードには適用せず、Git 格納時の内容で照合する |
@@ -128,11 +141,12 @@ flowchart TB
    - ソルバ解決優先順位は次の3段階です：`1. OS native z3 (SMT-LIB2)` → `2. workspace z3-solver (WASM)` → `3. ~/.veridia cache`。
 3. **派生 `node:sqlite` キャッシュ**:
    - `.veridia/index.sqlite` は Node.js 標準の `node:sqlite`（本体は WAL、排他用 DB は MEMORY、`busy_timeout` の既定は 5000 ms）で構築する派生検索キャッシュです。
-   - 正本は常に Git 上の `qa/`（Tier 1）であり、SQLite ファイルは gitignore 対象かついつでも再構築可能とします。
+   - 正本は `qa/` の Tier 1 です。非 Git のローカル運用でも SQLite は再構築可能な派生物として扱い、Git 管理時は追跡から除外します。
 4. **`ArtifactStore` 抽象と4層風化防止**:
    - CLI は位置引数の個数を検査して必要な権限だけを渡します。`review` は `ArtifactReader` を使い、正本・派生物・SQLite を更新しません。`decide` の承認時だけ `--review-hash` を必須とし、現在の入力・監査・証明との一致を検査します。
    - Gate 2・一括の `review` は旧・新両パターンと一致パス・内容の識別値を表示し、`reviewHash` に含める。`decide` は承認直前に再照合し、両パターンと識別値を決裁に保存する。コードだけの変更では公開証明を失効させない。
-   - 作業ツリーのコードは Git 属性と `core.autocrlf` を反映した保存形式で、送信・CI のツリーは無変換の blob で比較する。バイナリを含む一律の改行置換は行わない。安全に比較できない場合はハッシュ発行・承認を止め、検査で判定不能とする。
+   - Git 管理下の作業ツリーは Git 属性と `core.autocrlf` を反映した保存形式で、送信・CI のツリーは無変換の blob で比較する。バイナリを含む一律の改行置換は行わない。安全に比較できない場合はハッシュ発行・承認を止め、検査で判定不能とする。
+   - 以前の設計承認がなく初回コミット前（unborn `HEAD`）なら、旧範囲を空として Git 保存形式で初回レビューする。非 Git と確認できた場合は初回のみ旧範囲を空とし、生バイトで比較する。以降は決裁の旧定義を使う。Git 照会失敗は判定不能とし、比較方式が変われば再レビュー・再決裁を求める。
    - 協調する書込は、関連正本・前提決裁・証明の再読込から決裁確定まで共通の排他範囲に置く。単一ファイルの rename だけに頼らない。外部編集は直前に再検査し、検査後の変更は次の鮮度・ドリフト検査で検出する。外部プロセスとの原子性は保証しない。
    - `answer` と `decide`（差し戻しを含む）は呼出側が書込前に発行・保持する `--operation-id <id>` を必須とする。同一 ID・同内容は既確定結果を返し、異内容は拒否する。決裁は一意名で追記。回答は初回のみ未回答を条件とし、再裁定には `--expected-answer-hash <hash>` で直前の回答版を指定する。比較から置換まで排他し、操作 ID・内容と結果の履歴を正本に残す。再送で後続の判断を巻き戻さない。正本確定と SQLite 同期の成否を分け、出力失敗・中断後も同じ ID で復旧する。
    - `review` と `answer` は通常表示・JSON に現在の `answerHash` を示す。旧回答は操作 ID を `null` として導出し、初回再裁定時に旧回答と版を残す。再送時も過去の結果と現在版を区別する。
