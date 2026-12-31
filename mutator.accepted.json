@@ -1,6 +1,6 @@
 {
   "19wt1tsxeva": {
     "reason": "equivalent: 固定版の展開物では走査中に同長の63バイトの候補が並ぶが、最長の相対パスは65バイトの1件だけ。> と >= は同じ公開先を検査し、導入可否と公開・後始末の結果も変わらない。",
-    "where": "packages/formal/src/solver-cache.ts:124:59 a.length > b.length -> a.length >= b.length"
+    "where": "packages/formal/src/solver-cache.ts:126:59 a.length > b.length -> a.length >= b.length"
   }
 }

@@ -402,12 +402,12 @@ async function resolveCachePath(path: string, writing: boolean): Promise<string>
       real = await nodeFileOps.resolve(ancestor);
     } catch (error) {
       if (!(error instanceof Error && 'code' in error &&
-          ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(String(error.code)))) throw error;
+          ['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG'].includes(String(error.code)))) throw error;
       // realpath だけでは未作成のパスとリンク切れを区別できない。
       const kind = await nodeFileOps.kind(ancestor).catch((cause: unknown) => {
-        // 中間のファイルや循環リンクでは子を lstat できない。親に遡って障害箇所を報告する。
+        // 中間のファイル・循環リンク・長さ制限で子を調べられない場合も、親のリンク先を確認する。
         if (cause instanceof Error && 'code' in cause &&
-            (cause.code === 'ENOTDIR' || cause.code === 'ELOOP')) return 'absent';
+            (cause.code === 'ENOTDIR' || cause.code === 'ELOOP' || cause.code === 'ENAMETOOLONG')) return 'absent';
         throw cause;
       });
       if (kind === 'absent') continue;

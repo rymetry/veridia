@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:https';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -98,6 +98,8 @@ export async function installSolver(
   const destination = join(directory, generation);
   try {
     await mkdir(directory, { recursive: true });
+    // 書き込めても一覧を読めないと、次回の探索で公開済みの世代を見つけられない。
+    await readdir(directory);
     await mkdir(staging);
   } catch (error) {
     return failed(staging, error);
