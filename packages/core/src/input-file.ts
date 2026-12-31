@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
 import { isAbsolute, sep } from 'node:path';
 import { execPath } from 'node:process';
+import { promisify } from 'node:util';
 import { OperationError } from './operation-error.ts';
+
+const run = promisify(execFile);
 
 // POSIX では別名であっても、同一プロセスでファイルを開閉すると SQLite の排他が外れる。
 // パスは引数で渡し、プリロードの出力が入力に混ざらないよう環境を引き継がない。
@@ -19,20 +22,17 @@ export async function readInputFile(cwd: string, path: string): Promise<Uint8Arr
   // join や resolve で .. を先に消すと、リンクや存在しないディレクトリを飛ばしてしまう。
   const file = isAbsolute(path) ? path : cwd + sep + path;
   try {
-    const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
-    const options = { encoding: 'buffer', env: {}, maxBuffer: Infinity } as const;
-    execFile(execPath, ['-e', READ, file], options, (error, bytes, stderr) => {
-      if (error) {
-        const code = stderr.toString();
-        reject(code ? Object.assign(new Error(code), { code }) : error);
-      } else {
-        resolve(bytes);
-      }
+    const reading = run(execPath, ['-e', READ, file], {
+      encoding: 'buffer', env: {}, maxBuffer: Infinity,
     });
-    return await promise;
-  } catch (cause) {
-    const missing = cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
-    const message = missing ? '入力ファイルが見つかりません。' : '入力ファイルを読み取れませんでした。';
+    reading.child.stdin?.end();
+    return (await reading).stdout;
+  } catch (error) {
+    const code = error instanceof Error && 'stderr' in error ? String(error.stderr) : undefined;
+    const cause = code ? Object.assign(new Error(code), { code }) : error;
+    const message = code === 'ENOENT'
+      ? '入力ファイルが見つかりません。'
+      : '入力ファイルを読み取れませんでした。';
     throw new OperationError('READ_FAILED', message, {}, { cause });
   }
 }

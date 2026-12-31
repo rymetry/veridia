@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { ChildProcess, execFileSync } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { readInputFile } from '../src/index.ts';
 import { emptyWorkspace, workspaceWith } from './workspace.ts';
 
@@ -11,7 +12,7 @@ test('explicit input preserves binary data and accepts relative and absolute nam
   bytes[0] = 0;
   const root = await workspaceWith({ '入力 data': bytes });
   for (const path of ['入力 data', join(root, '入力 data')]) {
-    expect(bytes.equals(await readInputFile(root, path))).toBe(true);
+    await expect(readInputFile(root, path).then((input) => bytes.equals(input))).resolves.toBe(true);
   }
 });
 
@@ -83,5 +84,43 @@ test.skipIf(process.platform === 'win32').each([
     expect(tryExclusive(path)).toBe('');
   } finally {
     db.close();
+  }
+});
+
+test('a noisy Node preload cannot add bytes to an explicit input', async () => {
+  const root = await workspaceWith({ 'data.json': '2' });
+  vi.stubEnv('NODE_OPTIONS', '--import=data:text/javascript,console.log(1)');
+  try {
+    await expect(readInputFile(root, 'data.json')).resolves.toEqual(Buffer.from('2'));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test('an input path rejected before starting the reader keeps the original cause', async () => {
+  const root = await emptyWorkspace();
+  await expect(readInputFile(root, 'bad\0path')).rejects.toMatchObject({
+    code: 'READ_FAILED', message: '入力ファイルを読み取れませんでした。',
+    cause: { code: 'ERR_INVALID_ARG_VALUE' },
+  });
+});
+
+test('the isolated file reader starts with its input closed', async () => {
+  const root = await workspaceWith({ 'audit.json': '42' });
+  const launches = channel('child_process');
+  const inputs: boolean[] = [];
+  function observe(message: unknown) {
+    if (typeof message !== 'object' || !message || !('process' in message)) return;
+    const child = message.process;
+    if (child instanceof ChildProcess) {
+      child.once('spawn', () => inputs.push(child.stdin?.writableEnded === true));
+    }
+  }
+  launches.subscribe(observe);
+  try {
+    await expect(readInputFile(root, 'audit.json')).resolves.toEqual(Buffer.from('42'));
+    expect(inputs).toEqual([true]);
+  } finally {
+    launches.unsubscribe(observe);
   }
 });

@@ -126,7 +126,7 @@ test('imports in the allow table are accepted', () => {
         "import 'node:crypto';\nimport 'node:path';\nimport './file-ops.ts';",
       'core/src/file-ops.ts': "import 'node:fs/promises';",
       'core/src/git-settings.ts': "import 'node:child_process';",
-      'core/src/input-file.ts': "import 'node:child_process';\nimport 'node:process';",
+      'core/src/input-file.ts': "import 'node:child_process';\nimport 'node:process';\nimport 'node:util';",
       'core/src/sqlite-index.ts':
         "import 'node:child_process';\nimport 'node:fs/promises';\nimport 'node:process';\nimport 'node:timers/promises';\nexport const load = () => import('node:sqlite');",
       'core/src/yaml-parser.ts': "import 'node:util';",
