@@ -1,4 +1,5 @@
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
@@ -229,6 +230,33 @@ test('the bundle exits with 2 for a usage error', async () => {
     stderr: 'USAGE: 使い方: veridia init|check|status [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test.each(['check', 'status'])('the bundle creates and refreshes the index with %s', async (first) => {
+  const cwd = await emptyWorkspace();
+  expect(start(cwd, 'init').status).toBe(0);
+  const path = 'qa/features/banner.yaml';
+  const { DatabaseSync } = await import('node:sqlite');
+  const second = first === 'check' ? 'status' : 'check';
+  for (const [command, title] of [[first, 'old'], [second, 'new']] as const) {
+    const feature = `schemaVersion: 1\nfeatureId: FEAT-banner\ntitle: ${title}\n`;
+    await writeFile(join(cwd, path), feature);
+    const args = command === 'check' ? ['--scope', 'FEAT-banner'] : [];
+    const { status, stdout, stderr } = start(cwd, command, ...args, '--json');
+    expect({ status, stderr }).toEqual({ status: command === 'check' ? 1 : 0, stderr: '' });
+    expect(parseLine(stdout)).toMatchObject({
+      command,
+      data: command === 'check' ? { scope: 'FEAT-banner' } : { features: [{ title }] },
+    });
+    const db = new DatabaseSync(join(cwd, '.veridia/index.sqlite'), { readOnly: true });
+    try {
+      expect(db.prepare('SELECT sha256 FROM files WHERE path=?').get(path)).toEqual({
+        sha256: createHash('sha256').update(feature).digest('hex'),
+      });
+    } finally {
+      db.close();
+    }
+  }
 });
 
 test('the bundle suppresses only the SQLite warning while creating an index', async () => {

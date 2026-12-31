@@ -1,8 +1,8 @@
 import { finished, type Writable } from 'node:stream';
-import { parseArgs, type ParseArgsOptionsType } from 'node:util';
-import { OperationError, type ErrorDetails } from '@veridia/core';
+import { parseArgs } from 'node:util';
+import { openArtifactReader, openArtifactStore, OperationError, type ErrorDetails } from '@veridia/core';
 import { isValidId } from '@veridia/schema';
-import type { CliContext, Command, CommandOptions } from './command.ts';
+import type { CliContext, NamedCommand, OptionDefinitions } from './command.ts';
 import { checkCommand } from './check-command.ts';
 import { completeOutput } from './complete-output.ts';
 import { initCommand } from './init-command.ts';
@@ -13,19 +13,23 @@ export const EXIT_FAILURE = 3;
 
 const JSON_OPTION = { json: { type: 'boolean' } } as const;
 
-type OptionDefinitions = Record<string, { readonly type: ParseArgsOptionsType }>;
-type NamedCommand = {
-  readonly name: string;
-  readonly run: Command;
-  readonly options?: Readonly<OptionDefinitions>;
-};
 type Streams = Pick<CliContext, 'stdout' | 'stderr'>;
 type Request = { readonly json: boolean; readonly command: string | null };
 type Cli = (argv: readonly string[], context: CliContext) => Promise<number>;
 
 const COMMANDS: readonly NamedCommand[] = [
   { name: 'init', run: initCommand },
-  { name: 'check', run: checkCommand, options: { scope: { type: 'string' } } },
+  {
+    name: 'check',
+    access: 'none',
+    options: { scope: { type: 'string' } },
+    prepare(context, { options }) {
+      if (options.scope !== undefined && !isValidId(options.scope, 'feature')) {
+        throw new OperationError('USAGE', '--scope には有効な FEAT-* の ID を指定してください。');
+      }
+      return () => checkCommand(context, options);
+    },
+  },
   { name: 'status', run: statusCommand },
 ];
 
@@ -43,9 +47,9 @@ export function createCli(commands: readonly NamedCommand[]): Cli {
       const candidate = findCommand(commands, argv);
       json = wantsJsonOutput(argv, candidate);
       for (const stream of Object.values(streams)) watches.push(watch(stream, () => {}));
-      const { name, run, options } = selectCommand(commands, argv, candidate.command);
+      const { name, run } = await selectCommand(commands, argv, candidate.command, context);
       command = name;
-      const { exitCode, data, text } = await run(context, options);
+      const { exitCode, data, text } = await run();
       const output = json ? JSON.stringify({ ok: exitCode === 0, command, data }) : text;
       return (await send(streams.stdout, output)) ? exitCode : EXIT_FAILURE;
     } catch (error) {
@@ -117,29 +121,61 @@ function describeFailure(error: unknown, { json, command }: Request): Failure {
   return { code, text: lines.join('\n') };
 }
 
-function selectCommand(
+async function selectCommand(
   commands: readonly NamedCommand[],
   argv: readonly string[],
   command: NamedCommand | undefined,
-): { readonly name: string; readonly run: Command; readonly options: CommandOptions } {
+  context: CliContext,
+) {
   const { positionals, values, tokens } = parseCommandArgs(
     [...argv],
     { ...command?.options, ...JSON_OPTION },
     true,
   );
-  if (!command || positionals.length > 1) {
+  const [name, positional, extra] = positionals;
+  if (
+    !command ||
+    name !== command.name ||
+    extra !== undefined ||
+    (command.positional === undefined && positional !== undefined) ||
+    (command.positional === 'required' && positional === undefined)
+  ) {
     const names = commands.map(({ name }) => name).join('|');
     throw new OperationError('USAGE', `使い方: veridia ${names} [--json]`);
   }
-  if (tokens.filter((token) => token.kind === 'option' && token.name === 'scope').length > 1) {
-    throw new OperationError('USAGE', '--scope は一度だけ指定できます。');
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue;
+    if (seen.has(token.name)) {
+      throw new OperationError('USAGE', `--${token.name} は一度だけ指定できます。`);
+    }
+    seen.add(token.name);
   }
+  for (const [key, option] of Object.entries(command.options ?? {})) {
+    if (option.required && !seen.has(key)) {
+      throw new OperationError('USAGE', `--${key} を指定してください。`);
+    }
+  }
+
   const { json: _json, ...options } = values;
-  const scope = options['scope'];
-  if (scope !== undefined && (typeof scope !== 'string' || !isValidId(scope, 'feature'))) {
-    throw new OperationError('USAGE', '--scope には有効な FEAT-* の ID を指定してください。');
+  const args = { positional, options };
+  switch (command.access) {
+    case undefined:
+      return { name, run: () => command.run(context, options) };
+    case 'none':
+      return { name, run: await command.prepare(context, args) };
+    case 'read': {
+      const run = await command.prepare(context, args);
+      return { name, run: async () => run(await openArtifactReader(context.cwd)) };
+    }
+    case 'write': {
+      const run = await command.prepare(context, args);
+      return {
+        name,
+        run: async () => run(await openArtifactStore(context.cwd, command.directories)),
+      };
+    }
   }
-  return { name: command.name, run: command.run, options };
 }
 
 function parseCommandArgs(args: string[], options: OptionDefinitions, strict: boolean) {
