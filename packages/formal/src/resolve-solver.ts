@@ -30,15 +30,39 @@ function isMissing(error: unknown): boolean {
   return isObject(error) && error.code === 'ENOENT';
 }
 
+const PATH_ERRORS = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'];
+const PACKAGE_ERRORS = [...PATH_ERRORS, 'ENAMETOOLONG', 'ERR_FS_FILE_TOO_LARGE', 'ERR_STRING_TOO_LONG'];
+
+function hasErrorCode(error: unknown, codes: readonly string[]): boolean {
+  return isObject(error) && codes.includes(String(error.code));
+}
+
+class InvalidCandidate extends Error {}
+
+async function readMetadata(path: string): Promise<unknown> {
+  // readFile の文字列連結で生じるコードなしの RangeError と区別できるよう、Buffer から一度に復号する。
+  const text = (await readFile(path)).toString('utf8');
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new InvalidCandidate(String(error));
+    throw error;
+  }
+}
+
+function unusableReason(error: unknown): string {
+  // 候補の欠落・破損と、探索自体ができなかった障害を区別する。
+  if (error instanceof InvalidCandidate || hasErrorCode(error, PACKAGE_ERRORS)) return String(error);
+  throw error;
+}
+
 async function executable(path: string): Promise<boolean> {
   try {
     if (!(await stat(path)).isFile()) return false;
     if (platform !== 'win32') await access(path, constants.X_OK);
     return true;
   } catch (error) {
-    if (isObject(error) && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(String(error.code))) {
-      return false;
-    }
+    if (hasErrorCode(error, PATH_ERRORS)) return false;
     throw error;
   }
 }
@@ -46,7 +70,7 @@ async function executable(path: string): Promise<boolean> {
 async function containedFile(root: string, path: string): Promise<string> {
   const physical = await realpath(path);
   if (!inPackage(root, physical, platform) || !(await stat(physical)).isFile()) {
-    throw new Error('パッケージ内の通常ファイルが必要です。');
+    throw new InvalidCandidate('パッケージ内の通常ファイルが必要です。');
   }
   return physical;
 }
@@ -54,16 +78,16 @@ async function containedFile(root: string, path: string): Promise<string> {
 async function workspaceSolver(root: string): Promise<SolverCandidateInfo> {
   const directory = await realpath(root);
   const manifest = await containedFile(directory, join(directory, 'package.json'));
-  const pkg: unknown = JSON.parse(await readFile(manifest, 'utf8'));
+  const pkg = await readMetadata(manifest);
   if (!isObject(pkg) || pkg.name !== 'z3-solver' ||
       typeof pkg.version !== 'string' || !pkg.version.trim() ||
-      typeof pkg.main !== 'string' || !/\.[cm]?js$/.test(pkg.main)) {
-    throw new Error('z3-solver の package.json が不正です。');
+      typeof pkg.main !== 'string' || pkg.main.includes('\0') || !/\.[cm]?js$/.test(pkg.main)) {
+    throw new InvalidCandidate('z3-solver の package.json が不正です。');
   }
   const location = await containedFile(directory, join(directory, pkg.main));
   const siblings = await readdir(dirname(location), { withFileTypes: true });
   if (!siblings.some((entry) => entry.isFile() && entry.name.endsWith('.wasm'))) {
-    throw new Error('z3-solver の WASM が見つかりません。');
+    throw new InvalidCandidate('z3-solver の WASM が見つかりません。');
   }
   return {
     kind: 'wasm', stage: 'workspace', source: 'workspace', location,
@@ -92,14 +116,14 @@ function isGeneration(value: unknown): value is SolverGeneration {
 export async function verifyStage3Generation(directory: string): Promise<SolverCandidateInfo> {
   const ready = join(directory, 'ready.json');
   if (!(await lstat(directory)).isDirectory() || !(await lstat(ready)).isFile()) {
-    throw new Error('ソルバ世代のディレクトリまたは ready.json が不正です。');
+    throw new InvalidCandidate('ソルバ世代のディレクトリまたは ready.json が不正です。');
   }
-  const generation: unknown = JSON.parse(await readFile(ready, 'utf8'));
+  const generation = await readMetadata(ready);
   if (!isGeneration(generation)) {
-    throw new Error('ソルバ世代の情報の形式または版が不正です。');
+    throw new InvalidCandidate('ソルバ世代の情報の形式または版が不正です。');
   }
   if (treeSha256(generation.files) !== PINNED_STAGE3_TREE_SHA256) {
-    throw new Error('ソルバ世代の情報が固定版に一致しません。');
+    throw new InvalidCandidate('ソルバ世代の情報が固定版に一致しません。');
   }
   const root = await realpath(directory);
   const { files } = generation;
@@ -113,11 +137,11 @@ export async function verifyStage3Generation(directory: string): Promise<SolverC
     }
     if (!status.isFile() || !missing.delete(path) ||
         sha256(await readFile(await containedFile(root, absolute))) !== files[path]) {
-      throw new Error('ソルバ世代の展開内容が固定版に一致しません。');
+      throw new InvalidCandidate('ソルバ世代の展開内容が固定版に一致しません。');
     }
   }
   await visit('node_modules');
-  if (missing.size) throw new Error('ソルバ世代のファイルが不足しています。');
+  if (missing.size) throw new InvalidCandidate('ソルバ世代のファイルが不足しています。');
   return cacheCandidate(directory);
 }
 
@@ -155,7 +179,7 @@ export async function resolveSolver(cwd: string, config: SolverConfig): Promise<
       });
       if (exists) return selected(await workspaceSolver(location));
     } catch (error) {
-      attempts.push({ ...workspace, status: 'unusable', location, reason: String(error) });
+      attempts.push({ ...workspace, status: 'unusable', location, reason: unusableReason(error) });
       break;
     }
   }
@@ -175,12 +199,12 @@ export async function resolveSolver(cwd: string, config: SolverConfig): Promise<
         try {
           return selected(await verifyStage3Generation(location));
         } catch (error) {
-          attempts.push({ ...cache, status: 'unusable', location, reason: String(error) });
+          attempts.push({ ...cache, status: 'unusable', location, reason: unusableReason(error) });
         }
       }
     } catch (error) {
       if (!isMissing(error)) {
-        attempts.push({ ...cache, status: 'unusable', location: directory, reason: String(error) });
+        attempts.push({ ...cache, status: 'unusable', location: directory, reason: unusableReason(error) });
       }
     }
   }

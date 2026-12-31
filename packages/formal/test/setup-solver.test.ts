@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
@@ -7,6 +7,10 @@ import { runQueryBatch } from '../src/runner.ts';
 import { installSolver } from '../src/solver-cache.ts';
 import type { SolverCandidateInfo, SolverEnvironment } from '../src/types.ts';
 
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, lstat: vi.fn(fs.lstat), readdir: vi.fn(fs.readdir) };
+});
 vi.mock('../src/runner.ts', () => ({ runQueryBatch: vi.fn() }));
 vi.mock('../src/solver-cache.ts', () => ({ installSolver: vi.fn() }));
 const batch = vi.mocked(runQueryBatch);
@@ -58,6 +62,18 @@ test('propagates a workspace conflict before starting installation', async () =>
   await expect(setup({ VERIDIA_CACHE_DIR: cache })).rejects.toBe(failure);
   expect(beforeCacheWrite).toHaveBeenCalledExactlyOnceWith(cache);
   expect(install).not.toHaveBeenCalled();
+});
+
+test.each(['workspace', 'cache'])('does not install or report absence when %s lookup fails', async (stage) => {
+  const cause = Object.assign(new Error('disk'), { code: 'EIO' });
+  for (const flag of ['0', '1']) {
+    if (stage === 'workspace') vi.mocked(lstat).mockRejectedValueOnce(cause);
+    else vi.mocked(readdir).mockRejectedValueOnce(cause);
+    await expect(setup({ VERIDIA_CACHE_DIR: cache, VERIDIA_SOLVER_INSTALL: flag })).rejects.toBe(cause);
+  }
+  expect(beforeCacheWrite).not.toHaveBeenCalled();
+  expect(install).not.toHaveBeenCalled();
+  expect(batch).not.toHaveBeenCalled();
 });
 
 const failureCases = [

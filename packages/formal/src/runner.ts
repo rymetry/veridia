@@ -72,20 +72,25 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
     const solver = Object.freeze({ ...options.solver, version });
     verified = solver;
     let index = 0;
-    let pending: Promise<unknown> | undefined;
+    let pending = false;
     let unknown = false;
 
-    function available() {
-      transport.check();
-      if (pending) throw new Error('前のソルバ操作が終わるまで待ってください。');
-    }
-
-    function track<T>(operation: Promise<T>) {
-      pending = operation;
-      const release = () => { pending = undefined; };
-      // 並行呼び出しの同期例外で先行操作を await できなくても、回収時の拒否を未処理にしない。
-      void operation.then(release, release);
-      return operation;
+    function sequential<A, T>(start: (argument: A) => Promise<T>) {
+      return (argument: A) => {
+        transport.check();
+        if (pending) throw new Error('前のソルバ操作が終わるまで待ってください。');
+        // 引数の読み取り中にも getter や Proxy から同じセッションに再入できる。
+        pending = true;
+        const release = () => { pending = false; };
+        try {
+          const operation = start(argument);
+          void operation.then(release, release);
+          return operation;
+        } catch (error) {
+          release();
+          throw error;
+        }
+      };
     }
 
     function step(smt: string, reset: boolean, marker: string) {
@@ -94,11 +99,10 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
 
     const value = await fn({
       solver,
-      query(query) {
-        available();
+      query: sequential((query: SmtQuery) => {
         const prefix = `${nonce}:${index++}`;
         let operation = '入力検証';
-        const answer = executeQuery(query, (smt, reset, suffix) => {
+        return executeQuery(query, (smt, reset, suffix) => {
           operation = QUERY_OPERATIONS[suffix];
           return step(smt, reset, `${prefix}:${suffix}`);
         })
@@ -111,20 +115,18 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
             if (error instanceof ProtocolError) return transport.fail('protocol_error', `[${operation}] ${error.message}`);
             throw error;
           });
-        return track(answer);
-      },
-      checkpoint(value) {
-        available();
+      }),
+      checkpoint: sequential((value: TCommitted) => {
         if (committed) throw new Error('検算結果はすでに確定しています。');
         if (unknown) throw new Error('判定不能の検算結果を確定できません。');
         const snapshot = cloneSnapshot(value);
-        return track(step('', false, `${nonce}:checkpoint`).then((text) => {
+        return step('', false, `${nonce}:checkpoint`).then((text) => {
           if (/[^ \r\n\t]/.test(text)) transport.fail('protocol_error', 'チェックポイントの応答が空ではありません。');
           transport.check();
           committed = Object.freeze({ value: snapshot });
           return snapshot;
-        }));
-      },
+        });
+      }),
     });
     if (pending) throw new Error('ソルバ操作の完了前にセッションを終了できません。');
     return { value, solver };

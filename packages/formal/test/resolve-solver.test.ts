@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, parse } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -8,7 +8,10 @@ import type { SolverEnvironment } from '../src/types.ts';
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
-  return { ...fs, stat: vi.fn(fs.stat), lstat: vi.fn(fs.lstat), readdir: vi.fn(fs.readdir) };
+  return {
+    ...fs, stat: vi.fn(fs.stat), lstat: vi.fn(fs.lstat), readdir: vi.fn(fs.readdir),
+    readFile: vi.fn(fs.readFile), realpath: vi.fn(fs.realpath),
+  };
 });
 const os = vi.hoisted(() => ({ platform: process.platform }));
 vi.mock('node:process', async (original) => ({
@@ -39,6 +42,8 @@ afterEach(() => {
   vi.mocked(stat).mockReset();
   vi.mocked(lstat).mockReset();
   vi.mocked(readdir).mockReset();
+  vi.mocked(readFile).mockReset();
+  vi.mocked(realpath).mockReset();
 });
 
 function resolve(env: SolverEnvironment = {}) {
@@ -64,20 +69,20 @@ test('stops the workspace search after a miss at the filesystem root', async () 
   });
 });
 
-test('reports unreadable search locations and does not select a higher workspace', async () => {
+test.each(['EACCES', 'ENAMETOOLONG'])('stops at an unreadable workspace on %s', async (code) => {
   await workspace();
-  vi.mocked(lstat).mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
-  vi.mocked(readdir).mockRejectedValueOnce(Object.assign(new Error('EIO'), { code: 'EIO' }));
-  expect(await resolve()).toStrictEqual({
+  vi.mocked(lstat).mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+  vi.mocked(readdir).mockRejectedValueOnce(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+  await expect(resolve()).resolves.toStrictEqual({
     ok: true, solver: null, attempts: [
       noNative,
       {
         stage: 'workspace', source: 'workspace', status: 'unusable',
-        location: join(cwd, 'node_modules', 'z3-solver'), reason: 'Error: EACCES',
+        location: join(cwd, 'node_modules', 'z3-solver'), reason: 'Error: ' + code,
       },
       {
         stage: 'cache', source: 'cache-wasm', status: 'unusable',
-        location: join(cache, 'solver', 'generations'), reason: 'Error: EIO',
+        location: join(cache, 'solver', 'generations'), reason: 'Error: EPERM',
       },
     ],
   });
@@ -99,7 +104,7 @@ test('checks only published generation names in descending order and rejects lin
   vi.mocked(entries).mockResolvedValueOnce([
     higher, prefix + 'x' + uuid, lower + '.tmp', 'v4.15.3-416a479e4bd1-' + uuid, lower,
   ]);
-  expect(await resolve()).toStrictEqual({
+  await expect(resolve()).resolves.toStrictEqual({
     ok: true, solver: null,
     attempts: [noNative, noWorkspace, ...[higher, lower].map((name) => ({
       stage: 'cache', source: 'cache-wasm', status: 'unusable',
@@ -208,6 +213,7 @@ test.each([
   ['numeric version', JSON.stringify({ ...pkg, version: 42 }), 'package.json'],
   ['missing entry', JSON.stringify({ ...pkg, main: 'absent.js' }), 'ENOENT'],
   ['missing main', JSON.stringify({ ...pkg, main: undefined }), 'package.json'],
+  ['invalid entry path', JSON.stringify({ ...pkg, main: 'a\0b.js' }), 'package.json'],
   ['non-JS entry', JSON.stringify({ ...pkg, main: 'build/z3-built.wasm' }), 'package.json'],
   ['outside entry', JSON.stringify({ ...pkg, main: '../../foreign.js' }), 'パッケージ内'],
   ['directory entry', JSON.stringify({ ...pkg, main: 'build/folder.js' }), '通常ファイル'],
@@ -226,7 +232,7 @@ test.each([
   if (kind === 'linked directory') await symlink(root, join(directory, 'linked'), 'junction');
   if (kind === 'missing wasm' || kind === 'directory wasm') await rm(wasm);
   if (kind === 'directory wasm') await mkdir(wasm);
-  expect(await resolve()).toStrictEqual({
+  await expect(resolve()).resolves.toStrictEqual({
     ok: true, solver: null, attempts: [
       noNative,
       { stage: 'workspace', source: 'workspace', status: 'unusable', location: directory, reason: expect.stringContaining(reason) },
@@ -253,7 +259,9 @@ test.each(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'])(
   },
 );
 
-test.each([Object.assign(new Error('disk'), { code: 'EIO' }), { code: 'EMFILE' }, new Error('stat'), null])(
+test.each([
+  Object.assign(new Error('disk'), { code: 'EIO' }), { code: 'EMFILE' }, { code: 'ENAMETOOLONG' }, new Error('stat'), null,
+])(
   'propagates an unexpected native lookup failure: %j', async (error) => {
     for (const env of [{ PATH: root }, { VERIDIA_Z3_PATH: process.execPath }]) {
       vi.mocked(stat).mockRejectedValueOnce(error);
@@ -285,13 +293,84 @@ test('continues only a workspace search on ENOTDIR and still reports a broken ca
   });
 });
 
-test('does not misclassify an unexpected workspace failure as a missing package', async () => {
+test.each([null, new SyntaxError('filesystem'), { code: 'EMFILE' }])(
+  'propagates unexpected workspace lookup failures: %j', async (cause) => {
+    await workspace();
+    vi.mocked(lstat).mockRejectedValueOnce(cause);
+    await expect(resolve()).rejects.toBe(cause);
+  },
+);
+
+test.each([
+  ['workspace', 'EIO'], ['cache', 'EIO'],
+  ['workspace', 'ERR_FS_FILE_TOO_LARGE'], ['cache', 'ERR_FS_FILE_TOO_LARGE'],
+  ['workspace', 'ERR_STRING_TOO_LONG'], ['cache', 'ERR_STRING_TOO_LONG'],
+] as const)('classifies %s metadata read errors: %s', async (stage, code) => {
+  if (stage === 'workspace') await workspace();
+  else {
+    const name = 'v4.15.4-416a479e4bd1-12345678-1234-4000-8000-123456789abc';
+    const generation = join(cache, 'solver', 'generations', name);
+    await mkdir(generation, { recursive: true });
+    await writeFile(join(generation, 'ready.json'), '{}');
+  }
+  const cause = Object.assign(new Error(code), { code });
+  if (code === 'ERR_STRING_TOO_LONG') {
+    // 実際に数百 MiB を割り当てず、Node の読み取り方法による例外の違いを再現する。
+    vi.mocked(readFile).mockImplementationOnce(async (_path, options) => {
+      if (typeof options === 'string' || options?.encoding) throw new RangeError('Invalid string length');
+      return Object.assign(Buffer.alloc(0), { toString() { throw cause; } });
+    });
+  } else {
+    vi.mocked(readFile).mockRejectedValueOnce(cause);
+  }
+  if (code === 'EIO') {
+    await expect(resolve()).rejects.toBe(cause);
+  } else {
+    const rejected = { stage, status: 'unusable', reason: expect.stringContaining(code) };
+    await expect(resolve()).resolves.toMatchObject({
+      solver: null,
+      attempts: stage === 'workspace' ? [noNative, rejected, noCache] : [noNative, noWorkspace, rejected],
+    });
+  }
+});
+
+test('does not label a decoder failure as corrupt solver metadata', async () => {
   await workspace();
-  vi.mocked(lstat).mockRejectedValueOnce(null);
-  await expect(resolve()).resolves.toStrictEqual({
-    ok: true, solver: null, attempts: [noNative, {
-      stage: 'workspace', source: 'workspace', status: 'unusable',
-      location: join(cwd, 'node_modules', 'z3-solver'), reason: 'null',
-    }, noCache],
+  const cause = new RangeError('Invalid string length');
+  vi.mocked(readFile).mockRejectedValueOnce(cause);
+  await expect(resolve()).rejects.toBe(cause);
+  const parse = JSON.parse;
+  const metadata = JSON.stringify(pkg);
+  const decoder = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+    if (text === metadata) throw cause;
+    return parse(text, reviver);
   });
+  try {
+    await expect(resolve()).rejects.toBe(cause);
+  } finally {
+    decoder.mockRestore();
+  }
+});
+
+test.each([
+  ['', 'ENAMETOOLONG'], ['package.json', 'ENAMETOOLONG'], [pkg.main, 'ENAMETOOLONG'],
+  [pkg.main, 'EIO'], [pkg.main, null],
+] as const)('classifies a workspace path failure (%s, %s)', async (file, code) => {
+  await workspace();
+  const cause = code && Object.assign(new Error(code), { code });
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const inspect: (path: string) => Promise<string> = realpath;
+  vi.mocked(inspect).mockImplementation(async (path) => {
+    if (path === join(directory, file)) throw cause;
+    return fs.realpath(path);
+  });
+  if (code === 'ENAMETOOLONG') {
+    await expect(resolve()).resolves.toMatchObject({
+      solver: null, attempts: [
+        noNative, { stage: 'workspace', status: 'unusable', reason: expect.stringContaining(code) }, noCache,
+      ],
+    });
+  } else {
+    await expect(resolve()).rejects.toBe(cause);
+  }
 });

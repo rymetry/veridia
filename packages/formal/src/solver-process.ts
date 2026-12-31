@@ -40,9 +40,9 @@ type State<T> =
   | { kind: 'reaping' }
   | { kind: 'settled' };
 
-async function waitFor(event: Promise<void>): Promise<void> {
+async function waitFor(event: Promise<void>, remaining: number): Promise<void> {
   const elapsed = Promise.withResolvers<void>();
-  const timer = setTimeout(elapsed.resolve, 250);
+  const timer = setTimeout(elapsed.resolve, Math.max(0, Math.ceil(remaining)));
   await Promise.race([event, elapsed.promise]);
   clearTimeout(timer);
 }
@@ -74,6 +74,7 @@ function readFrame(marker: string, accept: (text: string) => void) {
 export async function runSolverProcess<T>(
   options: ProcessOptions,
   interact: (transport: Transport) => Promise<T>,
+  recovery = { closeMs: 250, totalMs: 2_000 },
 ): Promise<ProcessResult<T>> {
   const env = buildChildEnv(options.env, options.tempDir, platform);
   const deadline = performance.now() + options.timeoutMs;
@@ -89,6 +90,9 @@ export async function runSolverProcess<T>(
     };
   }
 
+  // 既定の3パイプは一緒に初期化される。EMFILE / ENFILE では Node が生成前に
+  // 戻り、次の tick で子プロセス本体にだけ起動エラーを通知する。
+  const hasPipes = Boolean(child.stdin);
   const result = Promise.withResolvers<ProcessResult<T>>();
   const closed = Promise.withResolvers<void>();
   const exited = Promise.withResolvers<void>();
@@ -106,7 +110,7 @@ export async function runSolverProcess<T>(
   const timer = setTimeout(() => fail('solver_timeout'), Math.ceil(remaining));
 
   function alive() {
-    return !confirmed && child.exitCode === null && child.signalCode === null;
+    return !confirmed && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
   }
 
   function dispose() {
@@ -114,14 +118,16 @@ export async function runSolverProcess<T>(
     clearTimeout(timer);
     clearTimeout(grace);
     child.off('spawn', start).off('exit', onExit).off('close', onClose);
-    child.stdout.off('data', onOutput).off('end', onEnd);
-    child.stderr.off('data', onDiagnostic);
     // 破棄したパイプや回収できなかった子からも遅れて error が届く。
     const ignore = () => {};
     child.off('error', onError).on('error', ignore);
-    child.stdin.off('error', onInputError).on('error', ignore);
-    child.stdout.off('error', onReadError).on('error', ignore);
-    child.stderr.off('error', onReadError).on('error', ignore);
+    if (hasPipes) {
+      child.stdout.off('data', onOutput).off('end', onEnd);
+      child.stderr.off('data', onDiagnostic);
+      child.stdin.off('error', onInputError).on('error', ignore);
+      child.stdout.off('error', onReadError).on('error', ignore);
+      child.stderr.off('error', onReadError).on('error', ignore);
+    }
   }
 
   function fail(first: Failure | { cause: unknown }, detail?: string) {
@@ -134,12 +140,21 @@ export async function runSolverProcess<T>(
   }
 
   async function recover(first: Failure | { cause: unknown }, shutdown: boolean, detail?: string) {
+    const started = performance.now();
     if (alive()) child.kill('SIGKILL');
-    await waitFor(closed.promise);
-    child.stdin.destroy();
-    child.stdout.destroy();
-    child.stderr.destroy();
-    await waitFor(exited.promise);
+    await waitFor(closed.promise, recovery.closeMs - (performance.now() - started));
+    if (hasPipes) {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }
+    confirmFromStatus();
+    if (!confirmed) {
+      // 第1段階の遅れは残り時間から引く。打ち切りより前に届いた終了通知は有効。
+      const elapsed = Math.max(recovery.closeMs, performance.now() - started);
+      await waitFor(exited.promise, recovery.totalMs - elapsed);
+      confirmFromStatus();
+    }
     dispose();
     if (!confirmed) child.unref();
     if (typeof first === 'object') {
@@ -175,9 +190,21 @@ export async function runSolverProcess<T>(
     if (state.kind !== 'shutdown' || !state.acknowledged) fail('premature_exit');
   }
 
-  function onExit(code: number | null, by: string | null) {
+  // exit の通知前に終了状態が見える場合もある。正常完了には引き続き exit を要求する。
+  function confirmFromStatus() {
+    if (confirmed) return;
+    exitCode = child.exitCode;
+    signal = child.signalCode;
+    confirmed = exitCode !== null || signal !== null;
+  }
+
+  function confirmTermination() {
     confirmed = true;
     exited.resolve();
+  }
+
+  function onExit(code: number | null, by: string | null) {
+    confirmTermination();
     exitCode = code;
     signal = by;
     clearTimeout(grace);
@@ -200,8 +227,7 @@ export async function runSolverProcess<T>(
 
   function onError() {
     if (child.pid === undefined) {
-      confirmed = true;
-      exited.resolve();
+      confirmTermination();
       fail('spawn_failed');
     } else {
       fail('premature_exit');
@@ -259,9 +285,11 @@ export async function runSolverProcess<T>(
   }
 
   child.on('error', onError).once('exit', onExit).once('close', onClose);
-  child.stdin.on('error', onInputError);
-  child.stdout.on('error', onReadError).on('data', onOutput).once('end', onEnd);
-  child.stderr.on('error', onReadError).on('data', onDiagnostic);
-  child.once('spawn', start);
+  if (hasPipes) {
+    child.stdin.on('error', onInputError);
+    child.stdout.on('error', onReadError).on('data', onOutput).once('end', onEnd);
+    child.stderr.on('error', onReadError).on('data', onDiagnostic);
+    child.once('spawn', start);
+  }
   return result.promise;
 }

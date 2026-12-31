@@ -317,7 +317,7 @@ test.each(['timeout', 'protocol_error'])('discards snapshots on unconfirmed %s a
   expect(child.stdin.destroy).toHaveBeenCalledOnce();
   expect(child.stdout.destroy).toHaveBeenCalledOnce();
   expect(child.stderr.destroy).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(249);
+  await vi.advanceTimersByTimeAsync(1_749);
   expect(child.unref).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(child.unref).toHaveBeenCalledOnce();
@@ -355,7 +355,7 @@ test('accepts an exit during the second recovery interval and preserves the firs
   const result = runQueryBatch(options, []);
   await vi.advanceTimersByTimeAsync(options.timeoutMs);
   emitError(child.stderr, 'late');
-  await vi.advanceTimersByTimeAsync(499);
+  await vi.advanceTimersByTimeAsync(1_999);
   child.exit(null, 'SIGKILL');
   await flush();
   expect(await settled(result)).toMatchObject({
@@ -372,7 +372,7 @@ test.each([false, true])('cleans up a thrown callback, confirmed=%s', async (con
   const rejected = result.catch((error: unknown) => error);
   await child.greet();
   expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-  await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(2_000);
   const error = await settled(rejected);
   if (confirmed) expect(error).toBe(cause);
   else expect(error).toMatchObject({ cause, message: expect.stringMatching(/終了/) });
@@ -644,7 +644,7 @@ test.each(['handshake', 'before_checkpoint', 'shutdown'])(
     const result = runQueryBatch({ ...options, timeoutMs: 50 }, [query]);
     if (phase !== 'handshake') await child.greet();
     if (phase === 'shutdown') await child.reply('check', 'sat\n');
-    await vi.advanceTimersByTimeAsync(550);
+    await vi.advanceTimersByTimeAsync(2_050);
     expect(await settled(result)).toStrictEqual({
       status: 'solver_error', reason: 'termination_unconfirmed', phase, timeoutMs: 50,
       signal: null, exitCode: null, message: expect.stringContaining('solver_timeout'),
@@ -675,18 +675,19 @@ test('requires EOF even with both the final marker and a clean exit', async () =
   });
 });
 
-test('requires an exit event after close to confirm a shutdown', async () => {
+test('requires exit for success but accepts exitCode for recovery after close', async () => {
   const result = runQueryBatch(options, []);
   await child.greet();
   await child.reply('exit');
   child.stdout.emit('end');
   child.exitCode = 0;
   child.close();
-  await vi.advanceTimersByTimeAsync(250);
   expect(await settled(result)).toMatchObject({
-    status: 'solver_error', reason: 'termination_unconfirmed', phase: 'shutdown',
+    status: 'solver_error', reason: 'premature_exit', phase: 'shutdown', exitCode: 0,
   });
   expect(child.kill).not.toHaveBeenCalled();
+  expect(child.unref).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test.each(['exitCode', 'signalCode'] as const)(
@@ -846,7 +847,7 @@ test('removes the grace timer when an unconfirmed shutdown must be abandoned', a
   const result = runQueryBatch(options, []);
   await child.greet();
   child.stdout.emit('end');
-  await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', reason: 'termination_unconfirmed', phase: 'shutdown',
   });
@@ -858,12 +859,12 @@ test('a late callback cannot trigger a second recovery of an unconfirmed process
   child.kill.mockReturnValue(false);
   const result = runWithSolverSession(options, () => pause.promise);
   await child.greet();
-  await vi.advanceTimersByTimeAsync(options.timeoutMs + 500);
+  await vi.advanceTimersByTimeAsync(options.timeoutMs + 2_000);
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', reason: 'termination_unconfirmed', phase: 'before_checkpoint',
   });
   pause.resolve();
-  await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
   expect(child.unref).toHaveBeenCalledOnce();
   expect(child.input).toStrictEqual([]);
@@ -963,4 +964,183 @@ test.each([
     message: expect.stringContaining(operation),
   });
   expect(JSON.stringify(outcome)).not.toContain('private-');
+});
+
+test.each([570, 2_001])('keeps a snapshot when exit wins the recovery timer after %i ms', async (elapsed) => {
+  child.kill.mockReturnValue(false);
+  const result = runWithSolverSession<QueryAnswer, number>(options, async (session) => {
+    await session.checkpoint(7);
+    return session.query(query);
+  });
+  await child.greet();
+  await child.reply('checkpoint');
+  await child.reply('check', 'unsupported\n');
+  await vi.advanceTimersByTimeAsync(250);
+  clock.delay = elapsed - 250;
+  // タイマーが遅れている間に届く終了通知だけでも回収を確認できる。
+  child.emit('exit', null, 'SIGKILL');
+  expect(await settled(result)).toMatchObject({
+    status: 'solver_error', phase: 'after_checkpoint', reason: 'protocol_error',
+    committed: { value: 7 }, signal: 'SIGKILL',
+  });
+  expect(child.unref).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each(['exitCode', 'signalCode'] as const)('checks %s again at the recovery cutoff', async (property) => {
+  child.kill.mockReturnValue(false);
+  const result = runWithSolverSession<QueryAnswer, number>(options, async (session) => {
+    await session.checkpoint(7);
+    return session.query(query);
+  });
+  await child.greet();
+  await child.reply('checkpoint');
+  await child.reply('check', 'unsupported\n');
+  await vi.advanceTimersByTimeAsync(1_999);
+  if (property === 'exitCode') child.exitCode = 0;
+  else child.signalCode = 'SIGKILL';
+  clock.delay = 430;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await settled(result)).toMatchObject({
+    status: 'solver_error', phase: 'after_checkpoint', reason: 'protocol_error',
+    committed: { value: 7 }, exitCode: child.exitCode, signal: child.signalCode,
+  });
+  expect(child.unref).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('accepts a pidless error before a delayed recovery timer fires', async () => {
+  child.pid = undefined;
+  const result = runQueryBatch(options, []);
+  await vi.advanceTimersByTimeAsync(options.timeoutMs + 250);
+  clock.delay = 1_800;
+  emitError(child, 'ENOENT');
+  expect(await settled(result)).toMatchObject({
+    status: 'solver_timeout', phase: 'handshake', timeoutMs: options.timeoutMs,
+  });
+  expect(child.kill).not.toHaveBeenCalled();
+  expect(child.unref).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([false, true])('supports short internal recovery limits with early close=%s', async (early) => {
+  child.kill.mockReturnValue(false);
+  const result = runSolverProcess({
+    ...options, executable: options.solver.location, args: [],
+    exit: { frame: 'exit\n', marker: 'stop' },
+  }, async () => 1, { closeMs: 3, totalMs: 11 });
+  child.emit('spawn');
+  await flush();
+  child.stdout.emit('end');
+  if (early) child.close();
+  else {
+    await vi.advanceTimersByTimeAsync(2);
+    expect(child.stdin.destroy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  await flush();
+  expect(child.stdin.destroy).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(7);
+  expect(child.unref).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await settled(result)).toMatchObject({ failure: 'premature_exit', shutdown: true, confirmed: false });
+  expect(child.unref).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('deducts kill time and a delayed close timer from the total recovery budget', async () => {
+  child.kill.mockImplementation(() => {
+    clock.delay += 60;
+    return false;
+  });
+  const result = runQueryBatch(options, []);
+  await child.greet();
+  child.stdout.emit('end');
+  await vi.advanceTimersByTimeAsync(189);
+  expect(child.stdout.destroy).not.toHaveBeenCalled();
+  clock.delay += 180;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(child.stdout.destroy).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1_569);
+  expect(child.unref).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await settled(result)).toMatchObject({ reason: 'termination_unconfirmed' });
+  expect(child.unref).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('schedules the cutoff immediately when the close timer used the whole budget', async () => {
+  child.kill.mockReturnValue(false);
+  const result = runQueryBatch(options, []);
+  child.stdout.emit('end');
+  clock.delay = 1_800;
+  await vi.advanceTimersByTimeAsync(251);
+  expect(await settled(result)).toMatchObject({ reason: 'termination_unconfirmed' });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('keeps an exit confirmed before recovery when pipe cleanup is delayed', async () => {
+  const result = runQueryBatch(options, [query]);
+  await child.greet();
+  child.exit(1);
+  clock.delay = 2_050;
+  child.close();
+  expect(await settled(result)).toMatchObject({ reason: 'premature_exit', exitCode: 1 });
+  expect(child.unref).not.toHaveBeenCalled();
+});
+
+test.each(['EMFILE', 'ENFILE'])('settles a spawn error %s without standard streams', async (code) => {
+  const failed = Object.assign(new EventEmitter(), {
+    pid: undefined, exitCode: null, signalCode: null, kill: vi.fn(), unref: vi.fn(),
+  });
+  spawn.mockReturnValueOnce(failed);
+  const interaction = vi.fn();
+  const result = runSolverProcess({
+    ...options, executable: options.solver.location, args: ['-in', '-smt2'],
+    exit: { frame: '(exit)\n', marker: 'stop' },
+  }, interaction);
+  queueMicrotask(() => {
+    failed.emit('error', Object.assign(new Error(code), { code }));
+    failed.emit('close', -1, null);
+  });
+  expect(await settled(result)).toMatchObject({ ok: false, failure: 'spawn_failed', confirmed: true });
+  expect(interaction).not.toHaveBeenCalled();
+  expect(failed.kill).not.toHaveBeenCalled();
+  expect(failed.unref).not.toHaveBeenCalled();
+  expect(failed.listenerCount('close')).toBe(0);
+  expect(failed.listenerCount('exit')).toBe(0);
+  emitError(failed, 'late');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each(['query', 'checkpoint'])('blocks synchronous reentry while reading a %s argument', async (kind) => {
+  const attempts: unknown[] = [];
+  const result = runWithSolverSession<void, object>(options, async (session) => {
+    function reenter() {
+      for (const start of [() => session.query(query), () => session.checkpoint({})]) {
+        try {
+          attempts.push(start());
+        } catch (error) {
+          attempts.push(error);
+        }
+      }
+    }
+    if (kind === 'query') {
+      await session.query({ id: 'outer', get script() { reenter(); return query.script; } });
+    } else {
+      await session.checkpoint(new Proxy({}, {
+        getPrototypeOf(target) { reenter(); return Reflect.getPrototypeOf(target); },
+      }));
+    }
+    await session.query(query);
+  });
+  await child.greet();
+  expect(attempts).toHaveLength(2);
+  for (const attempt of attempts) expect(attempt).toMatchObject({ message: expect.stringMatching(/待って/) });
+  expect(child.input).toHaveLength(1);
+  if (kind === 'query') await child.reply('check', 'sat\n');
+  else await child.reply('checkpoint');
+  await child.reply('check', 'unsat\n');
+  await child.finish();
+  expect(await settled(result)).toMatchObject({ status: 'completed' });
 });

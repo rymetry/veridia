@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { expectSolverExit } from '../../../tooling/expect-solver-exit.ts';
 import { readSolverArchives } from '../../../tooling/solver-archives.ts';
@@ -29,7 +29,7 @@ vi.mock('node:child_process', async (original) => {
 vi.mock('node:fs/promises', async (original) => {
   const api = await original<typeof import('node:fs/promises')>();
   return {
-    ...api, mkdir: vi.fn(api.mkdir), rm: vi.fn(api.rm),
+    ...api, mkdir: vi.fn(api.mkdir), rm: vi.fn(api.rm), readdir: vi.fn(api.readdir),
     writeFile: vi.fn(api.writeFile), rename: vi.fn(api.rename),
   };
 });
@@ -71,6 +71,7 @@ afterEach(() => {
   vi.mocked(writeFile).mockReset();
   vi.mocked(rename).mockReset();
   vi.mocked(rm).mockReset();
+  vi.mocked(readdir).mockReset();
   now.mockReset();
   vi.clearAllMocks();
 });
@@ -111,6 +112,19 @@ async function changeOneByte(path: string) {
     await handle.close();
   }
 }
+
+test('reports the unreadable dependency and removes staging on a nested I/O failure', async () => {
+  const list: (path: string) => Promise<string[]> = readdir;
+  vi.mocked(list).mockImplementation(async (path) => {
+    if (basename(path) === 'node_modules') return fs.readdir(path);
+    throw Object.assign(new Error('EIO: ' + path), { code: 'EIO' });
+  });
+  await expect(installSolver(cache, smoke)).resolves.toMatchObject({
+    ok: false, code: 'SOLVER_SETUP_FAILED',
+    message: expect.stringContaining('node_modules' + sep),
+  });
+  expect(await fs.readdir(generations)).toStrictEqual([]);
+});
 
 test('installs real WASM, reuses it offline and never starts a second process on a broken JS entry', async () => {
   const installed = await setup();
@@ -354,6 +368,22 @@ test('publishes concurrent generations independently and selects the highest val
   expect(await resolve()).toMatchObject({ solver: { location: locations[0] } });
   const [first] = locations;
   if (!first) throw new Error('先頭世代がありません。');
+  const list: (path: string) => Promise<string[]> = readdir;
+  vi.mocked(list).mockImplementation(async (path) => {
+    if (basename(dirname(path)) === names[0] && basename(path) === 'node_modules') {
+      throw Object.assign(new Error('ENAMETOOLONG'), { code: 'ENAMETOOLONG' });
+    }
+    return fs.readdir(path);
+  });
+  await expect(resolve()).resolves.toMatchObject({
+    solver: { location: locations[1] },
+    attempts: [
+      { stage: 'native' }, { stage: 'workspace' },
+      { stage: 'cache', status: 'unusable', reason: expect.stringContaining('ENAMETOOLONG') },
+      { stage: 'cache', status: 'selected' },
+    ],
+  });
+  vi.mocked(list).mockReset();
   await writeFile(join(dirname(first), 'extra'), '');
   expect(await resolve()).toMatchObject({
     solver: { location: locations[1] },

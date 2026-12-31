@@ -163,12 +163,19 @@ test.each([0, 40])('lets the CLI exit without warnings after an unconfirmed kill
     import { syncBuiltinESMExports } from 'node:module';
     import { EventEmitter } from 'node:events';
     import { PassThrough } from 'node:stream';
+    import timers from 'node:timers';
     cp.spawn = () => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${delay});
       const handle = setInterval(() => {}, 30000);
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-        pid: 42, exitCode: null, signalCode: null, kill: () => false,
+        pid: 42, exitCode: null, signalCode: null,
+        kill() {
+          // この子プロセス内で回収待ちだけを短縮する。起動からの制限時間は変えない。
+          timers.setTimeout = (fn, ms) => setTimeout(fn, Math.min(ms, 5));
+          syncBuiltinESMExports();
+          return false;
+        },
         unref() {
           handle.unref();
           setImmediate(() => {
