@@ -41,11 +41,11 @@ _Avoid_: MCP サーバー, 常駐デーモン, バックグラウンドエージ
 _Avoid_: テスト計画書レビューのみ, 形式チェック
 
 **Gate 2（仕様・オラクル妥当性ゲート）**:
-原要求・回答と設計の対応を `review` で確認し、仕様とオラクルの妥当性を決裁する。4軸は独立に判定する。一括は全要求 Low かつ非 formal-critical に限る。Gate 2・一括では formal-critical または formal-z3-mr 利用時に証明、High の各要求に Defeater の裁定を要する。独立監査は Gate 1 では formal-critical、Gate 2・一括では formal-critical、standard-e2e、Medium 以上の exploratory-first で必須。任意でも実施済みの監査の重大指摘を無視しない。
+原要求・回答と設計の対応を `review` で確認し、仕様とオラクルの妥当性を決裁する。4軸は独立に判定する。一括は全要求 Low かつ非 formal-critical に限る。Gate 2・一括では formal-critical または formal-z3-mr 利用時に証明、High の各要求に最低1件の Defeater と、その要求に紐づく全件の裁定を要する。独立監査は Gate 1 では formal-critical、Gate 2・一括では formal-critical、standard-e2e、Medium 以上の exploratory-first で必須。任意でも実施済みの監査の重大指摘を無視しない。
 _Avoid_: テストケース全件目視レビュー
 
 **Gate 3（モニタリング＆動的制御ゲート）**:
-テスト実行中に異常トリガーが発火したときのみ起動し、継続・スコープ変更・探索チャーター追加・上流差し戻し・環境中断を判断する動的制御ゲート（平常時は停止しない）。自動発火トリガーは①上流変更による承認失効（**Stale Propagation**）、②中断基準ヒット／**Runner Infrastructure Failure (`runner_infra`)** 連続障害、③リスク予測と乖離した欠陥集中、④`e2e.com` 回帰でのライブ LLM 自己修復（`modelCalls > 0`）発生の4種である。
+テスト実行中に異常トリガーが発火したときのみ起動し、継続・スコープ変更・探索チャーター追加・上流差し戻し・環境中断を判断する動的制御ゲート（平常時は停止しない）。自動発火トリガーは①上流承認の失効、または実行中の `allowedEnvironments` 変更に伴う実行許可の再評価、②中断基準ヒット／**Runner Infrastructure Failure (`runner_infra`)** 連続障害、③リスク予測と乖離した欠陥集中、④`e2e.com` 回帰でのライブ LLM 自己修復（`modelCalls > 0`）発生の4種である。
 _Avoid_: 常時停止ゲート, 定例進捗会議
 
 **Gate 4（完了・不完全さ受容・ODC評価ゲート）**:
@@ -73,7 +73,7 @@ _Avoid_: 全機能一律フル検証
 _Avoid_: 曖昧な完了感, 単純カバレッジ目標のみ
 
 **Decision Record（決裁記録）**:
-人間の決裁ごとに `qa/decisions/` へ一意に保存する記録。承認時は `--review-hash` で確認した入力・監査・証明に束縛し、個別 Gate 2 は前提 Gate 1 の ID も持つ。差し戻しではハッシュは任意。本人性はハッシュからは分からない。決裁と根拠を CODEOWNERS・ブランチ規則で保護し、PO と QA の両者が必要なら別々に強制する。
+人間の決裁ごとに `qa/decisions/` へ一意に保存する記録。承認時は `--review-hash` で確認した入力・監査・証明に束縛し、個別 Gate 2 は前提 Gate 1 の ID も持つ。差し戻しではハッシュは任意。本人性はハッシュからは分からない。決裁と根拠を CODEOWNERS・ブランチ規則で保護し、PO と QA の両者が必要なら別々に強制する。 Gate 2・一括は確認したコードの基準点、Gate 1・一括は対象と保証方針を保存する。一括から個別 Gate 2 承認へ移るには新しい個別 Gate 1 承認を要する。
 _Avoid_: チャット上の口頭承認, 議事録メモ
 
 **Assurance 2.0 / Eliminative Induction（消去帰納法）**:
@@ -81,7 +81,7 @@ _Avoid_: チャット上の口頭承認, 議事録メモ
 _Avoid_: 手書き保証ケース文書, カバレッジ絶対主義
 
 **Defeater（反証疑念）**:
-**Assurance 2.0 / Eliminative Induction** において、「定義した **Anchor** と **Metamorphic Relation (MR)** をすべて満たしてもなおユーザーが損をする壊れ方（モデルと現実の乖離やオラクル基準自体の不備）」を指摘する反証仮説。`High` リスク項目で洗い出しが必須となり、**Gate 2** で消去または不完全さ受容を決裁する。同一 High に対する疑念は全件を裁定する。Medium / Low のみに関する未裁定は警告とする。
+**Assurance 2.0 / Eliminative Induction** において、「定義した **Anchor** と **Metamorphic Relation (MR)** をすべて満たしてもなおユーザーが損をする壊れ方（モデルと現実の乖離やオラクル基準自体の不備）」を指摘する反証仮説。`High` の要求ごとに最低1件を挙げ、**Gate 2** で消去または不完全さ受容を決裁する。同一 High に対する疑念は全件を裁定する。Medium / Low のみに関する未裁定は警告とする。
 _Avoid_: 不具合チケット, テスト失敗ログ, カバレッジ不足
 
 **Accepted Incompleteness / Waiver（不完全さ受容・Waiver 台帳）**:
@@ -113,7 +113,7 @@ _Avoid_: 個別期待値アサーション, 出力スナップショット
 _Avoid_: 単一設計技法, 排他的テストフェーズ
 
 **SBTM（Session-Based Test Management：セッションベーステスト管理）**:
-**`exploratory-sbtm`** モードで用いる探索的テストの計画・実行・記録管理手法。狙い・時間枠・**FEW HICCUPPS** 観点を定めたチャーター単位で実行して1周ごとにリアルタイム探索メモを追記し、時間枠 50% 未満で完了した場合は **`evidence-auditor`** の監査対象として根拠記載を要する。
+**`exploratory-sbtm`** モードで用いる探索的テストの計画・実行・記録管理手法。狙い・時間枠・**FEW HICCUPPS** 観点を定めたチャーター単位で実行する。1周ごとの探索メモは承認済みチャーターを変えずに実行記録へ残し、時間枠 50% 未満で完了した場合は **`evidence-auditor`** の監査対象として根拠記載を要する。
 
 `qa/exploratory/*.md` は既存チャーターの互換パス。SBTM 探索実行記録は Phase 2 で別ディレクトリに分け、名称はその時点で決める。Sealed Run は別の成果物で、Phase 2 に `qa/runs/RUN-*/` の2階層へ対応し、レイアウト・走査・索引・属性（qa 基準の `/runs/** -text`）を移行する。
 _Avoid_: アドホックテスト, 記録なきフリーテスト
@@ -153,7 +153,7 @@ _Avoid_: 既存挙動からの期待値自動生成, 実機ベース合格判定
 _Avoid_: 同一コンテキストでのセルフレビュー
 
 **`redteam-auditor`**:
-作成者と別のコンテキストで原要求と人間回答を先に読み、独立期待値・未記載点を記録してからモデルと突合する監査者。Anchor・MR の目安未満も確認する。CLI は記録と計算過程を表示し、未記載の意味を推定しない。
+作成者と別のコンテキストで原要求と人間回答を先に読み、独立期待値・未記載点を記録してからモデルと突合する監査者。Anchor・MR の目安未満も確認する。CLI は記録と計算過程を表示し、未記載の意味を推定しない。 Gate 1 ではリスクの見落としと過小な Tailoring も監査する。
 _Avoid_: 作成側スキルによるリスク自己確認
 
 **`script-auditor`**:
@@ -221,11 +221,11 @@ _Avoid_: 日常 PR CI ログ, 一時実行キャッシュ
 _Avoid_: 手動ログ目視マスキング
 
 **9-State Defect Lifecycle（9状態欠陥ライフサイクル）**:
-検証・探索で発見された欠陥（`BUG-*`、**Tier 1** の1件1ファイル資産）を、重要度（`Severity`）・優先度（`Priority`）・**ODC** 分類（`Source` / `Trigger`）と紐づけて追跡する9段階の状態管理モデル（具体的な9状態の列挙値と遷移規則は後続仕様で定義）。
+検証・探索で発見された欠陥（`BUG-*`、**Tier 1** の1件1ファイル資産）を、重要度（`Severity`）・優先度（`Priority`）・**ODC** 分類（`Source` / `Trigger`）と紐づけて追跡する9段階の状態管理モデル（9状態と遷移規則はスキーマ予約済み。運用実装は Phase 2）。
 _Avoid_: 2値ステータス（Open/Closed のみ）
 
 **ODC（Orthogonal Defect Classification：直交欠陥分類）**:
-Chillarege の理論に基づき、欠陥および本番流出バグを **`Source × Trigger`** の直交2軸で分類・集計するプロセス評価手法。**Gate 4** でのテストプロセス改善判断および **Shift-Right Escape Feedback** の盲点分析に用いる（`Source` と `Trigger` の具体的な列挙値は後続仕様で定義）。
+Chillarege の理論に基づき、欠陥および本番流出バグを **`Source × Trigger`** の直交2軸で分類・集計するプロセス評価手法。**Gate 4** でのテストプロセス改善判断および **Shift-Right Escape Feedback** の盲点分析に用いる（`Source` と `Trigger` の列挙値はスキーマ予約済み。運用実装は Phase 2）。
 _Avoid_: 自由記述の根本原因メモ
 
 **Shift-Right Escape Feedback（本番・後工程流出還流：`record-escape`）**:
@@ -241,11 +241,11 @@ _Avoid_: 単発ホットフィックス記録, 障害報告書止まり
 | **Tier 1** vs **Tier 2** | 人間の判断正本と、そこから再生成する成果物。任意診断結果や探索実行記録は公開証明と別に扱う。 |
 | **Anchor** vs **MR** vs **Defeater** | 具体入出力、入力間の関係、基準自体への反証疑念。件数の目安は十分性の保証にならない。 |
 | **Defeater** vs **Accepted Incompleteness / Waiver** | **Defeater** は **Gate 2** で提起する「基準への反証疑念」。消去できない、あるいは意図的に見送る領域を **`revisitAt`** と代替安全網付きで明示合意する台帳が **Accepted Incompleteness / Waiver**。 |
-| **Gate 1 / 2 / 4** vs **Gate 3** | **Gate 1 / 2 / 4** は計画・設計・出荷の節目で必ず通る決裁ゲート。**Gate 3** は実行中の4種異常トリガー発火時のみ起動し、平常時は停止しない。 |
+| **Gate 1 / 2 / 4** vs **Gate 3** | **Gate 1 / 2 / 4** は計画・設計・出荷の節目で必ず通る決裁ゲート。**Gate 3** は実行中の上流承認失効・環境許可の再評価を第1種とする4種の異常トリガー発火時のみ起動し、平常時は停止しない。 |
 | **Shift-Left Brief (Track 1)** vs **システム検証テストウェア (Track 2)** | Track 1 は開発層（中流）へ一方通行で渡す検証指針（二重管理なし）。Track 2 は `veridia` 直轄で下流ブラックボックス検証を実行するテストウェア。 |
 | **Neutral Observation (`observe-behavior`)** vs **Circular Oracle** | **Neutral Observation** は合否権限を持たず事実比較表のみを作り **Question (`Q-*`)** へ渡す安全な隔離活動。既存実装出力をそのまま期待値・正解にしてしまうのが禁止対象の **Circular Oracle**。 |
 | **失効** vs **ドリフト** | 前提・入力の変化による判断の無効化と、コード変更や期限を契機とする再確認を区別する。 |
 | **Execution Mode (`live_llm`)** vs **`runner_infra`** | `live_llm`（`modelCalls > 0`）はキャッシュミス時の AI 自動迂回であり **`--strict-cache`** 下で回帰隠蔽を防ぐため **Gate 3** / 要確認 Fail へ倒す対象。**`runner_infra`** は対象システム外の基盤・API 障害であり `blocked` へ分離する。 |
-| **Sealed Run** vs 日常の PR CI 実行 | **Sealed Run** はマイルストーン・出荷判定（**Gate 4**）の証跡として `runs/RUN-*/` と **`manifest.sha256`** で Git 封印する記録。日常 PR CI 実行は Git へ封印せず CI Artifacts 側で扱う。 |
+| **Sealed Run** vs 日常の PR CI 実行 | **Sealed Run** はマイルストーン・出荷判定（**Gate 4**）の証跡として `qa/runs/RUN-*/` と **`manifest.sha256`** で Git 封印する記録。日常 PR CI 実行は Git へ封印せず CI Artifacts 側で扱う。 |
 | **受容済み領域での流出** vs **検証済み主張領域からの流出** | **Shift-Right Escape Feedback** における峻別基準。前者は既知トレードオフの顕在化（次サイクルの受容閾値見直し対象）、後者はオラクル／プロセス盲点（**ODC** 記録＋**Tier 1** への 必要な修正・再承認対象）。 |
 | **必須検算** vs **任意診断** | 標準8種と required の `non_unique` は全対象の通過が必要。diagnostic は独立実行し結果を公開証明に混ぜない。 |

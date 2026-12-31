@@ -12,7 +12,7 @@
 - **判断に集中できる仕様管理**　価値とリスク、要求と出典、設計、質問と回答、残るリスクの受容、決裁を正本（Tier 1）として保守します。形式モデルでは Anchor 2〜3点・MR 3〜5本を目安にし、各1件以上で上限は設けません。目安を下回る場合はレビューで根拠を確認します。詳細なシナリオは正本から導出します。
 - **循環オラクル防止と中立事実観察**: 既存実装の挙動を無批判に正解化することを禁じ、中立観察ロール（`observe-behavior`）と独立コンテキストの敵対的チェッカー（Maker-Checker 分離）で仕様の隙間や基準の妥当性を検証します。
 - **4ゲート × Assurance 2.0**: ISO/IEC/IEEE 29119-2、ISTQB、Staats オラクル理論、Assurance 2.0（Defeater 反証・不完全さの自覚的受容と再評価期限 `revisitAt`）、直交欠陥分類（ODC）に基づき、**Gate 1（計画・Tailoring）→ Gate 2（仕様・オラクル妥当性）→ Gate 3（異常時のみの動的制御）→ Gate 4（完了・不完全さ受容・ODC 評価）** で品質プロセスを統括します。
-- **MCP 不使用の「単一高速 CLI ＋ Thin Plugins ＋ `veridia ui`」**: ローカル `stdio` MCP サーバーや暗黙の常駐デーモンを排し、人間・AI エージェント（Claude Code / OpenAI Codex / Google Antigravity）・Git Hook・CI・ローカル Web UI の全員が同一の単一 CLI / コアエンジン（CLI コア JS 本体のみ `<600KB` 目標、Z3 短命隔離サブプロセス）を呼び出します。
+- **MCP 不使用の「単一高速 CLI ＋ Thin Plugins ＋ `veridia ui`」**: ローカル `stdio` MCP サーバーや暗黙の常駐デーモンを排し、人間・AI エージェント（Claude Code / OpenAI Codex / Google Antigravity）・Git Hook・CI・ローカル Web UI の全員が同一の単一 CLI / コアエンジン（現行ビルドで CLI コア JS 本体のみ 600,000 bytes 未満を強制、Z3 短命隔離サブプロセス）を呼び出します。
 - **チーム運用と4層風化防止**: 機能単位の凝集ファイル＋運用イベント単位の個別ファイル分割、`CODEOWNERS` による決裁統制に加え、`watchPaths` ドリフト検査と Waiver 期限検査をエージェント Hook・ローカル `pre-push`・`veridia ui` / `status`・リモート CI の4層で実行します。
 
 ## 上流・中流・下流の3層補完構造
@@ -21,18 +21,20 @@
 
 | 層 | 担当主体 | 主な責務 | 主な成果物・ツール |
 |---|---|---|---|
-| **① 上流** | `veridia` Core（言語非依存） | 要求・仕様整理、中立事実観察（`observe-behavior`）、リスク評価・Tailoring（Gate 1）、宣言的ルール AST＋Z3 静的証明・Defeater 反証決裁（Gate 2）、Shift-Left 引き渡し | Tier 1 機能定義（Anchor / MR / Defeater）、Z3 証明・境界ペア、Shift-Left 開発ブリーフ |
+| **① 上流** | `veridia` Core（言語非依存） | 要求・仕様整理、中立事実観察（`observe-behavior`）、リスク評価・Tailoring（Gate 1）、対象別の検算・代替検証、`review` による根拠確認と Defeater の裁定（Gate 2）、Shift-Left 引き渡し | Tier 1 機能定義（Anchor / MR / Defeater）、Z3 証明・境界ペア、Shift-Left 開発ブリーフ |
 | **② 中流** | 開発リポジトリ / PR CI | 実装コード内部の単体・結合テスト、PBT / Stateful MBT、コード変異テスト実行 | TypeScript: `@tanstack/oracles`（`oracleProperty` / `oracle-gaps`）・`Vitest + fast-check`・`@mizchi/mutator` / 他言語: `Hypothesis`・`proptest`・`rapid` 等 |
-| **③ 下流** | `veridia` Core（実環境ブラックボックス直轄） | 実環境ブラックボックス自動検証、SBTM 探索的テスト、異常時制御（Gate 3）、完了判定・不完全さ受容（`revisitAt`）・証跡封印・ODC 評価（Gate 4）、本番流出還流 | API 契約（`Vitest` JSON）・Web（`Playwright` JSON）・Mobile/変動 UI（`e2e.com --strict-cache`）、SBTM 記録、封印ラン（`runs/RUN-*/`） |
+| **③ 下流** | `veridia` Core（実環境ブラックボックス直轄） | 実環境ブラックボックス自動検証、SBTM 探索的テスト、異常時制御（Gate 3）、完了判定・不完全さ受容（`revisitAt`）・証跡封印・ODC 評価（Gate 4）、本番流出還流 | API 契約（`Vitest` JSON）・Web（`Playwright` JSON）・Mobile/変動 UI（`e2e.com --strict-cache`）、SBTM 記録、封印ラン（`qa/runs/RUN-*/`） |
 
 ```mermaid
 flowchart TB
     subgraph UP["① 上流: 仕様・リスク・形式検算レイヤ (veridia Core / 言語非依存)"]
         REQ["要求・仕様整理 / 中立事実観察 (observe-behavior)"]
         G1["Gate 1: 価値プロファイル・リスク評価・Tailoring・EXIT基準"]
-        Z3["宣言的ルール AST + Z3 静的証明 (隙間 / 衝突 / 曖昧さ / 境界ペア逆算)"]
-        G2["Gate 2: 仕様境界裁定 & 独立レッドチーム Defeater 反証決裁"]
-        REQ --> G1 --> Z3 --> G2
+        Z3["宣言的 AST と Z3 による対象別検算・境界導出"]
+        G2["Gate 2: review で根拠確認・必要な独立監査・反証裁定"]
+        REQ --> G1
+        G1 -->|形式対象| Z3 --> G2
+        G1 -->|非形式対象の配分・代替検証| G2
     end
 
     subgraph MID["② 中流: コード実装・内部ロジック検証レイヤ (開発リポジトリ / PR CI)"]
@@ -95,7 +97,7 @@ bash .github/scripts/install-pre-push.sh --check
 | コマンド | 内容 |
 |---|---|
 | `pnpm install` | 開発依存パッケージ（`@mizchi/mutator` 等）をインストールする |
-| `pnpm build` | CLI を `packages/cli/dist/veridia.mjs` にまとめ、サイズの上限（600KB）を検査する |
+| `pnpm build` | CLI を `packages/cli/dist/veridia.mjs` にまとめ、600,000 bytes 以上なら失敗する |
 | `pnpm test` | 単体・結合テストと、ビルド済み CLI の起動テストを実行する（先に `pnpm build` が必要） |
 | `pnpm typecheck` | 型検査を実行する |
 | `pnpm lint` | ESLint と、パッケージ間の依存の許可表（`tooling/package-rules.mjs`）による検査を実行する |
@@ -107,7 +109,7 @@ bash .github/scripts/install-pre-push.sh --check
 
 ### 変異テスト
 
-判定条件や例外処理を変更したとき、テストを削除したときは、差分の変異テストを推奨します。Node.js 24 で `pnpm build` を実行してから、次のコマンドを使います。PR 作成前の必須検証には含めず、CI でも実行しません。
+判定条件や例外処理を変更したとき、テストを削除したときは、差分の変異テストを推奨します。Node.js 24 で `pnpm build` を実行してから、次のコマンドを使います。PR 作成前の必須検証には含めず、CI でも実行しません。対象 Issue の受入条件に指定がある場合は、ローカルで差分変異テストを実行し、結果を PR に記録します。
 
 | コマンド | 調べる範囲 |
 |---|---|
@@ -158,7 +160,7 @@ node <このリポジトリ>/packages/cli/dist/veridia.mjs status [--json]
 
 `.veridia/index.sqlite` は再構築用に予約しています。他のデータを保存しないでください。キャッシュがない場合、破損した場合、抽出規則の版が変わった場合は、Tier 1 と既存の Tier 2 から自動で再構築します。別用途と識別できる SQLite DB は保護しますが、ヘッダーが壊れていると置換することがあります。実行中に外部ツールからキャッシュを作成・変更したり、破損した DB を開いたままにしたりすると、その DB も置換されることがあります。
 
-今後、#9 で `status` に承認の有効性と失効理由を追加し、#10 で監視対象の変更と期限を確認する予定です。承認前の `review`（#38）は読み取り専用とし、`decide` で承認するときに限って `--review-hash` を必須にします。
+今後、#9 で `status` に承認の有効性と失効理由を追加し、#10 で監視対象の変更と期限を確認する予定です。承認前の `review`（#38）は読み取り専用です。`answer` と `decide` は再送時に照合する `--operation-id` を書込前に用意し、`decide` の承認時だけ `--review-hash` も指定します。
 
 `SQLITE_LOCK_CONFLICT`（終了コード 3）が出たら、使用中の処理が終了してから再実行してください。排他用の `.veridia/index.lock` は正常終了後も 0 バイトで残ります。
 
