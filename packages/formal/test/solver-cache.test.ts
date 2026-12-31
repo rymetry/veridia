@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
@@ -29,7 +29,7 @@ vi.mock('node:child_process', async (original) => {
 vi.mock('node:fs/promises', async (original) => {
   const api = await original<typeof import('node:fs/promises')>();
   return {
-    ...api, mkdir: vi.fn(api.mkdir), rm: vi.fn(api.rm), readdir: vi.fn(api.readdir),
+    ...api, lstat: vi.fn(api.lstat), mkdir: vi.fn(api.mkdir), rm: vi.fn(api.rm), readdir: vi.fn(api.readdir),
     writeFile: vi.fn(api.writeFile), rename: vi.fn(api.rename),
   };
 });
@@ -62,11 +62,14 @@ function serve(url: string) {
 
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'cache-'));
+  // 一時ディレクトリの祖先にあるパッケージがキャッシュより先に選ばれないようにする。
+  await fs.mkdir(join(cwd, 'node_modules', 'z3-solver'), { recursive: true });
   cache = join(cwd, 'local');
   generations = join(cache, 'solver', 'generations');
   get.mockImplementation(serve);
 });
 afterEach(() => {
+  vi.mocked(lstat).mockReset();
   vi.mocked(mkdir).mockReset();
   vi.mocked(writeFile).mockReset();
   vi.mocked(rename).mockReset();
@@ -151,7 +154,6 @@ test('installs real WASM, reuses it offline and never starts a second process on
   vi.clearAllMocks();
   get.mockImplementation(() => { throw new Error('offline'); });
   const pkg = join(cwd, 'node_modules', 'z3-solver');
-  await mkdir(pkg, { recursive: true });
   await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '2', main: 'bad.js' }));
   await writeFile(join(pkg, 'bad.js'), 'throw new Error("broken workspace")');
   const reused = await setup();
@@ -248,6 +250,34 @@ test('reinstalls on a one-byte WASM change without overwriting the damaged gener
   expect(get).toHaveBeenCalledTimes(archives.size);
   expect(await readdir(generations)).toHaveLength(2);
   expect(sha256(await readFile(wasm))).toBe(damaged);
+});
+
+test.each([null, 'ENAMETOOLONG', 'EIO'])('checks the longest published path before promotion: %s', async (code) => {
+  const physical = await fs.realpath(await mkdtemp(join(cwd, 'longer-cache-target-')));
+  await symlink(physical, cache, 'junction');
+  // 固定版で最長のファイルが公開先の上限に収まる場合と、1 バイト超える場合を再現する。
+  const longest = join(physical, 'solver', 'generations', 'v4.15.4-416a479e4bd1-' + 'a'.repeat(36),
+    'node_modules/z3-solver/build/low-level/wrapper.__GENERATED__.d.ts');
+  const limit = Buffer.byteLength(longest) - (code ? 1 : 0);
+  vi.mocked(lstat).mockImplementation(async (path, options) => {
+    if (typeof path === 'string' && Buffer.byteLength(path) > limit) {
+      throw Object.assign(new Error(code ?? 'ENAMETOOLONG'), { code: code ?? 'ENAMETOOLONG' });
+    }
+    return fs.lstat(path, options);
+  });
+
+  const installed = await installSolver(cache, smoke);
+  if (code) {
+    expect(installed).toMatchObject({
+      ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining(code),
+    });
+    expect(rename).not.toHaveBeenCalled();
+    expect(await readdir(generations)).toStrictEqual([]);
+  } else {
+    const location = join(await installedDirectory(), 'node_modules/z3-solver/build/node.js');
+    expect(installed).toMatchObject({ stage: 'cache', location });
+    expect(await resolve()).toMatchObject({ solver: { stage: 'cache', location } });
+  }
 });
 
 test('does not promote a generation altered during smoke', async () => {

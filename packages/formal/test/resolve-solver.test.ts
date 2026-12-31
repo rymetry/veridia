@@ -223,7 +223,14 @@ test.each(['node.cjs', 'node.mjs', 'z3-built.wasm'])(
         ],
       });
     } else {
-      expect(await resolve()).toMatchObject({ solver: { stage: 'workspace', location } });
+      expect(await resolve()).toStrictEqual({
+        ok: true,
+        solver: {
+          stage: 'workspace', source: 'workspace', kind: 'wasm',
+          location, version: null, packageVersion: pkg.version,
+        },
+        attempts: [noNative, { stage: 'workspace', source: 'workspace', status: 'selected', location }],
+      });
     }
   },
 );
@@ -331,30 +338,41 @@ test.each([
   ['workspace', 'ERR_FS_FILE_TOO_LARGE'], ['cache', 'ERR_FS_FILE_TOO_LARGE'],
   ['workspace', 'ERR_STRING_TOO_LONG'], ['cache', 'ERR_STRING_TOO_LONG'],
 ] as const)('classifies %s metadata read errors: %s', async (stage, code) => {
-  if (stage === 'workspace') await workspace();
-  else {
-    const name = 'v4.15.4-416a479e4bd1-12345678-1234-4000-8000-123456789abc';
-    const generation = join(cache, 'solver', 'generations', name);
+  await workspace();
+  const name = 'v4.15.4-416a479e4bd1-12345678-1234-4000-8000-123456789abc';
+  const generation = join(cache, 'solver', 'generations', name);
+  const target = stage === 'workspace' ? join(directory, 'package.json') : join(generation, 'ready.json');
+  if (stage === 'cache') {
+    // 祖先のパッケージに左右されず、最寄りの package.json を読んでからキャッシュへ進む。
+    await rm(join(directory, 'build', 'z3-built.wasm'));
     await mkdir(generation, { recursive: true });
-    await writeFile(join(generation, 'ready.json'), '{}');
+    await writeFile(target, '{}');
   }
   const cause = Object.assign(new Error(code), { code });
-  if (code === 'ERR_STRING_TOO_LONG') {
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(readFile).mockImplementation(async (path, options) => {
+    if (path !== target) return fs.readFile(path, options);
+    if (code !== 'ERR_STRING_TOO_LONG') throw cause;
     // 実際に数百 MiB を割り当てず、Node の読み取り方法による例外の違いを再現する。
-    vi.mocked(readFile).mockImplementationOnce(async (_path, options) => {
-      if (typeof options === 'string' || options?.encoding) throw new RangeError('Invalid string length');
-      return Object.assign(Buffer.alloc(0), { toString() { throw cause; } });
-    });
-  } else {
-    vi.mocked(readFile).mockRejectedValueOnce(cause);
-  }
+    if (typeof options === 'string' || options?.encoding) throw new RangeError('Invalid string length');
+    return Object.assign(Buffer.alloc(0), { toString() { throw cause; } });
+  });
   if (code === 'EIO') {
     await expect(resolve()).rejects.toBe(cause);
   } else {
-    const rejected = { stage, status: 'unusable', reason: expect.stringContaining(code) };
-    await expect(resolve()).resolves.toMatchObject({
-      solver: null,
-      attempts: stage === 'workspace' ? [noNative, rejected, noCache] : [noNative, noWorkspace, rejected],
+    await expect(resolve()).resolves.toStrictEqual({
+      ok: true, solver: null,
+      attempts: [
+        noNative,
+        {
+          stage: 'workspace', source: 'workspace', status: 'unusable', location: directory,
+          reason: expect.stringContaining(stage === 'workspace' ? code : 'WASM'),
+        },
+        stage === 'workspace' ? noCache : {
+          stage: 'cache', source: 'cache-wasm', status: 'unusable', location: generation,
+          reason: expect.stringContaining(code),
+        },
+      ],
     });
   }
 });

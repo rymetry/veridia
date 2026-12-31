@@ -52,6 +52,23 @@ test.each(['qa', 'QA', 'Qa/path', 'qa/generated/files'])(
   },
 );
 
+test.each(['explicit', 'write'])('rejects an overlong cache path inside qa on %s', async (stage) => {
+  const { cwd, env } = await fixture();
+  const target = join(cwd, 'qa', 'x'.repeat(4096));
+  if (stage === 'explicit') {
+    await expect(inspectWorkspaceSolverPaths(cwd, { ...env, VERIDIA_CACHE_DIR: target }))
+      .rejects.toMatchObject({
+        code: 'SOLVER_CONFIG_INVALID', details: { variable: 'VERIDIA_CACHE_DIR', externalPath: target },
+      });
+  } else {
+    const { beforeCacheWrite } = await inspectWorkspaceSolverPaths(cwd, env);
+    await expect(beforeCacheWrite(target)).rejects.toMatchObject({
+      code: 'WORKSPACE_CONFLICT', details: { externalPath: target },
+    });
+  }
+  expect(await readdir(cwd)).toStrictEqual([]);
+});
+
 test.each(['QA', 'qa/Generated', 'qa/generated/Briefs'])(
   'rejects case variants only on install: %s', async (path) => {
     const { cwd, cache, env } = await fixture();
