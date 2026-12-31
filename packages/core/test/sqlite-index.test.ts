@@ -52,7 +52,7 @@ function database<T>(root: string, action: (db: DatabaseSync) => T): T {
   }
 }
 
-function rowSeal(db: DatabaseSync, path: string, version = '2'): string {
+function rowSeal(db: DatabaseSync, path: string, version = '3'): string {
   const row = db.prepare('SELECT * FROM files WHERE path=?').get(path)!;
   delete row.seal_sha256;
   const statement = db.prepare('SELECT * FROM definitions WHERE path=? ORDER BY ordinal');
@@ -80,7 +80,7 @@ async function expectPublished(root: string): Promise<void> {
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
     expect(db.prepare('PRAGMA integrity_check(1)').get()).toEqual({ integrity_check: 'ok' });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '2' }]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
     const schema = db.prepare("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name");
     expect(schema.all().map(({ name }) => name)).toEqual([
       'definitions', 'files', 'idx_definitions_feature', 'idx_definitions_id',
@@ -491,12 +491,103 @@ test('recovers the original inline charter diagnostic from a sealed first-versio
   expect(rebuilt).not.toBe(old);
   database(root, (db) => {
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
-    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '2' }]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
     expect(db.prepare('SELECT seal_sha256 FROM files').get()).toEqual({ seal_sha256: rowSeal(db, FEATURE) });
   });
   await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(direct);
   expect((await stat(index, { bigint: true })).ino).toBe(rebuilt);
   expect(await readFile(join(root, FEATURE), 'utf8')).toBe(source);
+});
+
+const omittedLevelFiles = {
+  'qa/project.yaml': [
+    'schemaVersion: 1',
+    'valueProfile:',
+    '  impact: { 1: 軽微, 2: 小, 3: 中, 4: 大, 5: 致命的 }',
+    'allowedEnvironments: []', 'commonAssumptions: []', 'exitCriteria: []',
+  ].join('\n'),
+  [FEATURE]: [
+    'schemaVersion: 1', 'featureId: FEAT-Pay', 'title: 請求処理',
+    'watchPaths: [src/pay/**]', 'tailoring: light-brief', 'requirements:',
+    '  - id: REQ-1', '    summary: 二重請求を防ぐ', '    risk: { impact: 5, probability: 1 }',
+    '  - id: REQ-2', '    summary: 誤請求を防ぐ', '    risk:',
+    '      impact: 5', '      probability: 1',
+  ].join('\n'),
+};
+const legacyRiskFiles = {
+  ...omittedLevelFiles,
+  [FEATURE]: `${omittedLevelFiles[FEATURE]}\n      level: Low`,
+};
+
+test('reports the legacy Low declaration without editing it and accepts a user correction', async () => {
+  const root = await workspaceWith(legacyRiskFiles);
+  const source = legacyRiskFiles[FEATURE];
+  const risks = { High: 0, Medium: 2, Low: 0 };
+  const check = await checkWorkspaceWithIndex(root, { now });
+  expect(check.diagnostics).toEqual([{
+    code: 'risk_level_below_computed', path: FEATURE, line: 15, pointer: '/requirements/1/risk/level',
+    message: 'risk.level（Low）は算出値（Medium）より低くできません。level を省略するか、Medium または High に変更してください。High では light-brief を選べません',
+  }]);
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({
+    diagnosticsCount: 1, risks, features: [{ featureId: 'FEAT-Pay', risks }],
+  });
+  expect(await readFile(join(root, FEATURE), 'utf8')).toBe(source);
+
+  const corrected = source.replace('level: Low', 'level: Medium');
+  await put(root, { [FEATURE]: corrected });
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toMatchObject({ diagnostics: [] });
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toMatchObject({
+    diagnosticsCount: 0, risks, features: [{ featureId: 'FEAT-Pay', risks }],
+  });
+  expect(await readFile(join(root, FEATURE), 'utf8')).toBe(corrected);
+});
+
+test.each([
+  { first: 'status', files: legacyRiskFiles, diagnostics: 1 },
+  { first: 'check', files: legacyRiskFiles, diagnostics: 1 },
+  { first: 'status', files: omittedLevelFiles, diagnostics: 0 },
+  { first: 'check', files: omittedLevelFiles, diagnostics: 0 },
+] as const)('$first rebuilds sealed v2 Low counts for 5 x 1 (diagnostics = $diagnostics)', async ({
+  first, files, diagnostics,
+}) => {
+  const root = await workspaceWith(files);
+  const freshCheck = await checkWorkspaceWithIndex(root, { now });
+  const freshStatus = await queryWorkspaceStatus(root, { now });
+  expect(freshCheck.diagnostics).toHaveLength(diagnostics);
+  expect(freshStatus.risks).toEqual({ High: 0, Medium: 2, Low: 0 });
+  database(root, (db) => {
+    db.exec("UPDATE meta SET value='2' WHERE key='EXTRACTOR_VERSION'");
+    const row = db.prepare('SELECT metadata_json FROM files WHERE path=?').get(FEATURE);
+    const metadata = JSON.parse(String(row?.metadata_json));
+    metadata.feature.risks = { High: 0, Medium: 0, Low: 2 };
+    db.prepare("UPDATE files SET metadata_json=?, diagnostics_json='[]' WHERE path=?")
+      .run(JSON.stringify(metadata), FEATURE);
+    for (const path of Object.keys(files)) {
+      db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, path, '2'), path);
+    }
+  });
+  const index = join(root, INDEX);
+  const old = (await stat(index, { bigint: true })).ino;
+  if (first === 'status') {
+    await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(freshStatus);
+  } else {
+    await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(freshCheck);
+  }
+  const rebuilt = (await stat(index, { bigint: true })).ino;
+  expect(rebuilt).not.toBe(old);
+  database(root, (db) => {
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
+    for (const path of Object.keys(files)) {
+      expect(db.prepare('SELECT seal_sha256 FROM files WHERE path=?').get(path))
+        .toEqual({ seal_sha256: rowSeal(db, path) });
+    }
+  });
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(freshCheck);
+  await expect(queryWorkspaceStatus(root, { now })).resolves.toEqual(freshStatus);
+  expect((await stat(index, { bigint: true })).ino).toBe(rebuilt);
+  for (const [path, content] of Object.entries(files)) {
+    expect(await readFile(join(root, path), 'utf8')).toBe(content);
+  }
 });
 
 test('cache deletion and physical damage recover the same results in parallel', async () => {

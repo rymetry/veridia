@@ -223,10 +223,13 @@ function checkPlanRiskAndTailoring(
       if (isRiskLevel(level)) {
         const evaluated = evaluateRisk(impact, probability, level);
         if (!evaluated.ok) {
+          const message = `risk.level（${evaluated.declaredLevel}）は算出値（${evaluated.computedLevel}）より低くできません`;
           problems.push({
             code: 'risk_level_below_computed',
             pointer: joinPointer(['requirements', index, 'risk', 'level']),
-            message: `risk.level（${evaluated.declaredLevel}）は算出値（${evaluated.computedLevel}）より低くできません`,
+            message: impact === 5 && evaluated.computedLevel === 'Medium'
+              ? `${message}。level を省略するか、Medium または High に変更してください。High では light-brief を選べません`
+              : message,
           });
           if (evaluated.computedLevel === 'High') {
             hasHighRisk = true;
