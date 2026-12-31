@@ -150,8 +150,9 @@ function previousScope({ recovery, environment }: WatchSnapshot, history: WatchH
     }
   }
   if (recovery !== undefined) {
-    const previousPaths = readList(recovery?.previousPaths);
-    const reconfirmedDecisionIds = readList(recovery?.reconfirmedDecisionIds);
+    if (!recovery) return;
+    const previousPaths = readList(recovery.previousPaths);
+    const reconfirmedDecisionIds = readList(recovery.reconfirmedDecisionIds);
     if (!previousPaths || !reconfirmedDecisionIds || !validRecovery(previousPaths, reconfirmedDecisionIds) ||
         !continuous({ ...history, paths }, { previousPaths, reconfirmedDecisionIds })) return;
     return { previousPaths, reconfirmedDecisionIds: history.unknown };
@@ -160,11 +161,20 @@ function previousScope({ recovery, environment }: WatchSnapshot, history: WatchH
   return { previousPaths: paths };
 }
 
+function readWatch({ environment, files, workspacePrefix, recovery }: WatchSnapshot): WatchSnapshot {
+  const { kind } = environment;
+  return {
+    environment: kind === 'git' ? { kind, source: environment.source, previousPaths: environment.previousPaths } : { kind },
+    files, workspacePrefix, recovery,
+  };
+}
+
 export function reviewWatch(
-  snapshot: WatchSnapshot,
+  input: WatchSnapshot,
   currentPaths: readonly string[],
   history: WatchHistory,
 ): WatchReview {
+  const snapshot = readWatch(input);
   return measure(snapshot, currentPaths, previousScope(snapshot, history));
 }
 
@@ -179,11 +189,12 @@ function snapshotApproval({ id, decidedAt, baseline }: Approval): Approval {
  * saved の再照合は、承認時に保存した旧・新両方のパターンで行う。
  */
 export function reviewWatchPaths(
-  snapshot: WatchSnapshot,
+  input: WatchSnapshot,
   currentPaths: readonly string[],
   approvals: readonly Approval[] = [],
   recorded?: Approval,
 ): WatchReview {
+  const snapshot = readWatch(input);
   if (snapshot.environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
   const previous = approvals.map(snapshotApproval);
   const saved = recorded && snapshotApproval(recorded);
@@ -207,7 +218,7 @@ export function reviewWatchPaths(
     )) return { ok: false, reason: 'paths_unknown' };
     for (const round of decisionRounds(previous)) history = advanceWatch(history, round, round.length > 1);
   }
-  if (!saved) return reviewWatch(snapshot, currentPaths, history);
+  if (!saved) return measure(snapshot, currentPaths, previousScope(snapshot, history));
   const { baseline } = saved;
   if (!isWatchBaseline(baseline) || !continuous(history, baseline)) {
     return { ok: false, reason: 'paths_unknown' };
@@ -216,12 +227,13 @@ export function reviewWatchPaths(
 }
 
 export function checkMonitoring(
-  snapshot: WatchSnapshot,
+  input: WatchSnapshot,
   patterns: readonly string[],
   history: WatchHistory,
   { baseline }: Approval,
   candidate: boolean,
 ): { monitoring: MonitoringResult; issues: readonly GateIssue[] } {
+  const snapshot = readWatch(input);
   if (snapshot.environment.kind === 'unknown' || !isWatchBaseline(baseline)) {
     return {
       monitoring: { comparison: 'unknown', definition: 'unknown' },
@@ -265,13 +277,14 @@ function measure(
   const hashes: Record<string, string> = Object.create(null);
   const seen = new Set<string>();
   for (const file of files) {
-    if (seen.has(file.path) || file.path.includes('\0') ||
-        file.path.split('/').some((part) => !part || part === '.' || part === '..')) {
+    const name = file.path;
+    if (seen.has(name) || name.includes('\0') ||
+        name.split('/').some((part) => !part || part === '.' || part === '..')) {
       return { ok: false, reason: 'code_unavailable' };
     }
-    seen.add(file.path);
-    if (!file.path.startsWith(workspacePrefix)) continue;
-    const path = file.path.slice(workspacePrefix.length);
+    seen.add(name);
+    if (!name.startsWith(workspacePrefix)) continue;
+    const path = name.slice(workspacePrefix.length);
     if (path.startsWith('qa/') || path.startsWith('.veridia/')) continue;
     if (patterns.some((match) => match(path))) hashes[path] = sha256(file.bytes);
   }

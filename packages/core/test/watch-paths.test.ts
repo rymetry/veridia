@@ -679,6 +679,14 @@ test('uses the initial environment for both scope and comparison method', () => 
   expect(reviewWatchPaths({ files, environment }, currentPaths)).toStrictEqual(initial);
 });
 
+test('preserves an unknown environment supplied through a prototype getter', () => {
+  class UnknownEnvironment {
+    get kind() { return 'unknown' as const; }
+  }
+  expect(reviewWatchPaths({ files, environment: new UnknownEnvironment() }, currentPaths))
+    .toStrictEqual({ ok: false, reason: 'environment_unknown' });
+});
+
 test('uses one file name for validation, selection and hashing', () => {
   let reads = 0;
   const entry = { ...files[0]!, get path() { return reads++ ? 'qa/other' : 'src/new.ts'; } };

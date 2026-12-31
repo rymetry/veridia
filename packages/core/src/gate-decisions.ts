@@ -41,6 +41,14 @@ export interface GateReview extends SelectedGateInputs, GatePlanEvaluation {
   readonly prerequisiteDecisionId: string | undefined;
 }
 
+// 履歴・計画ハッシュ・監視の各検査で同じ監視定義を参照する。
+function readGate({ feature, project, questions, incompleteness, charters, decisions, watch, proof }: GateSnapshot): GateSnapshot {
+  const { plan, path, bytes, design } = feature;
+  const current = { ...plan };
+  if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
+  return { project, feature: { path, bytes, plan: current, design }, questions, incompleteness, charters, decisions, watch, proof };
+}
+
 function history(snapshot: GateSnapshot) {
   return decisionHistory(snapshot.decisions, featureInputs(snapshot), snapshot);
 }
@@ -159,17 +167,19 @@ function evaluate(snapshot: GateSnapshot, nowMs: number, records: ReturnType<typ
   return { gate1, gate2 };
 }
 
-export function evaluateGateDecisions(snapshot: GateSnapshot, nowMs: number): GateDecisions {
+export function evaluateGateDecisions(input: GateSnapshot, nowMs: number): GateDecisions {
   checkGateTime(nowMs);
+  const snapshot = readGate(input);
   return evaluate(snapshot, nowMs, history(snapshot));
 }
 
 export function evaluateGateCandidate(
-  snapshot: GateSnapshot,
+  input: GateSnapshot,
   nowMs: number,
   candidate: DecisionRecord,
 ): GateResult {
   checkGateTime(nowMs);
+  const snapshot = readGate(input);
   if (candidate.feature !== snapshot.feature.plan.featureId) {
     return { validity: 'invalid', issues: [{ code: 'foreign_reference', id: candidate.feature }] };
   }
@@ -186,12 +196,13 @@ export function evaluateGateCandidate(
 }
 
 export function reviewGate(
-  snapshot: GateSnapshot,
+  input: GateSnapshot,
   nowMs: number,
   gate: GateKind,
   audit?: DecisionAudit,
 ): GateReview {
   checkGateTime(nowMs);
+  const snapshot = readGate(input);
   const { prior, gate1 } = history(snapshot);
   const selected = selectGateInputs(snapshot, gate);
   const review = assess(snapshot, gate, nowMs, prior, readAudit(audit, selected.inputHashes), selected);
