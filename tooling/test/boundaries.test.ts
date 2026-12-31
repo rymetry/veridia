@@ -127,7 +127,7 @@ test('imports in the allow table are accepted', () => {
       'core/src/file-ops.ts': "import 'node:fs/promises';",
       'core/src/git-settings.ts': "import 'node:child_process';",
       'core/src/input-file.ts':
-        "import 'node:child_process';\nimport 'node:fs/promises';\nimport 'node:process';\nimport 'node:util';",
+        "import 'node:child_process';\nimport 'node:process';\nimport 'node:util';",
       'core/src/sqlite-index.ts':
         "import 'node:child_process';\nimport 'node:fs/promises';\nimport 'node:process';\nimport 'node:timers/promises';\nexport const load = () => import('node:sqlite');",
       'core/src/yaml-parser.ts': "import 'node:util';",
@@ -156,6 +156,7 @@ test('imports outside the allow table are rejected', () => {
     'formal/src/process.ts': "import 'node:child_process';",
     'core/src/file-ops.ts': "import 'node:fs/promises';\nimport 'node:child_process';",
     'core/src/files.ts': "import 'node:fs/promises';",
+    'core/src/input-file.ts': "import 'node:fs/promises';",
     'core/src/other.ts': "export const load = () => import('node:sqlite');",
     'core/src/loader.ts': "import 'node:module';\nimport 'node:worker_threads';",
     'core/src/unprefixed.ts': "import 'fs';",
@@ -186,6 +187,7 @@ test('imports outside the allow table are rejected', () => {
     'not-in-allowed: packages/core/src/bad-lib.ts -> zod/mini',
     'not-in-allowed: packages/core/src/file-ops.ts -> child_process',
     'not-in-allowed: packages/core/src/files.ts -> fs/promises',
+    'not-in-allowed: packages/core/src/input-file.ts -> fs/promises',
     'not-in-allowed: packages/core/src/loader.ts -> module',
     'not-in-allowed: packages/core/src/loader.ts -> worker_threads',
     'not-in-allowed: packages/core/src/other.ts -> node:sqlite',

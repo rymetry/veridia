@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { expect, expectTypeOf, test } from 'vitest';
@@ -56,6 +56,84 @@ test.each(['boolean', 'string'] as const)('commands cannot redefine --json as %s
   const run = async () => result({});
   expect(() => createCli([{ name: 'show', options: { json: { type } }, run }]))
     .toThrow('--json は共通オプションです。');
+});
+
+test('unsupported aliases cannot change which command gets write access', () => {
+  const mode = { type: 'boolean', short: 'm' } as const;
+  const target = { type: 'string', short: 'm' } as const;
+  const show = defineCommand({
+    name: 'show', access: 'read', positional: 'required', options: { mode },
+    prepare: () => async (reader) => result({ canWrite: 'apply' in reader }),
+  });
+  const copy = defineCommand({
+    name: 'copy', access: 'write', directories: ['qa/questions'], options: { target },
+    prepare: () => async (store) => result({ canWrite: 'apply' in store }),
+  });
+  expect(() => createCli([show, copy])).toThrow(/--mode.*short/);
+  expect(() => createCli([copy, show])).toThrow(/--target.*short/);
+});
+
+test.each(['multiple', 'default', 'unknown'])('registration rejects the option property %s', (key) => {
+  const value = { type: 'string', required: true, [key]: true } as const;
+  const command = defineCommand({
+    name: 'test', access: 'no-store', options: { value },
+    prepare: (_, { options }) => async () => result({ value: options.value.trim() }),
+  });
+  expect(() => createCli([command])).toThrow(new RegExp('--value.*' + key));
+});
+
+test('registration rejects an option whose value parseArgs discards', () => {
+  const options = { ['__proto__']: { type: 'string', required: true } } as const;
+  expect(() => createCli([{ name: 'test', options, run: async () => result({}) }]))
+    .toThrow(/--__proto__/);
+});
+
+test('a command name cannot select different permissions in a different order', () => {
+  const prepare = () => async () => result({});
+  const read = { name: 'same', access: 'read', prepare } as const;
+  const write = { name: 'same', access: 'write', directories: ['qa/questions'], prepare } as const;
+  expect(() => createCli([read, write])).toThrow(/same.*重複/);
+  expect(() => createCli([write, read])).toThrow(/same.*重複/);
+});
+
+test('registration rejects missing entries with a definition error', () => {
+  expect(() => createCli(new Array<NamedCommand>(1))).toThrow(/コマンド定義/);
+});
+
+test('registration preserves the receiver of prototype methods', async () => {
+  class Legacy {
+    readonly name = 'legacy';
+    #value = 23;
+    async run() { return result({ value: this.#value }); }
+  }
+  class Prepared {
+    readonly name = 'prepared';
+    readonly access = 'no-store';
+    #value = 42;
+    prepare() { return async () => result({ value: this.#value }); }
+  }
+  const custom = createCli([new Legacy(), new Prepared()]);
+  expect(await invoke(custom, '', ['legacy'])).toEqual({
+    code: 0, ok: true, command: 'legacy', data: { value: 23 },
+  });
+  expect(await invoke(custom, '', ['prepared'])).toEqual({
+    code: 0, ok: true, command: 'prepared', data: { value: 42 },
+  });
+});
+
+test('check validates scope without accessing unused stdin', async () => {
+  const cwd = await emptyWorkspace();
+  const context = {
+    ...contextFor(cwd),
+    get stdin(): never { throw new Error('unused stdin'); },
+  };
+  expect(await runCli(['check', '--scope=Q-1', '--json'], context)).toBe(2);
+  expect(parseLine(context.stdout.text)).toEqual({
+    ok: false, command: null,
+    error: { code: 'USAGE', message: '--scope には有効な FEAT-* の ID を指定してください。', details: {} },
+  });
+  expect(context.stderr.text).toBe('');
+  expect(await readdir(cwd)).toEqual([]);
 });
 
 test('shared option types keep per-command requiredness and cannot be changed after registration', async () => {
@@ -186,6 +264,7 @@ test('usage errors precede store access and leave all artifacts, the stale DB an
     [['parse', 'extra', '--input=-'], /使い方/],
     [['parse', '--input='], /入力ファイルのパス/],
   ];
+  expect(cases.length).toBeGreaterThan(0);
   for (const [argv, message] of cases) {
     const failure = {
       code: 2, ok: false, command: null,
@@ -195,6 +274,12 @@ test('usage errors precede store access and leave all artifacts, the stale DB an
     expect(await snapshot(cwd)).toEqual(before);
     expect(await invoke(cli, join(cwd, 'missing'), argv)).toEqual(failure);
   }
+});
+
+test.skipIf(process.platform === 'win32')('workspace snapshots preserve dangling link targets', async () => {
+  const cwd = await emptyWorkspace();
+  await symlink('missing', join(cwd, 'alias'));
+  expect(await snapshot(cwd)).toMatchObject({ alias: { target: 'missing', bytes: null } });
 });
 
 test('the writer receives the positional argument, operation ID, both hashes and explicit audit file', async () => {

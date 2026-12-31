@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { isAbsolute, sep } from 'node:path';
+import native from 'node:path';
 import { execPath } from 'node:process';
 import { promisify } from 'node:util';
 import { OperationError } from './operation-error.ts';
@@ -14,13 +14,17 @@ const READ = `
     error => { process.stderr.write(error.code); process.exitCode = 1; }
   );`;
 
-export async function readInputFile(cwd: string, path: string): Promise<Uint8Array> {
+export function inputFilePath(cwd: string, path: string, { isAbsolute, sep } = native): string {
   if (!path) throw new OperationError('USAGE', '入力ファイルのパスを指定してください。');
   if (!isAbsolute(cwd)) {
     throw new OperationError('READ_FAILED', '作業ディレクトリには絶対パスが必要です。');
   }
   // join や resolve で .. を先に消すと、リンクや存在しないディレクトリを飛ばしてしまう。
-  const file = isAbsolute(path) ? path : cwd + sep + path;
+  return isAbsolute(path) ? path : cwd + sep + path;
+}
+
+export async function readInputFile(cwd: string, path: string): Promise<Uint8Array> {
+  const file = inputFilePath(cwd, path);
   try {
     const reading = run(execPath, ['-e', READ, file], {
       encoding: 'buffer', env: {}, maxBuffer: Infinity,

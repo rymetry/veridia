@@ -1,11 +1,48 @@
 import { ChildProcess, execFileSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { mkdir, symlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test, vi } from 'vitest';
 import { readInputFile } from '../src/index.ts';
+import { inputFilePath } from '../src/input-file.ts';
 import { emptyWorkspace, workspaceWith } from './workspace.ts';
+
+test.each([
+  ['/', 'audit.json', '/audit.json'],
+  ['/work/', 'link/../audit.json', '/work/link/../audit.json'],
+  ['/work', 'audit.json', '/work/audit.json'],
+  ['/work', '/audit.json', '/audit.json'],
+  ['/work', 'D:file', '/work/D:file'],
+  ['/work\\', 'file', '/work\\/file'],
+])('POSIX input keeps filesystem order at %s with %s', (cwd, file, expected) => {
+  expect(inputFilePath(cwd, file, posix)).toBe(expected);
+});
+
+test.each([
+  ['D:\\', 'audit.json', 'D:\\audit.json'],
+  ['D:/work/', 'audit.json', 'D:/work/audit.json'],
+  ['D:\\work', 'audit.json', 'D:\\work\\audit.json'],
+  ['D:\\work', 'C:/audit.json', 'C:/audit.json'],
+  ['\\\\host\\share', 'audit.json', '\\\\host\\share\\audit.json'],
+  ['D:\\work', '\\\\host\\share\\file', '\\\\host\\share\\file'],
+])('Windows input keeps the specified drive or share at %s with %s', (cwd, file, expected) => {
+  expect(inputFilePath(cwd, file, win32)).toBe(expected);
+});
+
+test.each(['\\', '/work', 'D:', 'D:work', '\\\\host', 'relative'])(
+  'Windows rejects a working directory without a complete root: %s', (cwd) => {
+    expect(() => inputFilePath(cwd, 'host\\share\\file', win32))
+      .toThrow(expect.objectContaining({ code: 'READ_FAILED', message: '作業ディレクトリには絶対パスが必要です。' }));
+  },
+);
+
+test.each(['\\audit.json', '/audit.json', 'D:audit.json', 'C:', '\\\\host'])(
+  'Windows rejects drive-dependent input %s', (file) => {
+    expect(() => inputFilePath('D:\\work', file, win32))
+      .toThrow(expect.objectContaining({ code: 'USAGE', message: 'ドライブに依存する入力パスは指定できません。' }));
+  },
+);
 
 test('explicit input preserves binary data and accepts relative and absolute names', async () => {
   const bytes = Buffer.alloc(1_048_577, 0xff);
