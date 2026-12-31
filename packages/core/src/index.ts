@@ -1,7 +1,6 @@
 export {
   openArtifactReader,
   openArtifactStore,
-  readInputFile,
   type ArtifactReader,
   type ArtifactStore,
   type ChangeSet,
@@ -41,6 +40,7 @@ export {
   type InitializedFile,
   type Initialization,
 } from './initialize-workspace.ts';
+export { readInputFile } from './input-file.ts';
 export type { ArtifactDirectory } from './layout.ts';
 export { managedPath, type ManagedPath } from './managed-path.ts';
 export { OperationError, type ErrorCode, type ErrorDetails } from './operation-error.ts';

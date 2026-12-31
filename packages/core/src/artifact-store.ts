@@ -47,17 +47,6 @@ export interface InitialStore extends ArtifactStore {
   ): Promise<readonly ManagedPath[]>;
 }
 
-/** 明示された入力ファイルは管理対象の成果物に限らない。 */
-export async function readInputFile(cwd: string, path: string): Promise<Uint8Array> {
-  try {
-    const bytes = await nodeFileOps.read(resolve(cwd, path));
-    if (bytes !== undefined) return bytes;
-  } catch (cause) {
-    throw new OperationError('READ_FAILED', '入力ファイルを読み取れませんでした。', {}, { cause });
-  }
-  throw new OperationError('READ_FAILED', '入力ファイルが見つかりません。');
-}
-
 export async function openArtifactReader(cwd: string): Promise<ArtifactReader> {
   const { read, list, caseVariants } = await openArtifactStore(cwd, []);
   return { read, list, caseVariants };
