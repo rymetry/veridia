@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { parseDecision, type DecisionRecord, type WatchBaseline } from '@veridia/schema';
 import { evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot } from '../src/index.ts';
 import { allFiles, approval, both, downgrade, reviewedPaths, watched, withFeature } from './gate-approval-fixtures.ts';
-import { file, hash, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
+import { decision, file, hash, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
 
 function source<T>(path: string, value: T) {
   return { ...file(path, JSON.stringify(value)), value };
@@ -27,6 +27,86 @@ const declared = withFeature(narrowed, {
 });
 const second = approval(narrowed, 'gate1+2', 2);
 const required = [{ code: 'policy_review_required', id: first.id }];
+
+test('keeps the lost plan obligation until the design prerequisite is restored', () => {
+  const wide = watched(['src/**'], 'required');
+  const plan = approval(wide, 'gate1', 1);
+  const design = approval({ ...wide, decisions: [plan] }, 'gate2', 2);
+  const missing = { code: 'undefined_reference', id: plan.id };
+  const obligation = { code: 'policy_review_required', id: plan.id };
+  const broken = { ...watched(['src/a.ts'], 'diagnostic'), decisions: [design] };
+  const orphan = evaluateGateDecisions({ ...wide, decisions: [design] }, now);
+  expect(orphan.gate2.validity).toBe('stale');
+  expect(orphan.gate2.issues).toStrictEqual([missing, { code: 'prerequisite_changed' }]);
+  const restored = evaluateGateDecisions({ ...wide, decisions: [design, plan] }, now);
+  expect(restored.gate1.validity).toBe('valid');
+  expect(restored.gate2.validity).toBe('valid');
+  const reviewed = withFeature(broken, { policyReview: { ...downgrade, previousDecisionId: plan.id } });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    expect(evaluateGatePlan({ ...broken, gate, nowMs: now }).issues).toStrictEqual([obligation]);
+    expect(reviewGate(broken, now, gate).issues).toStrictEqual([obligation]);
+    const attempt = approval(broken, gate, 3);
+    const result = both(broken, attempt);
+    expect(result.validity).toBe('stale');
+    expect(result.issues).toStrictEqual([obligation]);
+    const next = { ...broken, decisions: [attempt, design] };
+    expect(reviewGate(next, now, 'gate1').issues).toStrictEqual([obligation]);
+    expect(reviewedPaths(next).matches).toStrictEqual(allFiles);
+    const files = next.watch.files.map(f => f.path === 'src/b.ts' ? edited(f) : f);
+    const retry = approval(next, 'gate1+2', 4);
+    expect(both({ ...next, watch: { ...next.watch, files } }, retry).monitoring)
+      .toStrictEqual({ comparison: 'drift', definition: 'unchanged' });
+    expect(reviewGate(reviewed, now, gate).issues).toStrictEqual([missing, obligation]);
+    const repaired = { ...reviewed, decisions: [design, plan] };
+    expect(reviewGate(repaired, now, gate).issues).toStrictEqual([]);
+    expect(both(repaired, approval(repaired, gate, 3)).validity).toBe('valid');
+  }
+});
+
+test('does not revive a matching older plan or use it to approve a new design after a gap', () => {
+  const current = watched(['src/a.ts'], 'diagnostic');
+  const old = approval(current, 'gate1', 0);
+  const wide = { ...watched(['src/**'], 'required'), decisions: [old] };
+  const plan = approval(wide, 'gate1', 1);
+  const design = approval({ ...wide, decisions: [old, plan] }, 'gate2', 2);
+  const obligation = { code: 'policy_review_required', id: plan.id };
+  for (const decisions of [[old, design], [design, old]]) {
+    const input = { ...current, decisions };
+    expect(evaluateGateDecisions(input, now).gate1)
+      .toStrictEqual({ validity: 'stale', decision: old, issues: [obligation] });
+    const review = reviewGate(input, now, 'gate2');
+    expect(review.prerequisiteDecisionId).toBeUndefined();
+    expect(review.issues).toStrictEqual([{ code: 'gate1_required' }]);
+    const retry = parsed({ ...decision('gate2', 3), inputHashes: review.inputHashes, proof: review.proof,
+      prerequisiteDecisionId: old.id, baseline: reviewedPaths(input, 'gate2').baseline });
+    expect(both(input, retry).issues).toStrictEqual([{ code: 'prerequisite_changed' }]);
+    const saved = { ...input, decisions: [...decisions, retry] };
+    expect(reviewedPaths(saved).matches).toStrictEqual(allFiles);
+    expect(reviewGate(saved, now, 'gate1').issues).toStrictEqual([obligation]);
+    const cited = withFeature(saved, { policyReview: { ...downgrade, previousDecisionId: old.id } });
+    expect(reviewGate(cited, now, 'gate1').issues).toStrictEqual([obligation]);
+  }
+  for (const other of [parsed({ ...design, outcome: 'rejected' }), parsed({ ...design, feature: 'FEAT-other' })]) {
+    const input = { ...current, decisions: [other, old] };
+    expect(reviewGate(input, now, 'gate2').prerequisiteDecisionId).toBe(old.id);
+    expect(reviewGate(input, now, 'gate1').issues).toStrictEqual([]);
+  }
+});
+
+test('keeps every missing prerequisite across design conflicts and a later rejection', () => {
+  const plan = approval(snapshot, 'gate1', 1);
+  const design = approval({ ...snapshot, decisions: [plan] }, 'gate2', 2);
+  const peer = parsed({ ...design, id: 'GATE2-peer', prerequisiteDecisionId: 'GATE1-peer' });
+  const repeated = parsed({ ...design, id: 'GATE2-repeated' });
+  const denied = parsed({ ...decision('gate2', 4), outcome: 'rejected', prerequisiteDecisionId: 'GATE1-rejected' });
+  const issues = [plan.id, peer.prerequisiteDecisionId].map(id => ({ code: 'policy_review_required', id }));
+  for (const decisions of [[design, peer, repeated, denied], [denied, repeated, peer, design]]) {
+    const input = { ...snapshot, decisions };
+    expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(issues);
+    expect(both(input, approval(input, 'gate1', 2)).issues).toStrictEqual(issues);
+    expect(reviewGate({ ...input, decisions: [...decisions, plan] }, now, 'gate1').issues).toStrictEqual(issues.slice(1));
+  }
+});
 
 function references(scope: 'plan' | 'design') {
   const items = ['a', 'b', 'c'];

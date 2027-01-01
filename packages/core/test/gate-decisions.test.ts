@@ -543,9 +543,14 @@ test('keeps both obligations after either half of a combined approval conflicts'
     }
   }
   const peer = { ...second, ...decision('gate2', 2), prerequisiteDecisionId: 'GATE1-unknown' };
-  const approvalTie = { ...c, decisions: [peer, first, second] };
-  expect(reviewGate(approvalTie, now, 'gate1').issues)
-    .toStrictEqual([{ code: 'policy_review_required', id: first.id }]);
+  for (const decisions of [[peer, first, second], [first, second, peer]]) {
+    const approvalTie = { ...c, decisions };
+    expect(evaluateGateDecisions(approvalTie, now)).toStrictEqual({ gate1: conflict, gate2: conflict });
+    expect(reviewGate(approvalTie, now, 'gate1').issues).toStrictEqual([
+      { code: 'policy_review_required', id: first.id },
+      { code: 'policy_review_required', id: peer.prerequisiteDecisionId },
+    ]);
+  }
 });
 
 test('keeps the old policy after contradictory proof, while accepting a legitimate later edit', () => {
