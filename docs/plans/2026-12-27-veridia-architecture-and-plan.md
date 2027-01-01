@@ -87,7 +87,7 @@ flowchart LR
         AGY["Google Antigravity<br>plugin.json + rules/AGENTS.md + skills/ + PreToolUse Hook"]
     end
 
-    subgraph CLI_CORE["veridia（Node 24.15+・CLI コア JS のみ 600,000 bytes 未満をビルドで強制）"]
+    subgraph CLI_CORE["veridia（Node 24.15+（24 系）/26+・CLI コア JS のみ 600,000 bytes 未満をビルドで強制）"]
         CLI["veridia CLI (--json)<br>check / prove / evaluate-loop / review / decide / emit / impact"]
         SOLVER["Z3 短命隔離プロセス<br>OS native → workspace WASM → 検証済みキャッシュ"]
         SQLITE[".veridia/index.sqlite (gitignore)<br>node:sqlite 派生検索キャッシュ (WAL + busy_timeout)"]
