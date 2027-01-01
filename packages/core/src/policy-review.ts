@@ -53,35 +53,42 @@ export function policyDecisionIds(review: PolicyReview) {
   return [review.previousDecisionId, ...(review.additionalDecisionIds ?? [])];
 }
 
+function targetsById<T extends FormalTarget>(targets: readonly T[] | undefined) {
+  return new Map(targets?.map((target) => [targetId(target), target]));
+}
+
 export function assessPolicy(
   plan: PolicyPlan,
   { previousPlans, resolvePlan, unknown, lastReview }: PolicyHistory,
 ) {
   const review = plan.policyReview;
-  const after = new Map(plan.formalTargets?.map((target) => [targetId(target), target]));
+  const after = targetsById(plan.formalTargets);
   const known = new Set<string>();
   const affected = new Set<string>();
-  const changed: { old: ApprovedTarget; before: Map<string, ApprovedTarget> }[] = [];
+  const transfers: { old: ApprovedTarget; before: Map<string, ApprovedTarget> }[] = [];
   for (const decision of previousPlans) {
     if (unknown.has(decision.id)) affected.add(decision.id);
     // 同刻の別の承認に同じ要求があっても、この承認からの移動とは別に検査する。
-    const before = new Map(decision.formalTargets?.map((target) => [targetId(target), target]));
+    const before = targetsById(decision.formalTargets);
     for (const [key, old] of before) {
       known.add(key);
       const current = after.get(key);
       if (!current || old.requirements.some((id) => !current.requirements.includes(id))
           || (old.policy === 'required' && current.policy !== 'required')) {
         affected.add(decision.id);
-        changed.push({ old, before });
+        transfers.push({ old, before });
       }
     }
   }
   const issues: GateIssue[] = [];
   const references = new Map<number, GateIssue>();
   const outstanding = new Set(affected);
-  const referencedTargets = new Set<string>();
+  const sources = affected.size ? known : new Set<string>();
+  const canReusePriorMappings = !affected.size && review && lastReview && canonicalJson(lastReview) === canonicalJson(review);
   if (review) {
     const through = previousPlans.at(-1);
+    const declared = affected.size || canReusePriorMappings
+      ? undefined : new Set(review.mappings.map(({ from }) => targetId(from)));
     for (const [position, id] of policyDecisionIds(review).entries()) {
       const decision = resolvePlan(id);
       if ('code' in decision) {
@@ -92,14 +99,18 @@ export function assessPolicy(
         references.set(position, { code: 'undefined_reference', id });
         continue;
       }
-      for (const target of decision.formalTargets ?? []) referencedTargets.add(targetId(target));
       if (known.size || !review.mappings.length) outstanding.delete(id);
+      if (!declared) continue;
+      const before = targetsById(decision.formalTargets);
+      for (const [key, old] of before) {
+        if (!declared.has(key)) continue;
+        sources.add(key);
+        transfers.push({ old, before });
+      }
     }
   }
   for (const id of outstanding) issues.push({ code: 'policy_review_required', id });
   if (review) {
-    const canReusePriorMappings = !affected.size && lastReview && canonicalJson(lastReview) === canonicalJson(review);
-    const sources = affected.size ? known : referencedTargets;
     const mappings = new Map<string, Set<string>>();
     const invalid = new Set<string>();
     for (const { from, to } of review.mappings) {
@@ -111,7 +122,7 @@ export function assessPolicy(
         mappings.set(id, destinations);
       }
     }
-    for (const { old, before } of changed) {
+    for (const { old, before } of transfers) {
       const id = targetId(old);
       const current = after.get(id);
       const destinations = mappings.get(id);

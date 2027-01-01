@@ -311,6 +311,9 @@ describe('policy review against the previous plan approval', () => {
       .toStrictEqual([invalid]);
     expect(assess(history, { ...cited, mappings: [{ from: key, to: [tax] }] }, [other])).toStrictEqual([]);
     expect(assess(history, { ...cited, mappings: [] }, [other])).toStrictEqual([]);
+    const approved = [...decisionHistory, expanded, { ...accepted, policyReview: cited }];
+    expect(assess(approved, cited, [other])).toStrictEqual([]);
+    expect(assess(approved, { ...cited, reason: '再評価' }, [other])).toStrictEqual([invalid]);
   });
 
   test('carries forward only an identical accepted review whose extra mapping came from a tied approval', () => {
