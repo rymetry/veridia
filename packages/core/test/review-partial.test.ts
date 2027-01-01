@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
+import { reviewPlan } from '../src/gate-decisions.ts';
 import { answerHash, calculateReview, checkWorkspace, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
 import { approval, watched, withFeature } from './gate-approval-fixtures.ts';
 import { audit, featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
@@ -391,6 +392,21 @@ test.each(['absent', 'invalid design'] as const)('checks time and audits even wh
 
 const answered = { ...question, path: questionPath, answerHash: answerHash(question) };
 const designFields = ['design', 'proof', 'proofRequired', 'auditRequired', 'combinedAllowed', 'evidence', 'watch', 'reviewHash'];
+
+test('assesses the plan and its sources at the requested time without a parsed design', () => {
+  const questions = [source(questionPath, question)];
+  const incompleteness = [source(waiverPath, waiver)];
+  const complete = { ...snapshot, questions, incompleteness };
+  const saved = approval(complete, 'gate1', 1);
+  const feature = { ...snapshot.feature, design: { schemaVersion: plan.schemaVersion } };
+  const partial = { ...complete, feature, decisions: [saved] };
+  expect(() => reviewPlan(snapshot, now + 0.5, 'gate2')).toThrow(RangeError);
+  const due = { code: 'revisit_at_due', id: waiver.id };
+  expect(reviewPlan(partial, Date.parse(waiver.revisitAt), 'gate2')).toMatchObject({
+    plan, questions, incompleteness, issues: [due], previousPlans: [{ id: saved.id }],
+    previous: { gate1: { validity: 'stale', decision: saved, issues: [due] } },
+  });
+});
 
 test('keeps a policy regression and the plan history visible while the design is invalid', async () => {
   const records = { questions: [source(questionPath, question)], incompleteness: [source(waiverPath, waiver)] };

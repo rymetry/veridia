@@ -71,7 +71,7 @@ async function workspace(files: Files = {}, repository = true) {
   if (repository) commit();
   const omit = (...paths: string[]) =>
     git(cwd, 'sparse-checkout', 'set', '--no-cone', '/*', ...paths.map(path => '!/' + path));
-  return { cwd, commit, inspect, omit };
+  return { cwd, commit, inspect, omit, read };
 }
 
 type Result = ReturnType<typeof review>;
@@ -222,9 +222,15 @@ test.each([
 });
 
 test('does not claim that approvals are valid or absent when the index cannot be read', async () => {
-  const { cwd, inspect } = await workspace();
+  const { cwd, inspect, read } = await workspace();
   await writeFile(join(cwd, '.git/index'), 'broken');
-  const result = await inspect();
+  const input = await read();
+  expect(input.snapshot?.unparsed).toEqual(expect.arrayContaining([
+    expect.objectContaining({ category: 'project', path: 'qa/project.yaml' }),
+    expect.objectContaining({ category: 'questions', path: 'qa/questions' }),
+    expect.objectContaining({ category: 'decisions', path: 'qa/decisions' }),
+  ]));
+  const result = calculateReview(input, now);
   expect(result.previous?.gate1).toMatchObject(unverified);
   expect(result.previous?.gate2).toMatchObject({ validity: 'unverified', issues: [{ code: 'code_unavailable' }] });
   expect(result.comparison?.inputs).toBe('unavailable');
@@ -452,5 +458,32 @@ test('withholds a policy regression until every decision it depends on has been 
   expect(inspect(partial, [missing('qa/decisions/GATE1-2.yaml', 'decisions')])).toMatchObject(unverified);
   expect(inspect({ ...partial, questions: [] }, [missing(questionPath, 'questions')])).toMatchObject({
     validity: 'stale', issues: expect.arrayContaining([{ code: 'undefined_reference', id: 'GATE1-2' }]),
+  });
+});
+
+test('an unread charter cannot resolve an undefined requirement in a design review', () => {
+  const input = { ...snapshot, questions: [source(questionPath, { ...question, requirements: ['REQ-none'] })] };
+  const saved = approval(input, 'gate1+2', 1);
+  const result = review({ ...input, decisions: [saved] }, 'gate1+2', [missing('qa/exploratory', 'exploratory')]);
+  expect(result.previous?.gate2).toMatchObject({
+    validity: 'stale', issues: [{ code: 'undefined_reference', id: 'REQ-none' }],
+  });
+});
+
+test('compares a recorded design waiver by its bytes in a plan-only review', () => {
+  const design = { ...waiver, scope: 'design' as const };
+  const input = { ...snapshot, incompleteness: [source(waiverPath, design)] };
+  const decisions = [approval(input, 'gate1+2', 1)];
+  expect(review({ ...input, decisions }, 'gate1').previous?.gate1).toMatchObject(unverified);
+  const updated = { ...design, description: '国外と離島を除く' };
+  expect(review({ ...input, decisions, incompleteness: [source(waiverPath, updated)] }, 'gate1').previous?.gate1)
+    .toMatchObject(changed);
+});
+
+test('does not hide a known duplicate decision when another decision is unread', () => {
+  const foreign = { ...first, feature: 'FEAT-other' };
+  const result = review({ ...snapshot, decisions: [first, foreign] }, 'gate1', [missing(rejectionPath, 'decisions')]);
+  expect(result.previous?.gate1).toMatchObject({
+    validity: 'stale', issues: [{ code: 'duplicate_id', id: first.id }],
   });
 });

@@ -154,3 +154,21 @@ test('reads each file with the metadata of its own tracked prefix', async () => 
     'src/a.ts': Buffer.from('edit\r\n'), 'src/b.ts': Buffer.from('edit\n'),
   });
 });
+
+test.each([['SRC', 'src'], ['src', 'SRC']])(
+  'checks every former spelling of a directory when only %s contains the watched file',
+  async (child, other) => {
+    const { cwd, git, aliased, review } = await renamed(
+      { [featurePath]: feature('Src/a.ts'), [child + '/a.ts']: 'original' }, renames[0], { 'core.ignorecase': 'false' },
+    );
+    const original = 'Ö/app/' + child + '/a.ts';
+    const oid = git('rev-parse', ':' + original).toString().trim();
+    git('update-index', '--add', '--cacheinfo', ['100644', oid, 'Ö/app/' + other + '/readme'].join());
+    await move(cwd, child, 'Src');
+    const result = await review();
+    if (aliased) refused(result, 'code_unavailable');
+    else issued(result, ['Src/a.ts']);
+    git('update-index', '--force-remove', original);
+    issued(await review(), ['Src/a.ts']);
+  },
+);

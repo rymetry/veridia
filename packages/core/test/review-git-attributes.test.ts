@@ -242,3 +242,18 @@ test('ignores a removed attributes file only after Git also stops tracking it', 
   expect(git('show', ':' + code).toString()).toBe('new\n');
   expectStored(result, [code], { [code]: Buffer.from('new\n') });
 });
+
+test.each([
+  ['text=auto', 'texta=uto'],
+  ['channel=reviewx text', 'channel=review xtext'],
+])('keeps field boundaries when checking %s against %s in the working tree', async (recorded, current) => {
+  const { root, git, commit, review } = await repository({
+    [featurePath]: feature(code), [code]: 'old\n', '.gitattributes': '*.ts ' + recorded + '\n', 'src/.gitattributes': '*.md text\n',
+  });
+  commit();
+  await put(root, { '.gitattributes': '*.ts ' + current + '\n', [code]: 'new\r\n' });
+  await rm(join(root, 'src/.gitattributes'));
+  refused(await review('gate1+2'), 'code_unavailable');
+  git('add', '--', code);
+  expect(git('show', ':' + code).toString()).toBe('new\r\n');
+});
