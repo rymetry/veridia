@@ -130,6 +130,19 @@ test('keeps every missing prerequisite across design conflicts and a later rejec
   }
 });
 
+test('reports a missing plan once even if a later use of its ID would also require review', () => {
+  const wide = watched(['src/**'], 'required');
+  const plan = approval(wide, 'gate1', 1);
+  const design = approval({ ...wide, decisions: [plan] }, 'gate2', 2);
+  const future = parsed({ ...plan, decidedAt: decision('gate1', 3).decidedAt });
+  const input = { ...watched(['src/a.ts'], 'diagnostic'), decisions: [future, design] };
+  const issues = [{ code: 'policy_review_required', id: plan.id }];
+  expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(issues);
+  expect(both(input, approval(input, 'gate1', 4)).issues).toStrictEqual(issues);
+  const cited = withFeature(input, { policyReview: { ...downgrade, previousDecisionId: future.id } });
+  expect(reviewGate(cited, now, 'gate1').issues).toStrictEqual(issues);
+});
+
 function references(scope: 'plan' | 'design') {
   const items = ['a', 'b', 'c'];
   return {

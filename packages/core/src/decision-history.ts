@@ -1,5 +1,5 @@
 import {
-  isValidDecisionIdForGate, normalizeId, parseDecisionAudit,
+  compareTimestamps, isValidDecisionIdForGate, normalizeId, parseDecisionAudit,
   type DecisionAudit, type DecisionRecord, type FeaturePlan,
 } from '@veridia/schema';
 import { compareCodeUnit } from './layout.ts';
@@ -227,7 +227,8 @@ export function decisionHistory(
     const { prerequisiteDecisionId } = decision;
     const target = prerequisiteDecisionId === undefined ? undefined : resolvePlan(prerequisiteDecisionId, true);
     const prerequisite = target && 'code' in target ? target : undefined;
-    if (approved(decision) && prerequisite?.code === 'undefined_reference') {
+    if (target && approved(decision) &&
+        ('code' in target || !approved(target) || compareTimestamps(target.decidedAt, decision.decidedAt) > 0)) {
       missingPrerequisites.add(prerequisiteDecisionId!);
     }
     return { source, decision, audit, target, prerequisite };
@@ -245,8 +246,8 @@ export function decisionHistory(
     const { gate, baseline } = decision;
     const watchEligible = gate !== 'gate1+2' || (baseline === undefined && !sources) ||
       (baseline && isLegacyBaseline(baseline)) || canConfirmWatch(prior.watch, baseline);
-    const eligible = !missingPrerequisites.size && watchEligible && !duplicates.length && !artifacts.length && !policy?.issues.length &&
-      !policy?.references.size && !prerequisite && !audit.issues.length && consistent(decision, appliedPlan);
+    const eligible = !missingPrerequisites.size && watchEligible && !duplicates.length && !artifacts.length &&
+      !policy?.issues.length && !policy?.references.size && !audit.issues.length && consistent(decision, appliedPlan);
     return {
       conflict, source, decision, prior, references: { artifacts, duplicateDocuments, policy, prerequisite }, audit, eligible,
     };

@@ -1654,7 +1654,7 @@ test('distinguishes equal IDs with different failures and different IDs with equ
     ...snapshot.feature, plan: planWithInvalidRef, gate: 'gate1', nowMs: now, decisionHistory: decisions,
     questions: [], incompleteness: [], charters: [],
   });
-  expect(review.issues).toStrictEqual([duplicate, wrongKind]);
+  expect(review.issues).toStrictEqual([duplicate, wrongKind, { code: 'policy_review_required', id: g1.id }]);
   const rejected = { ...decision('gate2', 3), outcome: 'rejected' as const };
   for (const [id, issue] of [[g2.id, wrongKind], [g1.id, { code: 'duplicate_id', id: g1.id }]] as const) {
     expect(both(input, { ...rejected, prerequisiteDecisionId: id }).issues)

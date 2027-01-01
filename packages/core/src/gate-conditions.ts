@@ -137,10 +137,12 @@ export function inspectFeature(input: GateConditions, history?: PriorPlans) {
   });
   if (history && gate !== 'gate2') {
     const duplicates = new Set(history.duplicates.map(issue => issue.id));
+    const missing = new Set(history.missingPrerequisites);
     for (const issue of checkPolicyReview(plan, history.policies)) {
+      if (issue.code === 'policy_review_required') missing.delete(issue.id!);
       if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
     }
-    for (const id of history.missingPrerequisites) issues.push({ code: 'policy_review_required', id });
+    for (const id of missing) issues.push({ code: 'policy_review_required', id });
   }
 
   const design = planOnly ? undefined : input.design;
