@@ -757,7 +757,7 @@ test('only skips a nonmatching link if its target is a regular file', async () =
 
 test('excludes aliases of managed roots but observes independent case variants', async () => {
   const paths = ['QA/**', '.Veridia/**', 'qa/**', '.veridia/**'];
-  const { cwd, env, init, commit } = await workspace({
+  const { cwd, env, git, init, commit } = await workspace({
     [featurePath]: feature(paths), 'QA/lib.ts': 'a', '.Veridia/cache.ts': 'b', '.veridia/hidden.ts': 'ignored',
   });
   const aliases = existsSync(join(cwd, 'QA/project.yaml'));
@@ -811,10 +811,31 @@ test.each([true, false])('compares the saved scope even when the new scope is un
   expect(deleted.previous?.gate2?.monitoring?.comparison).toBe(empty ? 'match' : 'drift');
 });
 
-test('rejects an ignored nested repository when a watched directory overlaps it', async () => {
-  const { cwd, env, init, git } = await workspace({ '.gitignore': 'src/private/\n', 'src/private/index.ts': 'child' });
+test.each(['src/private/', 'src/private/sub/'])('applies %s before inspecting a nested repository', async ignore => {
+  const { cwd, env, init, git } = await workspace({ '.gitignore': ignore + '\n', 'src/private/sub/index.ts': 'child' });
   init();
-  git('init', '-q', '--template=', 'src/private');
+  git('init', '-q', '--template=', 'src/private/sub');
+  const skipped = await review(cwd, env);
+  expect(skipped.watch).toMatchObject({ ok: true, matches: [] });
+  issued(skipped);
+  await rm(join(cwd, 'src/private/sub/.git'), { recursive: true });
+  git('add', '-f', '--', 'src/private/sub/index.ts');
+  expect(git('ls-files', '--', 'src').toString()).toBe('src/private/sub/index.ts\n');
+  git('init', '-q', '--template=', 'src/private/sub');
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test.each(['directory', 'broken'])('excludes ignored untracked %s links before checking the target', async target => {
+  const { cwd, env, init } = await workspace({
+    [featurePath]: feature(['src/**/*.ts']), 'src/a.ts': 'a', 'lib/b.ts': 'b', '.gitignore': 'src/link\n',
+  });
+  init();
+  await openAs(cwd, 'src/link', 'lib');
+  if (target === 'broken') await rm(join(cwd, 'lib'), { recursive: true });
+  const ignored = await review(cwd, env);
+  expect(ignored.watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
+  issued(ignored);
+  await put(cwd, { '.gitignore': '' });
   expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
 });
 

@@ -1052,6 +1052,24 @@ describe('feature schemas: parsePlan and parseDesign', () => {
     });
   });
 
+  test('reports non-integer and out-of-range model numbers at their escaped pointers', () => {
+    const exact = [Number.MIN_SAFE_INTEGER, 0, Number.MAX_SAFE_INTEGER, '0.5', null];
+    const problem = (pointer: string) => ({
+      code: 'invalid_value', pointer, message: 'モデルの数値は安全整数にのみ対応しています',
+    });
+    expect(parseDesign({
+      schemaVersion: SCHEMA_VERSION,
+      formalModel: { 'a/b~': [{ weights: [1, 0.5, Number.MAX_SAFE_INTEGER + 1] }] },
+      structuredModel: { values: [Number.NaN, -Infinity, Infinity, Number.MIN_SAFE_INTEGER - 1] },
+    })).toStrictEqual({ ok: false, problems: [
+      problem('/formalModel/a~1b~0/0/weights/1'), problem('/formalModel/a~1b~0/0/weights/2'),
+      problem('/structuredModel/values/0'), problem('/structuredModel/values/1'),
+      problem('/structuredModel/values/2'), problem('/structuredModel/values/3'),
+    ] });
+    const model = { schemaVersion: SCHEMA_VERSION, structuredModel: { exact }, formalModel: { exact } };
+    expect(parseDesign(model)).toStrictEqual({ ok: true, value: model });
+  });
+
   test('validates formalModel, structuredModel, and exploratoryCharters plain object constraints', () => {
     const parsed = parseDesign({
       schemaVersion: SCHEMA_VERSION,

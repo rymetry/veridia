@@ -74,7 +74,9 @@ test('requests literal read-only Git operations and converts SHA-256 content wit
   expect(result.reviewHash).toBeDefined();
   expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from('code\n') }]);
   for (const [args, options] of respond.mock.calls) {
-    expect(args).toEqual(expect.arrayContaining(['--no-optional-locks', '-c', 'core.fsmonitor=false']));
+    expect(args.slice(0, 5)).toStrictEqual([
+      '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'advice.sparseIndexExpanded=false',
+    ]);
     expect(options.env).toStrictEqual({ PATH: expect.any(String), GIT_NO_LAZY_FETCH: '1' });
     expect(options.encoding).toBe('buffer');
     expect(options.shell).toBeFalsy();
@@ -83,7 +85,7 @@ test('requests literal read-only Git operations and converts SHA-256 content wit
   const query = (name: string) => commands.find(args => args.includes(name))?.slice(-2);
   expect(query('ls-tree')).toStrictEqual([head, '--']);
   const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
-  expect(conversions.map(args => args.slice(3))).toStrictEqual([
+  expect(conversions.map(args => args.slice(5))).toStrictEqual([
     ['check-attr', '-z', '--all', '--', path],
     ['hash-object', '--', path],
   ]);
@@ -229,7 +231,7 @@ test('uses one verified attribute source for conversion and the line-ending look
   const { commands, result } = await probe(sparse);
   expect(result.reviewHash).toBeDefined();
   const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
-  expect(conversions.map(args => args.slice(3))).toStrictEqual([
+  expect(conversions.map(args => args.slice(5))).toStrictEqual([
     ['check-attr', '-z', '--all', '--', path],
     ['--attr-source=HEAD', 'check-attr', '-z', '--all', '--', path],
     ['--attr-source=HEAD', 'hash-object', '--', path],
@@ -306,10 +308,10 @@ test('keeps distinct tracked spellings separate when core.ignorecase is off', as
   const entries = ['src/NEW.ts', path].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
   const { result, commands } = await probe({ '--stage': [0, entries], 'core.ignorecase': [0, 'false\n'] });
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
-  expect(commands.find(args => args.includes('--stage'))?.slice(3)).toStrictEqual([
+  expect(commands.find(args => args.includes('--stage'))?.slice(5)).toStrictEqual([
     'ls-files', '-v', '--stage', '--full-name', '-z', '--', ':(top,literal)',
   ]);
-  expect(commands.findLast(args => args.includes('ls-files'))?.slice(3)).toStrictEqual([
+  expect(commands.findLast(args => args.includes('ls-files'))?.slice(5)).toStrictEqual([
     'ls-files', '--full-name', '-z', '--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)', '--', ':(top,literal)' + path,
   ]);
   expect(commands.flat()).not.toContain('check-ignore');
@@ -318,7 +320,7 @@ test('keeps distinct tracked spellings separate when core.ignorecase is off', as
 test('asks Git to check the literal disk path for each untracked component', async () => {
   const { result, commands } = await probe({ '--stage': [0, ''] });
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
-  expect(commands.filter(args => args.includes('check-ignore')).map(args => args.slice(3))).toStrictEqual([
+  expect(commands.filter(args => args.includes('check-ignore')).map(args => args.slice(5))).toStrictEqual([
     ['check-ignore', '--no-index', '-q', '--', './src'], ['check-ignore', '--no-index', '-q', '--', './src/new.ts'],
   ]);
 });

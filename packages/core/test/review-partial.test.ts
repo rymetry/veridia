@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
-import { answerHash, calculateReview, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
+import { answerHash, calculateReview, checkWorkspace, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
 import { approval, watched, withFeature } from './gate-approval-fixtures.ts';
 import { audit, featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 import { put, workspaceWith, type Files } from './workspace.ts';
@@ -25,6 +25,37 @@ async function workspace(files: Files) {
 function source<T>(path: string, value: T) {
   return { ...file(path, JSON.stringify(value)), value };
 }
+
+test.each(['structuredModel', 'formalModel'])('checks %s numbers only when reviewing the design', async model => {
+  const raw = model === 'formalModel'
+    ? JSON.parse(Buffer.from(watched(['src/**'], 'required').feature.bytes).toString())
+    : { ...JSON.parse(featureText), designModes: [
+      { mode: 'structured-model', id: 'MODEL-a', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] },
+    ] };
+  delete raw[model];
+  const prefix = JSON.stringify(raw).slice(0, -1) + ',\n"' + model + '": {"limits": [\n';
+  const values = ['0.5', '9007199254740992', '.inf', '.nan', '1.0000000000000000001'];
+  const { cwd, review } = await workspace({
+    [featurePath]: prefix + values.join(',\n') + ']}}',
+    [questionPath]: JSON.stringify(question),
+  });
+  const expected = values.map((_, i) => ({
+    code: 'invalid_value', path: featurePath, pointer: '/' + model + '/limits/' + i, line: i + 3,
+    message: 'モデルの数値は安全整数にのみ対応しています',
+  }));
+  const check = await checkWorkspace(await openArtifactReader(cwd), { scope: plan.featureId });
+  expect(check.diagnostics.filter(d => d.pointer.startsWith('/' + model))).toStrictEqual(expected);
+  const result = await review('gate1+2');
+  expect(result.diagnostics).toStrictEqual(expected);
+  expect(result.questions[0]?.answerHash).toBe(answerHash(question));
+  expect(result).not.toHaveProperty('design');
+  expect(result).not.toHaveProperty('reviewHash');
+  const planning = await review('gate1');
+  expect(planning.diagnostics).toStrictEqual([]);
+  expect(planning.reviewHash).toBeDefined();
+  await put(cwd, { [featurePath]: prefix + 'null, "0.5", 1.0, 9007199254740991]}}' });
+  expect((await review('gate1+2')).design).toMatchObject({ [model]: { limits: [null, '0.5', 1, 9007199254740991] } });
+});
 
 test.each(['gate2', 'gate1+2'] as const)('does not infer an empty design or proof exemption for an invalid %s design', async gate => {
   const formal = watched(['src/**'], 'required').feature;
@@ -121,4 +152,41 @@ test('excludes unread charters and present design drafts from confirmed deletion
     validity: 'stale',
     issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }, { code: 'undefined_reference', id: design.id }],
   });
+});
+
+test('checks only the selected feature’s readable records while its design is invalid', () => {
+  const other = 'FEAT-unrelated';
+  const open = {
+    schemaVersion: 1, id: 'Q-open', feature: plan.featureId, scope: 'design', status: 'open',
+    question: '例外時の扱い', source: 'undefined_spec',
+  } as const;
+  const input = {
+    featureId: plan.featureId, gate: 'gate1+2', diagnostics: [], snapshot: undefined,
+    partial: { plan, incompleteness: [source(waiverPath, { ...waiver, feature: other })] },
+    questions: [source('qa/questions/Q-open.yaml', open), source(questionPath, { ...question, feature: other })],
+  } as const;
+  const result = calculateReview(input, Date.parse(waiver.revisitAt));
+  expect(result.issues).toStrictEqual([{ code: 'open_question', id: open.id }]);
+  expect(result.incompleteness).toStrictEqual([]);
+  expect(result.questions).toStrictEqual([{ ...open, path: 'qa/questions/Q-open.yaml' }]);
+  expect(result).not.toHaveProperty('reviewHash');
+  expect(() => calculateReview(input, Number.NaN)).toThrow('基準時刻が不正です');
+  const foreign = calculateReview({ ...input, featureId: other }, now);
+  expect(foreign.issues).toStrictEqual([{ code: 'foreign_reference', id: plan.featureId }]);
+  expect(foreign).not.toHaveProperty('plan');
+});
+
+test('a pure plan reassessment checks both document sets and the audit from the saved approval', () => {
+  const request = { featureId: plan.featureId, gate: 'gate1', diagnostics: [] } as const;
+  const complete = { ...snapshot, questions: [source(questionPath, question)], incompleteness: [source(waiverPath, waiver)] };
+  const joint = approval(complete, 'gate1+2', 1);
+  for (const input of [complete, { ...complete, questions: [] }, { ...complete, incompleteness: [] }]) {
+    const result = calculateReview({ ...request, snapshot: { ...input, decisions: [joint] } }, now);
+    expect(result.previous?.gate1).toStrictEqual(input === complete
+      ? { decision: joint, validity: 'unverified', issues: [] }
+      : { decision: joint, validity: 'stale', issues: [{ code: 'inputs_changed' }] });
+  }
+  const invalid = { ...joint, audit: { ...audit(joint.inputHashes), iterationCount: -1 } };
+  const result = calculateReview({ ...request, snapshot: { ...complete, decisions: [invalid] } }, now);
+  expect(result.previous?.gate1).toMatchObject({ validity: 'stale', issues: [{ code: 'audit_invalid' }] });
 });
