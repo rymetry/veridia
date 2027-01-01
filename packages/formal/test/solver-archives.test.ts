@@ -44,7 +44,7 @@ test('pins the complete locked dependency tree and the bytes in each npm archive
 
 test.each(['first', 'last'])('rejects a lockfile whose %s document has a syntax error', async (position) => {
   const text = await readFile(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8');
-  const line = /^lockfileVersion: .*\n/gm;
+  const line = /^lockfileVersion: .*\r?\n/gm;
   const starts = [...text.matchAll(line)];
   expect(starts).toHaveLength(2);
   const { index, 0: duplicate } = starts[position === 'first' ? 0 : 1]!;
