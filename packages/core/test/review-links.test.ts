@@ -306,3 +306,27 @@ test('counts only non-ignored or tracked candidates of an unrelated hard link', 
   if (aliased) unavailable(tracked);
   else available(tracked, ['src/ignored.ts', keep]);
 });
+
+test.each([
+  ['true', 'Ö.md', 'ö.md'],
+  ['false', 'Note.txt', 'note.txt'],
+])('resolves a nonmatching renamed link before applying a recursive glob with ignorecase=%s', async (fold, from, to) => {
+  const { root, review, watch } = await workspace();
+  git(root, 'config', 'core.ignorecase', fold);
+  await watch('src/**/*.ts');
+  await put(root, { 'src/doc.md': 'notes' });
+  await symlink('doc.md', join(root, 'src', from), 'file');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'nonmatching link');
+  const before = await review();
+  available(before);
+  await rename(join(root, 'src', from), join(root, 'temp'));
+  const linkPath = join(root, 'src', to);
+  await rename(join(root, 'temp'), linkPath);
+  expect.soft(await review()).toStrictEqual(before);
+  await watch('src/' + to);
+  unavailable(await review());
+  await watch('src/**/*.ts');
+  await rm(join(root, 'src/doc.md'));
+  unavailable(await review());
+});
