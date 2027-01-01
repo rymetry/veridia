@@ -6,7 +6,7 @@ import {
 } from './artifact-store.ts';
 import { decisionHistory, featureInputs } from './decision-history.ts';
 import type { GateSnapshot } from './gate-decisions.ts';
-import { covers, type SourceFile } from './gate-inputs.ts';
+import type { SourceFile } from './gate-inputs.ts';
 import { runGitBytes, type Environment } from './git-settings.ts';
 import { ATTRIBUTES_FILE, outsideCodeScope, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 import { isManagedPath, managedPathKey } from './managed-path.ts';
@@ -317,29 +317,40 @@ async function findIncompleteSources(
 ) {
   const separate = '別の Git リポジトリにある正本は確認できません';
   const problems = new Map<string, string>();
-  const directories: string[] = [];
-  for (const { category, directory } of TIER1_DIRECTORIES) {
-    if (category !== 'defects' && !(planOnly && category === 'exploratory')) directories.push(directory);
-  }
-  directories.push('qa');
-  for (const directory of directories) {
+  const sources = TIER1_DIRECTORIES
+    .filter(({ category }) => category !== 'defects' && !(planOnly && category === 'exploratory'))
+    .map(({ directory }) => directory);
+  for (const directory of [...sources, 'qa']) {
     if (await entryKind(join(cwd, directory, '.git')) !== 'absent') problems.set(directory, separate);
   }
   if (!index) return problems;
   // Git かファイルシステムが大小文字を区別しなければ、QA/ などの記録も同じ正本を指す。
   const foldsCase = index.key('QA') === 'qa' || await isSameEntry(join(cwd, 'QA'), join(cwd, 'qa'));
+  // 大小文字以外の違いは文字から推測せず、実体が同じときだけ同じ置き場所とみなす。
+  async function placeOf(name: string, places: readonly string[]) {
+    const usual = foldsCase ? managedPathKey(name) : name;
+    if (places.includes(usual)) return usual;
+    for (const place of places) {
+      if (await isSameEntry(join(cwd, name), join(cwd, place))) return place;
+    }
+  }
   const present = new Set(listed.map(({ path }) => path));
-  for (const { tag, path, gitlink, unmerged } of index.entries) {
-    const directory = directories.find(name => covers(name, managedPathKey(path)));
-    if (!directory || !(foldsCase || path.startsWith(directory))) continue;
-    const child = path.split('/')[directory.split('/').length];
-    const name = child ? directory + '/' + child : directory;
-    // 一覧は直下の隠しファイル以外をすべて正本として調べ、規則に合わない名前も診断する。
-    const inspected = directory === 'qa' ? managedPathKey(name) === PROJECT_FILE : !child?.startsWith('.');
-    if (child && !inspected) continue;
-    if (gitlink) problems.set(name, separate);
-    else if (unmerged) problems.set(name, 'Git の競合が未解決です');
-    else if (tag !== 'H' && !present.has(name)) problems.set(name, 'Git の追跡対象が未展開です');
+  const incomplete = index.entries.filter(({ tag, gitlink, unmerged }) => gitlink || unmerged || tag !== 'H');
+  for (const [top, entries] of Map.groupBy(incomplete, ({ path }) => path.split('/')[0]!)) {
+    // qa と異なる項目なら、その子やリンク先を調べない。
+    if (!await placeOf(top, ['qa'])) continue;
+    for (const { path, gitlink, unmerged } of entries) {
+      const [, second, third] = path.split('/');
+      const directory = second && await placeOf('qa/' + second, sources) || 'qa';
+      const child = directory === 'qa' ? second : third;
+      const name = child ? directory + '/' + child : directory;
+      // 一覧は直下の隠しファイル以外をすべて正本として調べ、規則に合わない名前も診断する。
+      const inspected = directory === 'qa' ? managedPathKey(name) === PROJECT_FILE : !child?.startsWith('.');
+      if (child && !inspected) continue;
+      if (gitlink) problems.set(name, separate);
+      else if (unmerged) problems.set(name, 'Git の競合が未解決です');
+      else if (!present.has(name)) problems.set(name, 'Git の追跡対象が未展開です');
+    }
   }
   return problems;
 }
