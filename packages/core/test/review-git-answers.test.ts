@@ -44,7 +44,7 @@ const answers: Record<string, Answer> = {
   'core.precomposeunicode': [1, ''],
   config: [1, ''],
   'hash-object': [0, blob + '\n'],
-  ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0H src/.gitattributes\0'],
+  ':(top,glob)**/.gitattributes': [0, ''],
   '--stage': [0, 'H 100644 ' + id + ' 0\t' + path + '\0'],
   'ls-files': [0, '0 lf \t' + path + '\0'],
 };
@@ -91,8 +91,8 @@ test('requests literal read-only Git operations and converts SHA-256 content wit
     ['hash-object', '--', path],
   ]);
   expect(commands.findLast(args => args.includes('ls-files'))?.slice(-2)).toStrictEqual(['--', ':(top,literal)' + path]);
-  expect(commands.find(args => args.includes('--deleted'))?.slice(-7)).toStrictEqual([
-    'ls-files', '-t', '-z', '--cached', '--deleted', '--', ':(top,glob)**/.gitattributes',
+  expect(commands.find(args => args.includes(':(top,glob)**/.gitattributes'))?.slice(5)).toStrictEqual([
+    'ls-files', '--full-name', '-z', '--', ':(top,glob)**/.gitattributes',
   ]);
   expect(commands.flat()).not.toContain('--attr-source=HEAD');
   expect(commands.find(args => args.includes('ls-tree'))).toContain('--full-tree');
@@ -246,8 +246,9 @@ test('retains sparse records under a tracked case variant of the workspace prefi
 });
 
 test('uses one verified attribute source for conversion and the line-ending lookup', async () => {
-  const sparse: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0S src/.gitattributes\0'] };
-  const { commands, result } = await probe(sparse);
+  const sparse: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, '.gitattributes\0src/.gitattributes\0'] };
+  const checkedOut = { [path]: source, '.gitattributes': '' };
+  const { commands, result } = await probe(sparse, false, checkedOut);
   expect(result.reviewHash).toBeDefined();
   const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
   expect(conversions.map(args => args.slice(5))).toStrictEqual([
@@ -256,6 +257,9 @@ test('uses one verified attribute source for conversion and the line-ending look
     ['--attr-source=HEAD', 'hash-object', '--', path],
   ]);
   expect(commands.findLast(args => args.includes('ls-files'))).toContain('--attr-source=HEAD');
+  const complete = await probe(sparse, false, { ...checkedOut, 'src/.gitattributes': '' });
+  expect(complete.result.reviewHash).toBe(result.reviewHash);
+  expect(complete.commands.flat()).not.toContain('--attr-source=HEAD');
   const failure = await probe({ ...sparse, 'pinned-check-attr': [128, answers['check-attr']![1]] });
   expect(failure.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   expect(failure.commands.flat()).not.toContain('hash-object');
@@ -264,7 +268,7 @@ test('uses one verified attribute source for conversion and the line-ending look
 test.each<[string, Record<string, Answer>]>([
   ['attribute warning', { 'check-attr': [0, '', 'warning'] }],
   ['different attributes', {
-    ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0R src/.gitattributes\0'],
+    ':(top,glob)**/.gitattributes': [0, '.gitattributes\0src/.gitattributes\0'],
     'pinned-check-attr': [0, ''],
   }],
   ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }],

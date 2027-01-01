@@ -542,10 +542,12 @@ test('review leaves a sealed v3 index untouched and check re-extracts model numb
       db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, path, '3'), path);
     }
   });
-  const before = await everything(root);
+  // everything は UTF-8 として読むため、SQLite の一部のバイト差を区別できない。
+  const observe = async () => [await everything(root), await readFile(join(root, INDEX))];
+  const before = await observe();
   const input = await readReviewInput(reader, { cwd: root, env: {}, featureId: 'FEAT-Pay', gate: 'gate2' });
   expect(calculateReview(input, now.getTime()).diagnostics).toStrictEqual(numeric);
-  expect(await everything(root)).toStrictEqual(before);
+  expect(await observe()).toStrictEqual(before);
   await expect(checkWorkspaceWithIndex(root, { now })).resolves.toStrictEqual(expected);
   database(root, db => {
     expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '4' }]);

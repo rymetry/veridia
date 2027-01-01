@@ -147,9 +147,12 @@ describe.skipIf(onWindows)('permissions', () => {
   });
 });
 
-test('recognizes a file through a link and propagates link resolution errors', async () => {
+test('recognizes a file through a link and propagates link resolution errors', async ({ skip }) => {
   const root = await workspaceWith({ file: 'contents' });
-  await symlink(join(root, 'file'), join(root, 'alias'), 'file');
+  // Windows では、開発者モードか権限がないとファイルへのリンクを作れない。ほかの失敗は見逃さない。
+  const failure: unknown = await symlink(join(root, 'file'), join(root, 'alias'), 'file').catch((error: unknown) => error);
+  skip(onWindows && failure instanceof Error && 'code' in failure && failure.code === 'EPERM', 'ファイルへのリンクを作る権限がない');
+  expect(failure).toBeUndefined();
   await expect(pointsToFile(join(root, 'alias'))).resolves.toBe(true);
   await symlink(join(root, 'loop'), join(root, 'loop'), 'file');
   await expect(pointsToFile(join(root, 'loop'))).rejects.toHaveProperty('code', 'ELOOP');

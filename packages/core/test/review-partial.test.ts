@@ -66,7 +66,7 @@ test.each(['gate2', 'gate1+2'] as const)('does not infer an empty design or proo
     [waiverPath]: JSON.stringify({ ...waiver, scope: 'design' }),
   });
   const request = readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate, featureId: plan.featureId });
-  await expect(request).resolves.toMatchObject({ snapshot: undefined, partial: { plan: formal.plan } });
+  await expect(request).resolves.toMatchObject({ snapshot: undefined, partial: { feature: { plan: formal.plan } } });
   const result = calculateReview(await request, Date.parse(waiver.revisitAt));
   expect(result.diagnostics).toMatchObject([{ pointer: '/defeaters', path: featurePath }]);
   expect(result.plan).toStrictEqual(formal.plan);
@@ -172,8 +172,10 @@ test('checks only the selected feature’s readable records while its design is 
   } as const;
   const input = {
     featureId: plan.featureId, gate: 'gate1+2', diagnostics: [], snapshot: undefined,
-    partial: { plan, incompleteness: [source(waiverPath, { ...waiver, feature: other })] },
-    questions: [source('qa/questions/Q-open.yaml', open), source(questionPath, { ...question, feature: other })],
+    partial: {
+      ...snapshot, incompleteness: [source(waiverPath, { ...waiver, feature: other })],
+      questions: [source('qa/questions/Q-open.yaml', open), source(questionPath, { ...question, feature: other })],
+    },
   } as const;
   const result = calculateReview(input, Date.parse(waiver.revisitAt));
   expect(result.issues).toStrictEqual([{ code: 'open_question', id: open.id }]);
@@ -385,4 +387,69 @@ test.each(['absent', 'invalid design'] as const)('checks time and audits even wh
     expect(result.issues).toStrictEqual([...due, { code: 'audit_findings' }]);
     expect(result).not.toHaveProperty('reviewHash');
   }
+});
+
+const answered = { ...question, path: questionPath, answerHash: answerHash(question) };
+const designFields = ['design', 'proof', 'proofRequired', 'auditRequired', 'combinedAllowed', 'evidence', 'watch', 'reviewHash'];
+
+test('keeps a policy regression and the plan history visible while the design is invalid', async () => {
+  const records = { questions: [source(questionPath, question)], incompleteness: [source(waiverPath, waiver)] };
+  const saved = approval({ ...watched(['src/**'], 'required'), ...records }, 'gate1', 1);
+  const diagnostic = JSON.parse(Buffer.from(watched(['src/**'], 'diagnostic').feature.bytes).toString());
+  const { cwd, review } = await workspace({
+    [featurePath]: JSON.stringify(diagnostic), 'qa/decisions/GATE1-1.yaml': JSON.stringify(saved),
+    [questionPath]: JSON.stringify(question), [waiverPath]: JSON.stringify(waiver),
+  });
+  const regression = { code: 'policy_review_required', id: 'GATE1-1' };
+  const before = { modelId: 'MODEL-order', functionId: 'total', requirements: ['REQ-a'], policy: 'required' };
+  const policies = [{ decisionId: 'GATE1-1', changes: [{ before, after: { ...before, policy: 'diagnostic' } }] }];
+  const complete = await review('gate1+2');
+  expect(complete.issues).toContainEqual(regression);
+  expect(complete.previous?.gate1).toStrictEqual({
+    validity: 'stale', decision: saved, issues: [{ code: 'inputs_changed' }, { code: 'policy_snapshot_mismatch' }],
+  });
+  expect(complete.comparison?.policies).toStrictEqual(policies);
+
+  await put(cwd, { [featurePath]: JSON.stringify({ ...diagnostic, designModes: 'draft' }) });
+  for (const [gate, issues] of [['gate2', []], ['gate1+2', [regression]]] as const) {
+    const due = [{ code: 'revisit_at_due', id: waiver.id }];
+    expect((await review(gate, Date.parse(waiver.revisitAt))).issues).toStrictEqual([...due, ...issues]);
+    const result = await review(gate);
+    expect(result.diagnostics).toMatchObject([{ path: featurePath, pointer: '/designModes' }]);
+    expect(result.issues).toStrictEqual(issues);
+    expect(result.previous).toStrictEqual({ gate1: complete.previous?.gate1 });
+    expect(result.previousPlans).toStrictEqual([{ id: 'GATE1-1', formalTargets: [before], policyReview: undefined }]);
+    expect(result.comparison).toStrictEqual({ inputs: 'unavailable', policies });
+    expect(result.questions).toStrictEqual([answered]);
+    expect(result.incompleteness).toStrictEqual([{ ...waiver, path: waiverPath }]);
+    expect(result.inputHashes).toStrictEqual({});
+    for (const field of designFields) expect(result).not.toHaveProperty(field);
+  }
+});
+
+test('keeps an unaffected plan approval and the plan’s own findings while the design is invalid', async () => {
+  const requirement = JSON.parse(featureText).requirements[0];
+  const input = withFeature(snapshot, { requirements: [{ ...requirement, source: undefined }] });
+  const saved = approval(input, 'gate1', 1);
+  const raw = JSON.parse(Buffer.from(input.feature.bytes).toString());
+  const { cwd, review } = await workspace({
+    [featurePath]: JSON.stringify({ ...raw, designModes: 'draft' }), 'qa/decisions/GATE1-1.yaml': JSON.stringify(saved),
+  });
+  const result = await review('gate1+2');
+  expect(result.issues).toStrictEqual([]);
+  expect(result.warnings).toStrictEqual([{ code: 'source_incomplete', id: 'REQ-a' }]);
+  expect(result.previous).toStrictEqual({ gate1: { validity: 'valid', decision: saved, issues: [] } });
+  expect(result.previous).toStrictEqual((await review('gate1')).previous);
+
+  await put(cwd, { 'qa/decisions/GATE1-2.yaml': 'outcome: [' });
+  expect((await review('gate1+2')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  await rm(join(cwd, 'qa/decisions'), { recursive: true });
+  await put(cwd, { [featurePath]: JSON.stringify({ ...raw, tailoring: 'formal-critical', designModes: 'draft' }) });
+  const initial = await review('gate1+2');
+  expect(initial.issues).toStrictEqual([
+    { code: 'formal_target_missing', id: plan.featureId }, { code: 'combined_not_allowed', id: plan.featureId },
+  ]);
+  expect(initial.previous).toStrictEqual({ gate1: { validity: 'none', issues: [] } });
+  expect(initial.previousPlans).toStrictEqual([]);
+  expect(initial.comparison).toStrictEqual({ inputs: 'unavailable', policies: [] });
 });

@@ -1,0 +1,306 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { rm, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, onTestFinished, test, vi } from 'vitest';
+import * as fileOps from '../src/file-ops.ts';
+import { question } from './gate-fixtures.ts';
+import { feature, featurePath, foldsCase, issued, move, refused, repository } from './review-git-fixtures.ts';
+import { put } from './workspace.ts';
+
+const code = { 'src/a.ts': 'a', 'src/b.ts': 'b' };
+const openQuestion = JSON.stringify({
+  schemaVersion: 1, id: 'Q-open', feature: question.feature, scope: 'plan',
+  source: 'undefined_spec', question: '注文を中止できるか', status: 'open',
+});
+const separate = (path: string) => ({
+  code: 'unexpected_file', path, pointer: '', line: null, message: '別の Git リポジトリにある正本は確認できません',
+});
+const unknown = {
+  code: 'unexpected_file', path: 'qa', pointer: '', line: null, message: 'Git の追跡状態を確認できません',
+};
+const unexpanded = (path: string) => ({
+  code: 'unexpected_file', path, pointer: '', line: null, message: 'Git の追跡対象が未展開です',
+});
+const gates = ['gate1', 'gate1+2'] as const;
+
+test.each([
+  ['160000', false], ['120000', false], ['100644', true], ['100755', true],
+])('only treats a regular file at qa in HEAD as an empty former scope (mode %s)', async (mode, empty) => {
+  const { root, git, review } = await repository({ ...code, [featurePath]: feature('src/a.ts') });
+  git('add', 'src');
+  git('commit', '-qm', 'code');
+  const oid = git('rev-parse', mode === '160000' ? 'HEAD' : 'HEAD:src/a.ts').toString().trim();
+  git('update-index', '--add', '--cacheinfo', [mode, oid, 'qa'].join());
+  git('commit', '-qm', 'former qa');
+  git('update-index', '--force-remove', 'qa');
+  git('add', 'qa');
+  const result = await review('gate1+2');
+  if (empty) {
+    issued(result, ['src/a.ts']);
+    expect(result.watch).toMatchObject({ baseline: { previousPaths: [] } });
+  } else refused(result, 'paths_unknown');
+  await put(root, { 'src/b.ts': 'changed' });
+  expect((await review('gate1+2')).reviewHash).toBe(result.reviewHash);
+  issued(await review('gate1'));
+});
+
+test.each([
+  ['160000', false], ['120000', false], ['100644', true],
+])('applies the same rule to the workspace directory itself (mode %s)', async (mode, empty) => {
+  const { git, review } = await repository({ ...code, [featurePath]: feature('src/a.ts') }, 'app');
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  const oid = mode === '160000' ? git('rev-parse', 'HEAD') : git('hash-object', '-w', 'app/src/a.ts');
+  git('update-index', '--add', '--cacheinfo', [mode, oid.toString().trim(), 'app'].join());
+  git('commit', '-qm', 'former app');
+  git('update-index', '--force-remove', 'app');
+  git('add', 'app');
+  const result = await review('gate1+2');
+  if (empty) {
+    issued(result, ['src/a.ts']);
+    expect(result.watch).toMatchObject({ baseline: { previousPaths: [] } });
+  } else refused(result, 'paths_unknown');
+});
+
+test.each([['100644', true], ['120000', false]])(
+  'finds the former tree beside a case variant that is not a tree (mode %s)', async (mode, found) => {
+    const { cwd, git, review } = await repository({ ...code, [featurePath]: feature('src/*.ts') }, 'app', { 'core.ignorecase': 'false' });
+    git('add', 'app');
+    const oid = git('rev-parse', ':app/src/a.ts').toString().trim();
+    git('update-index', '--add', '--cacheinfo', [mode, oid, 'APP'].join());
+    git('commit', '-qm', 'both');
+    git('update-index', '--force-remove', 'APP');
+    git('config', 'core.ignorecase', 'true');
+    await put(cwd, { [featurePath]: feature('src/a.ts') });
+    const result = await review('gate1+2');
+    if (found) {
+      issued(result, ['src/a.ts', 'src/b.ts']);
+      expect(result.watch).toMatchObject({ baseline: { previousPaths: ['src/*.ts'] } });
+    } else refused(result, 'paths_unknown');
+  },
+);
+
+test('does not treat an aliased former submodule as a new workspace', async () => {
+  const { root, git, review } = await repository({ ...code, [featurePath]: feature('src/a.ts') }, 'Ö/app');
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  git('update-index', '--add', '--cacheinfo', ['160000', git('rev-parse', 'HEAD').toString().trim(), 'Ö'].join());
+  git('commit', '-qm', 'submodule');
+  git('update-index', '--force-remove', 'Ö');
+  await move(root, 'Ö', 'ö');
+  const result = await review('gate1+2', join(root, 'ö/app'));
+  if (existsSync(join(root, 'Ö'))) refused(result, 'paths_unknown');
+  else issued(result, ['src/a.ts']);
+});
+
+const collected = ['qa', 'qa/features', 'qa/questions', 'qa/incompleteness', 'qa/decisions'];
+test.each([
+  ...collected.map(path => [path, true, true] as const),
+  ['qa/exploratory', false, true], ['qa/defects', false, false], ['qa/generated', false, false],
+  ['qa/questions-old', false, false],
+] as const)('checks an unexpanded submodule at %s against the sources of each gate', async (path, planned, designed) => {
+  const { git, review } = await repository(code);
+  git('add', 'src');
+  git('commit', '-qm', 'code');
+  git('update-index', '--add', '--cacheinfo', ['160000', git('rev-parse', 'HEAD').toString().trim(), path].join());
+  for (const [gate, blocked] of [['gate1', planned], ['gate1+2', designed]] as const) {
+    const result = await review(gate);
+    if (!blocked) {
+      issued(result);
+      continue;
+    }
+    expect(result.diagnostics).toStrictEqual([separate(path)]);
+    expect(result).not.toHaveProperty('reviewHash');
+  }
+});
+
+test('refuses sources in a submodule whether or not its contents are complete', async () => {
+  const { home, root, git, commit, review } = await repository(code);
+  commit();
+  const child = join(home, 'child');
+  await put(child, { 'Q-open.yaml': openQuestion });
+  git('init', '-q', '--template=', child);
+  git('-C', child, 'add', '--all');
+  git('-C', child, 'commit', '-qm', 'question');
+  git('submodule', 'add', '-q', child, 'qa/questions');
+  git('commit', '-qm', 'submodule');
+
+  const expanded = await review('gate1');
+  expect(expanded.issues).toMatchObject([{ code: 'open_question', id: 'Q-open' }]);
+  expect(expanded.diagnostics).toStrictEqual([separate('qa/questions')]);
+  git('-C', join(root, 'qa/questions'), 'sparse-checkout', 'set', '--no-cone', '/*', '!/Q-open.yaml');
+  const sparse = await review('gate1');
+  git('-C', join(root, 'qa/questions'), 'sparse-checkout', 'disable');
+  git('submodule', 'deinit', '-f', '--', 'qa/questions');
+  for (const hidden of [sparse, await review('gate1'), await review('gate1+2')]) {
+    expect(hidden.issues).toStrictEqual([]);
+    expect(hidden.diagnostics).toStrictEqual([separate('qa/questions')]);
+    expect(hidden).not.toHaveProperty('reviewHash');
+  }
+
+  git('rm', '-q', '--cached', 'qa/questions');
+  await put(root, { 'qa/questions/Q-open.yaml': openQuestion });
+  const restored = await review('gate1');
+  expect(restored.diagnostics).toStrictEqual([]);
+  expect(restored.issues).toMatchObject([{ code: 'open_question', id: 'Q-open' }]);
+  await rm(join(root, 'qa/questions/Q-open.yaml'));
+  issued(await review('gate1'));
+});
+
+test.each(['directory', 'file'])('refuses sources below an independent .git %s inside and outside Git', async kind => {
+  const { home, root, git, commit, review } = await repository({ ...code, '.gitignore': '/qa/\n' });
+  commit();
+  for (const outer of ['git', 'raw']) {
+    if (outer === 'raw') await rm(join(root, '.git'), { recursive: true, maxRetries: 10, retryDelay: 100 });
+    for (const [path, planned, designed] of [
+      ...collected.map(name => [name, true, true] as const), ['qa/exploratory', false, true], ['qa/defects', false, false], ['qa/generated', false, false],
+    ] as const) {
+      const inner = join(root, path);
+      const storage = join(home, outer + path.replace('/', '-'));
+      execFileSync('git', ['init', '-q', '--template=', ...(kind === 'file' ? ['--separate-git-dir=' + storage] : []), inner], { env: process.env });
+      for (const [gate, blocked] of [['gate1', planned], ['gate1+2', designed]] as const) {
+        const result = await review(gate);
+        expect.soft(result.diagnostics, [outer, path, gate].join()).toStrictEqual(blocked ? [separate(path)] : []);
+        expect.soft(result.reviewHash === undefined, [outer, path, gate].join()).toBe(blocked);
+      }
+      await rm(join(inner, '.git'), { recursive: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }
+  expect(() => git('status')).toThrow();
+});
+
+test('accepts a workspace that is itself a linked worktree or an expanded submodule', async () => {
+  const { home, root, git, commit, review } = await repository(code);
+  commit();
+  const linked = join(home, 'linked');
+  git('worktree', 'add', '-qd', linked, 'HEAD');
+  const parent = join(home, 'parent');
+  git('init', '-q', '--template=', parent);
+  git('-C', parent, 'submodule', 'add', '-q', root, 'app');
+  for (const cwd of [linked, join(parent, 'app')]) {
+    issued(await review('gate1', cwd));
+    issued(await review('gate1+2', cwd), ['src/a.ts', 'src/b.ts']);
+  }
+});
+
+test('refuses a workspace placed inside an unexpanded submodule', async () => {
+  const { git, review } = await repository(code, 'packages/app');
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  const commit = git('rev-parse', 'HEAD').toString().trim();
+  for (const path of ['packages', 'packages/app']) {
+    git('update-index', '--add', '--cacheinfo', ['160000', commit, path].join());
+    expect(() => git('add', '--', 'packages/app/src/a.ts')).toThrow(/submodule/);
+    const result = await review('gate1');
+    expect(result.diagnostics).toStrictEqual([unknown]);
+    expect(result).not.toHaveProperty('reviewHash');
+    git('update-index', '--force-remove', path);
+  }
+  git('update-index', '--add', '--cacheinfo', ['160000', commit, 'packages/other'].join());
+  issued(await review('gate1'));
+  git('update-index', '--force-remove', 'packages/other');
+  // ディレクトリに置き換えられた通常ファイルは、正本を隠さない。
+  git('update-index', '--add', '--cacheinfo', ['100644', git('hash-object', '-w', 'packages/app/src/a.ts').toString().trim(), 'packages/app'].join());
+  issued(await review('gate1'));
+});
+
+test.each(['true', 'false'])('recognizes omitted sources under another spelling with ignorecase=%s', async fold => {
+  const { root, git, commit, review } = await repository(code, '.', { 'core.ignorecase': fold });
+  commit();
+  const same = fold === 'true' || foldsCase(root);
+  const oid = git('rev-parse', 'HEAD').toString().trim();
+  const blob = git('rev-parse', 'HEAD:src/a.ts').toString().trim();
+  for (const [mode, tracked, expected] of [
+    ['100644', 'QA/questions/Q-open.yaml', unexpanded('qa/questions/Q-open.yaml')],
+    ['100644', 'qa/Decisions/GATE1-Past.yaml', unexpanded('qa/decisions/GATE1-Past.yaml')],
+    ['160000', 'QA/questions', separate('qa/questions')],
+  ] as const) {
+    git('update-index', '--add', '--cacheinfo', [mode, mode === '160000' ? oid : blob, tracked].join());
+    if (mode === '100644') git('update-index', '--skip-worktree', '--', tracked);
+    const result = await review('gate1');
+    expect.soft(result.diagnostics, tracked).toStrictEqual(same ? [expected] : []);
+    expect.soft(result.reviewHash === undefined, tracked).toBe(same);
+    git('update-index', '--force-remove', tracked);
+  }
+  issued(await review('gate1'));
+});
+
+test('does not overlook an omitted link in place of a source directory', async () => {
+  const { root, git, commit, review } = await repository({ ...code, 'other/Q-open.yaml': openQuestion });
+  await symlink('../other', join(root, 'qa/questions'), 'dir');
+  git('config', 'core.symlinks', 'true');
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/*', '!/qa/questions');
+  expect(existsSync(join(root, 'qa/questions'))).toBe(false);
+  const result = await review('gate1');
+  expect(result.diagnostics).toStrictEqual([unexpanded('qa/questions')]);
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+const long = 'x'.repeat(300);
+
+test('ignores sibling and unwatched names too long for the file system', async () => {
+  const { cwd, git, commit, review } = await repository({ ...code, [featurePath]: feature('src/*.ts') }, 'app');
+  commit();
+  const before = await review('gate1+2');
+  issued(before, ['src/a.ts', 'src/b.ts']);
+  const oid = git('rev-parse', 'HEAD:app/src/a.ts').toString().trim();
+  for (const path of [long + '/a.ts', 'app/src/' + long + '.md', 'app/' + long + '/a.ts']) {
+    git('update-index', '--add', '--cacheinfo', ['100644', oid, path].join());
+    issued(await review('gate1'));
+    expect(await review('gate1+2')).toStrictEqual(before);
+  }
+  git('commit', '-qm', 'long names');
+  await put(cwd, { [featurePath]: feature('src/a.ts') });
+  const narrowed = await review('gate1+2');
+  issued(narrowed, ['src/a.ts', 'src/b.ts']);
+  expect(narrowed.watch).toMatchObject({ baseline: { previousPaths: ['src/*.ts'] } });
+});
+
+// Windows では、長すぎる名前も存在しない名前と同じエラーになる。
+test.skipIf(process.platform === 'win32')('does not take a watched name that cannot be checked out for a deletion', async () => {
+  const { root, git, commit, review } = await repository(code);
+  commit();
+  const oid = git('rev-parse', 'HEAD:src/a.ts').toString().trim();
+  for (const path of ['src/' + long + '.ts', 'src/' + long + '/a.ts']) {
+    git('update-index', '--add', '--cacheinfo', ['100644', oid, path].join());
+    refused(await review('gate1+2'), 'code_unavailable');
+    issued(await review('gate1'));
+    git('update-index', '--force-remove', path);
+  }
+  await rm(join(root, 'src/b.ts'));
+  issued(await review('gate1+2'), ['src/a.ts']);
+});
+
+test.each(['EACCES', 'EPERM', 'EIO'])('diagnoses an unreadable candidate instead of skipping it or crashing (%s)', async code => {
+  const { root, commit, review } = await repository({ 'src/a.ts': 'a' }, 'app');
+  await put(root, { 'docs/readme': 'docs' });
+  commit();
+  const before = await review('gate1');
+  issued(before);
+  const identity = fileOps.entryIdentity;
+  const spy = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async path => {
+    if (path === join(root, 'docs')) throw Object.assign(new Error(code), { code });
+    return identity(path);
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  for (const gate of gates) {
+    const result = await review(gate);
+    expect(result.diagnostics).toStrictEqual([unknown]);
+    expect(result).not.toHaveProperty('reviewHash');
+  }
+  spy.mockRestore();
+  expect(await review('gate1')).toStrictEqual(before);
+});
+
+test('diagnoses a source directory whose Git boundary cannot be inspected', async () => {
+  const { root, commit, review } = await repository(code);
+  commit();
+  const { kind } = fileOps.nodeFileOps;
+  const spy = vi.spyOn(fileOps.nodeFileOps, 'kind').mockImplementation(async path => {
+    if (path === join(root, 'qa/questions/.git')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return kind(path);
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  const result = await review('gate1');
+  expect(result.diagnostics).toStrictEqual([unknown]);
+  expect(result).not.toHaveProperty('reviewHash');
+});

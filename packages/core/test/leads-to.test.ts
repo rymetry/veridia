@@ -7,6 +7,7 @@ vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof import('node:fs/promises')>()),
   realpath: vi.fn(),
   lstat: async (path: string, options?: { bigint?: boolean }) => {
+    if (path.startsWith('E')) throw Object.assign(new Error(path), { code: path });
     const [dev, ino, mode = 0n] = path.split('/').map(value => options?.bigint ? BigInt(value) : Number(value));
     return { dev, ino, mode };
   },
@@ -37,4 +38,14 @@ test('distinguishes entry kinds while ignoring permission changes', async () => 
   const file = await entryIdentity('1/23/0o100644');
   expect(file).toBe(await entryIdentity('1/23/0o100600'));
   expect(file).not.toBe(await entryIdentity('1/23/0o120644'));
+});
+
+test.each([['ENOENT', undefined], ['ENOTDIR', undefined], ['ENAMETOOLONG', null]])(
+  'distinguishes an absent entry from a name that cannot exist: %s', async (code, identity) => {
+    await expect(entryIdentity(code)).resolves.toBe(identity);
+  },
+);
+
+test.each(['EACCES', 'EPERM', 'ELOOP', 'EIO'])('does not take an unreadable entry for an absent one: %s', async (code) => {
+  await expect(entryIdentity(code)).rejects.toMatchObject({ code });
 });

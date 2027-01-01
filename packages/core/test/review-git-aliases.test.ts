@@ -1,0 +1,157 @@
+import { existsSync } from 'node:fs';
+import { chmod, link, lstat, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, onTestFinished, test } from 'vitest';
+import { openAs } from './git.ts';
+import { expectStored, feature, featurePath, issued, move, refused, repository } from './review-git-fixtures.ts';
+import { put, type Files } from './workspace.ts';
+
+/** Git が別名とみなす親の改名。ファイルシステムが同じ名前とみなす環境では、旧名の追跡が残る。 */
+const renames = [['Ö', 'ö'], ['cafe\u0301', 'café']] as const;
+
+async function renamed(files: Files, [from, to]: readonly [from: string, to: string] = renames[0], config = {}) {
+  const fixture = await repository(files, from + '/app', { 'core.precomposeunicode': 'false', ...config });
+  fixture.commit();
+  if (from !== from.normalize()) fixture.git('config', 'core.precomposeunicode', 'true');
+  await move(fixture.root, from, to);
+  const cwd = join(fixture.root, to, 'app');
+  const aliased = existsSync(fixture.cwd);
+  return { ...fixture, cwd, aliased, review: (gate: 'gate1' | 'gate1+2' = 'gate1+2') => fixture.review(gate, cwd) };
+}
+
+test.each(renames)('watches an addition beside names tracked under the former parent %s', async (...names) => {
+  const { cwd, git, review } = await renamed({ [featurePath]: feature('Src/new.ts'), 'src/other.md': 'other' }, names);
+  await move(cwd, 'src', 'Src');
+  await put(cwd, { 'Src/new.ts': 'first' });
+  const first = await review();
+  issued(first, ['Src/new.ts']);
+  git('-C', cwd, 'add', '--', 'Src/new.ts');
+  expect(git('-C', cwd, 'ls-files', '-z', '--', 'Src').toString()).toBe('Src/new.ts\0');
+  const staged = await review();
+  issued(staged, ['Src/new.ts']);
+  expect(staged.watch).toMatchObject({ baseline: first.watch?.ok ? { digest: first.watch.baseline.digest } : {} });
+  await put(cwd, { 'Src/new.ts': 'second' });
+  const second = await review();
+  issued(second, ['Src/new.ts']);
+  expect(second.reviewHash).not.toBe(staged.reviewHash);
+});
+
+test.each([
+  ['src/A.ts', false], ['Src/A.ts', true], ['Src/a.ts', true],
+])('refuses a new name %s of an entry tracked only under the former parent', async (path, directory) => {
+  const { cwd, git, root, aliased, review } = await renamed({ [featurePath]: feature(path), 'src/a.ts': 'one', 'src/b.ts': 'two' });
+  if (directory) await move(cwd, 'src', 'Src');
+  if (path.endsWith('A.ts')) await move(cwd, (directory ? 'Src' : 'src') + '/a.ts', path);
+  const result = await review();
+  if (aliased) refused(result, 'code_unavailable');
+  else issued(result, [path]);
+
+  await put(cwd, { [featurePath]: feature('src/unrelated.ts') });
+  issued(await review('gate1'));
+  git('-C', root, 'rm', '-rq', '--cached', '--', 'Ö');
+  git('add', '--all');
+  await put(cwd, { [featurePath]: feature(path) });
+  issued(await review('gate1'));
+  const settled = await review();
+  expect(settled.watch).toMatchObject({ ok: true, matches: [path] });
+});
+
+test('applies ignore rules to untracked directories despite a former tracked spelling', async () => {
+  const { cwd, git, review } = await renamed({ [featurePath]: feature('src/**/*.ts'), 'src/notes.md': 'notes' });
+  await put(cwd, { '.gitignore': '/src/\n', 'src/lib.ts': 'nested' });
+  git('init', '-q', '--template=', join(cwd, 'src'));
+  const ignored = await review();
+  issued(ignored, []);
+  await put(cwd, { '.gitignore': '' });
+  refused(await review(), 'code_unavailable');
+});
+
+test('does not follow a link that replaced a directory tracked under the former parent', async () => {
+  const { cwd, review } = await renamed({ [featurePath]: feature('src/*.ts'), 'lib/a.ts': 'old' });
+  await rm(join(cwd, 'lib'), { recursive: true });
+  await put(cwd, { 'src/a.ts': 'new' });
+  await openAs(cwd, 'lib', 'src');
+  const before = await review();
+  issued(before, ['src/a.ts']);
+  await put(cwd, { 'src/a.ts': 'edited' });
+  expect(issued(await review(), ['src/a.ts'])).not.toBe(before.reviewHash);
+});
+
+test('does not inspect unrelated directories tracked under the former parent', async () => {
+  const { cwd, review } = await renamed({ [featurePath]: feature('src/*.ts'), 'docs/sub/readme.md': 'docs' });
+  await put(cwd, { 'src/a.ts': 'new' });
+  const before = await review();
+  issued(before, ['src/a.ts']);
+  const docs = join(cwd, 'docs');
+  await chmod(docs, 0);
+  onTestFinished(() => chmod(docs, 0o755));
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await expect(lstat(join(docs, 'sub'))).rejects.toMatchObject({ code: 'EACCES' });
+  }
+  expect(await review()).toStrictEqual(before);
+});
+
+test.each([
+  ['true', 'note.txt', false], ['true', 'Note.txt', false], ['false', 'Note.txt', true],
+])('separates a hard link from a name tracked under the former parent (ignorecase=%s, %s)', async (fold, name, ambiguous) => {
+  const { cwd, aliased, review } = await renamed(
+    { [featurePath]: feature('src/*.ts'), 'src/note.txt': 'linked' }, renames[0], { 'core.ignorecase': fold },
+  );
+  await move(cwd, 'src/note.txt', 'src/' + name);
+  await link(join(cwd, 'src', name), join(cwd, 'src/new.ts'));
+  const result = await review();
+  if (aliased && ambiguous) refused(result, 'code_unavailable');
+  else issued(result, ['src/new.ts']);
+});
+
+test('refuses a submodule directory renamed along with the former parent', async () => {
+  const { cwd, git, aliased, review } = await renamed({ [featurePath]: feature('src/*.ts') });
+  git('update-index', '--add', '--cacheinfo', ['160000', git('rev-parse', 'HEAD').toString().trim(), 'Ö/app/vendor'].join());
+  await put(cwd, { 'Vendor/a.ts': 'local', 'src/a.ts': 'new' });
+  issued(await review(), ['src/a.ts']);
+  await put(cwd, { [featurePath]: feature('Vendor/*.ts') });
+  const result = await review();
+  if (aliased) refused(result, 'code_unavailable');
+  else issued(result, ['Vendor/a.ts']);
+});
+
+test.each([['app', 'App'], ['App', 'app'], ['App', 'APP']])(
+  'separates colliding tracked prefixes from a renamed workspace (%s, %s)', async (path, other) => {
+    const { cwd, git, commit, review } = await repository({
+      [featurePath]: feature('src/*.ts'), 'src/a.ts': 'lf\n', 'docs/a.md': 'docs\n',
+    }, path);
+    commit();
+    await put(cwd, { crlf: 'crlf\r\n' });
+    const oid = git('hash-object', '-w', '--', path + '/crlf').toString().trim();
+    const entry = (name: string) => git('update-index', '--add', '--cacheinfo', ['100644', oid, other + name].join());
+    const before = await review('gate1+2');
+    issued(before, ['src/a.ts']);
+    entry('/docs/a.md');
+    expect(await review('gate1+2')).toStrictEqual(before);
+    entry('/src/a.ts');
+    issued(await review('gate1'));
+    refused(await review('gate1+2'), 'code_unavailable');
+    // 片方だけになれば、どちらの表記で記録されていても同じ内容として承認できる。
+    git('update-index', '--force-remove', path + '/src/a.ts');
+    const renamedOnly = await review('gate1+2');
+    issued(renamedOnly, ['src/a.ts']);
+    expect(renamedOnly.watch).toStrictEqual(before.watch);
+  },
+);
+
+test('reads each file with the metadata of its own tracked prefix', async () => {
+  const paths = ['src/*.ts'];
+  const { cwd, git, commit, review } = await repository({
+    [featurePath]: feature(...paths), 'src/a.ts': 'a\r\n', 'src/b.ts': 'b\n',
+  }, 'app');
+  commit();
+  const oid = git('rev-parse', ':app/src/a.ts').toString().trim();
+  git('update-index', '--force-remove', 'app/src/a.ts');
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'App/src/a.ts'].join());
+  git('config', 'core.autocrlf', 'true');
+  await put(cwd, { 'src/a.ts': 'edit\r\n', 'src/b.ts': 'edit\r\n' });
+  // 追跡済みの CRLF は自動変換でも保たれ、LF で追跡中のファイルだけが変換される。
+  expectStored(await review('gate1+2'), paths, {
+    'src/a.ts': Buffer.from('edit\r\n'), 'src/b.ts': Buffer.from('edit\n'),
+  });
+});
