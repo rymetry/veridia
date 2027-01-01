@@ -83,22 +83,23 @@ function assess(
   return { ...selected, ...evaluation, issues, audit, proof };
 }
 
-function appendReferences(
-  issues: GateIssue[], slot: Extract<Slot, { conflict: false }>,
+function withReferences(
+  assessed: readonly GateIssue[], slot: Extract<Slot, { conflict: false }>,
   reviewed?: DecisionRecord['policyReview'],
 ) {
   const { artifacts, policy, prerequisite } = slot.references;
-  const key = ({ code, id }: GateIssue) => JSON.stringify([code, code === 'duplicate_id' ? normalizeId(id!) : id]);
-  const reported = new Set(issues.map(key));
-  for (const issue of artifacts) {
-    if (issue.code !== 'duplicate_id' || !reported.delete(key(issue))) issues.push(issue);
-  }
+  // 同じ重複を既に参照側で検出したら、定義の代表表記を決裁に書かれた各参照で置き換える。
+  const referenced = new Set(artifacts.flatMap(({ code, id }) => code === 'duplicate_id' ? [normalizeId(id!)] : []));
+  const issues = assessed.filter(({ code, id }) => code !== 'duplicate_id' || !referenced.has(normalizeId(id!)))
+    .concat(artifacts);
   // 決裁 ID の重複は定義から一度だけまとめる。計画の別欄で報告した参照とは相殺しない。
   const duplicates = new Set(slot.prior.duplicates.map(issue => issue.id));
   function append(issue: GateIssue) {
     if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
   }
   if (policy) {
+    const key = ({ code, id }: GateIssue) => JSON.stringify([code, id]);
+    const reported = new Set(assessed.map(key));
     const ids = reviewed && policyDecisionIds(reviewed);
     ids?.forEach(id => duplicates.delete(id));
     for (const [position, issue] of policy.references) {
@@ -120,17 +121,17 @@ function latest(
   if (slot.conflict) return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
   const { prior, decision } = slot;
   if (decision.outcome === 'rejected') {
-    return { validity: 'invalid', decision, issues: appendReferences([{ code: 'rejected' }, ...prior.duplicates], slot) };
+    return { validity: 'invalid', decision, issues: withReferences([{ code: 'rejected' }, ...prior.duplicates], slot) };
   }
   const { gate } = decision;
   const selected = selectSnapshotInputs(snapshot, gate);
-  const { issues, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
+  const { issues: assessed, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
   if (canonicalJson(decision.inputHashes) !== canonicalJson(selected.inputHashes)) {
-    if (audit && !issues.some(({ code }) => code === 'audit_inputs_changed')) issues.push({ code: 'audit_inputs_changed' });
-    issues.push({ code: 'inputs_changed' });
+    if (audit && !assessed.some(({ code }) => code === 'audit_inputs_changed')) assessed.push({ code: 'audit_inputs_changed' });
+    assessed.push({ code: 'inputs_changed' });
   }
   const { plan } = snapshot.feature;
-  appendReferences(issues, slot, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined);
+  const issues = withReferences(assessed, slot, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined);
   if (gate !== 'gate2' && !policyMatches(decision, snapshot.feature.plan)) {
     issues.push({ code: 'policy_snapshot_mismatch' });
   }

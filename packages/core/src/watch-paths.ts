@@ -308,8 +308,10 @@ function measure(
     const path = name.slice(workspacePrefix.length);
     if (path.startsWith('qa/') || path.startsWith('.veridia/')) continue;
     if (patterns.some((match) => match(path))) {
-      const { bytes } = file;
-      if (!(bytes instanceof Uint8Array)) return { ok: false, reason: 'code_unavailable' };
+      const { bytes }: SourceFile = file;
+      if (!ArrayBuffer.isView(bytes) || Object.prototype.toString.call(bytes) !== '[object Uint8Array]') {
+        return { ok: false, reason: 'code_unavailable' };
+      }
       hashes[path] = sha256(bytes);
     }
   }
