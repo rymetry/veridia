@@ -1,5 +1,4 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -10,15 +9,14 @@ import type { QueryAnswer, SmtQuery, SolverCandidateInfo } from '../src/types.ts
 
 vi.mock('node:child_process', { spy: true });
 
+// 違う版では、時間切れなどの分かりにくい形で失敗する。
 const nativePath = (process.env.PATH ?? '').split(delimiter)
   .map((dir) => join(dir, process.platform === 'win32' ? 'z3.exe' : 'z3'))
-  .find(existsSync);
-if (!nativePath) throw new Error('実ソルバテストに必要な z3 が PATH にありません。');
-// 違う版では、時間切れなどの分かりにくい形で失敗する。
-const nativeVersion = spawnSync(nativePath, ['-version'], { encoding: 'utf8' }).stdout;
-if (!nativeVersion.startsWith(`Z3 version ${PINNED_Z3_SOLVER_VERSION} `)) {
-  throw new Error(`実ソルバテストには、固定版 ${PINNED_Z3_SOLVER_VERSION} の z3 が必要です: ${nativeVersion}`);
-}
+  .find((path) => {
+    const { status, stdout } = spawnSync(path, ['-version'], { encoding: 'utf8' });
+    return status === 0 && stdout.startsWith(`Z3 version ${PINNED_Z3_SOLVER_VERSION} `);
+  });
+if (!nativePath) throw new Error(`実ソルバテストに必要な z3 ${PINNED_Z3_SOLVER_VERSION} が PATH にありません。`);
 const solvers: SolverCandidateInfo[] = [
   { kind: 'native', stage: 'native', source: 'path', location: nativePath, version: null },
   {

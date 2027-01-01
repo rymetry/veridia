@@ -6,6 +6,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { expectSolverExit } from '../../../tooling/expect-solver-exit.ts';
 import { readSolverArchives } from '../../../tooling/solver-archives.ts';
+import { findSolver } from '../src/find-solver.ts';
 import { setupSolver } from '../src/index.ts';
 import { resolveSolver, verifyStage3Generation } from '../src/resolve-solver.ts';
 import {
@@ -185,6 +186,21 @@ test('installs real WASM, reuses it offline and never starts a second process on
     },
   });
   expect(spawn).toHaveBeenCalledOnce();
+
+  // 違う版の Z3 が PATH に残っていても、導入済みの固定版を使い続ける。
+  const old = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
+  await writeFile(old, '', { mode: 0o755 });
+  const config = parseSolverConfig({ PATH: cwd, VERIDIA_CACHE_DIR: cache }, process.platform);
+  if (!config.ok) throw new Error(config.message);
+  expect(await findSolver(cwd, config, async (candidate) => ({ solver: { ...candidate, version: '4.15.4' } })))
+    .toMatchObject({
+      solver: { stage: 'cache', location },
+      attempts: [
+        { stage: 'native', status: 'unusable', location: old },
+        { stage: 'workspace', status: 'unusable' },
+        { stage: 'cache', status: 'selected', location },
+      ],
+    });
 
   vi.mocked(spawn).mockClear();
   await writeFile(join(pkg, 'z3-built.wasm'), 'bad bytes');

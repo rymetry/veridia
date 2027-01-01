@@ -4,9 +4,9 @@ import { delimiter, join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { findSolver } from '../src/find-solver.ts';
 import { parseSolverConfig } from '../src/solver-paths.ts';
-import type { BatchRunResult, SolverCandidateInfo, SolverEnvironment } from '../src/types.ts';
+import type { SolverCandidateInfo, SolverEnvironment } from '../src/types.ts';
 
-const run = vi.fn<(solver: SolverCandidateInfo) => Promise<BatchRunResult>>();
+const run = vi.fn<(solver: SolverCandidateInfo) => Promise<{ solver: SolverCandidateInfo; message?: string }>>();
 const noWorkspace = { stage: 'workspace', source: 'workspace', status: 'not_found' };
 const noCache = { stage: 'cache', source: 'cache-wasm', status: 'not_found' };
 let cwd: string;
@@ -26,8 +26,7 @@ beforeEach(async () => {
 });
 
 function answerVersion(version: string) {
-  run.mockImplementation(async (solver) =>
-    ({ status: 'completed', solver: { ...solver, version }, value: [], committed: undefined }));
+  run.mockImplementation(async (solver) => ({ solver: { ...solver, version } }));
 }
 
 function find(env: SolverEnvironment) {
@@ -42,7 +41,7 @@ test.each(['5.5.0', '5.5.0 - build hashcode 1234567890ab'])(
     const solver = { stage: 'native', source: 'path', kind: 'native', location: first, version: null };
     expect(await find({ PATH: paths.join(delimiter) })).toStrictEqual({
       ok: true, solver, attempts: [{ stage: 'native', source: 'path', status: 'selected', location: first }],
-      answer: { status: 'completed', solver: { ...solver, version }, value: [], committed: undefined },
+      answer: { solver: { ...solver, version } },
     });
     expect(run).toHaveBeenCalledExactlyOnceWith(solver);
   },
@@ -85,10 +84,7 @@ test.each([
 test.each([null, '5.5.0'])(
   'reports a failure without trying another candidate unless the version differs: %s', async (version) => {
     const solver = { stage: 'native', source: 'path', kind: 'native', location: first, version: null } as const;
-    const failure = { status: 'solver_timeout', timeoutMs: 10_000, message: '応答なし' } as const;
-    const answer = version === null
-      ? { ...failure, phase: 'handshake', solver } as const
-      : { ...failure, phase: 'before_checkpoint', solver: { ...solver, version } } as const;
+    const answer = { solver: { ...solver, version }, message: '応答なし' };
     run.mockResolvedValueOnce(answer);
     expect(await find({ PATH: paths.join(delimiter) })).toStrictEqual({
       ok: true, solver, answer,
@@ -99,11 +95,8 @@ test.each([null, '5.5.0'])(
 );
 
 test('leaves another version that also failed and keeps its failure in the reason', async () => {
-  run.mockImplementationOnce(async (solver) => ({
-    status: 'solver_error', phase: 'before_checkpoint', reason: 'termination_unconfirmed',
-    solver: { ...solver, version: '4.15.4' }, exitCode: null, signal: null,
-    message: 'ソルバの終了を確認できません。',
-  }));
+  run.mockImplementationOnce(async (solver) =>
+    ({ solver: { ...solver, version: '4.15.4' }, message: 'ソルバの終了を確認できません。' }));
   expect(await find({ PATH: paths.join(delimiter) })).toStrictEqual({
     ok: true, solver: null, attempts: [
       {

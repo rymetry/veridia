@@ -33,7 +33,7 @@ test('sends one JSON line per wasm frame, including an empty checkpoint', () => 
 });
 
 test.each([
-  ['4.15.4', false], ['5.4.2', false], ['5.4.10', false],
+  ['4.15.4', false], ['v4.15.4', false], ['unknown', false], ['', false], ['5.4.2', false], ['5.4.10', false],
   ['5.5.0', true], ['5.5.0 - build hashcode 1234567890ab', true], ['5.10.0', true], ['6.0.0', true], ['10.0.0', true],
 ])('expands repeated strings only while reading values, from Z3 5.5: %s', (version, known) => {
   expect(expandModelValues('(get-value (x))', version)).toBe(known

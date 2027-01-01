@@ -18,10 +18,15 @@ type SmokeFailure = Exclude<BatchRunResult, { status: 'completed' }>
   | { status: 'solver_error'; phase: 'smoke'; reason: 'protocol_error'; solver: VerifiedSolverInfo; message: string }
   | { status: 'solver_unknown'; solver: VerifiedSolverInfo; message: string };
 
-function checkSmoke(result: BatchRunResult): VerifiedSolverInfo | SmokeFailure {
+async function smokeTest(
+  { cwd, env, tempDir }: SetupSolverOptions,
+  timeoutMs: number,
+  solver: SolverCandidateInfo,
+): Promise<{ status: 'ready'; solver: VerifiedSolverInfo } | SmokeFailure> {
+  const result = await runQueryBatch({ cwd, env, tempDir, timeoutMs, solver }, SMOKE_QUERIES);
   if (result.status !== 'completed') return result;
   const status = verifySmokeAnswers(result.value);
-  if (status === 'ready') return result.solver;
+  if (status === 'ready') return { status, solver: result.solver };
   if (status === 'solver_unknown') {
     return { status, solver: result.solver, message: 'スモーク検算で判定できないクエリがありました。' };
   }
@@ -54,11 +59,11 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
   const config = parseSolverConfig(options.env, platform);
   if (!config.ok) return config;
   const { cacheDirectory: directory, timeoutMs } = config;
-  const { cwd, env, tempDir, cacheWrite } = options;
-  function smoke(candidate: SolverCandidateInfo): Promise<BatchRunResult> {
-    return runQueryBatch({ cwd, env, tempDir, timeoutMs, solver: candidate }, SMOKE_QUERIES);
+  const { cacheWrite } = options;
+  function smoke(candidate: SolverCandidateInfo) {
+    return smokeTest(options, timeoutMs, candidate);
   }
-  const resolution = await findSolver(cwd, config, smoke);
+  const resolution = await findSolver(options.cwd, config, smoke);
   if (!resolution.ok) return resolution;
   const { solver, attempts, answer } = resolution;
   function report(data: SetupSolverReport): SetupSolverResult {
@@ -85,8 +90,8 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
       throw error;
     });
     const installed = await installSolver(directory, async (candidate) => {
-      const result = checkSmoke(await smoke(candidate));
-      return 'status' in result ? installationFailure(result) : result;
+      const result = await smoke(candidate);
+      return result.status === 'ready' ? result.solver : installationFailure(result);
     });
     if ('ok' in installed) return { ...installed, message: note + installed.message };
     return report({
@@ -97,9 +102,9 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
 
   const action = solver.stage === 'cache' ? 'reused' : 'not_needed';
   const common = { attempts, cache: { directory, action } } as const;
-  const result = checkSmoke(answer ?? await smoke(solver));
-  if (!('status' in result)) {
-    return report({ ...common, status: 'ready', solver: result, smoke: { passed: true } });
+  const result = answer ?? await smoke(solver);
+  if (result.status === 'ready') {
+    return report({ ...common, status: 'ready', solver: result.solver, smoke: { passed: true } });
   }
   const { status, message } = result;
   if (status === 'solver_unknown') {

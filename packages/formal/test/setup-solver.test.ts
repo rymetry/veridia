@@ -165,15 +165,24 @@ test.each(['solver_unknown', 'unsat'] as const)('rejects an unexpected smoke ans
   });
 });
 
+const smokeAnswers = [
+  {
+    id: 'smoke-sat', status: 'sat', values: {
+      x: { kind: 'int', value: '42' }, ok: { kind: 'bool', value: true }, tag: { kind: 'string', value: 'veridia' },
+    },
+  },
+  { id: 'smoke-isolation', status: 'unsat' },
+] as const;
+
 test('installs the pinned solver when the Z3 on PATH is another version', async () => {
   const old = { kind: 'native', stage: 'native', source: 'path', location: binary, version: '4.15.4' } as const;
   const installed = {
     kind: 'wasm', stage: 'cache', source: 'cache-wasm', location: cache, version: '5.5.0',
   } as const;
-  batch.mockResolvedValue({ status: 'completed', solver: old, value: [], committed: undefined });
+  batch.mockResolvedValue({ status: 'completed', solver: old, value: smokeAnswers, committed: undefined });
   install.mockResolvedValueOnce(installed);
   const attempts = [
-    { stage: 'native', source: 'path', status: 'unusable', location: binary, reason: expect.stringContaining('4.15.4') },
+    { stage: 'native', source: 'path', status: 'unusable', location: binary, reason: '固定版 5.5.0 と異なる版の Z3 です（4.15.4）。' },
     { stage: 'workspace', source: 'workspace', status: 'not_found' },
     { stage: 'cache', source: 'cache-wasm', status: 'not_found' },
   ];
@@ -197,8 +206,10 @@ test('installs the pinned solver when the Z3 on PATH is another version', async 
   });
   expect(install).toHaveBeenCalledOnce();
 
-  // 導入に失敗したときも、手元の Z3 を使わなかった理由が分かる。
-  const note = `PATH の ${binary} は使いません。固定版 5.5.0 と異なる版の Z3 です（4.15.4）。 `;
+  // 導入に失敗したときも、手元の Z3 を使わなかった理由と、そこで起きた異常が分かる。
+  batch.mockResolvedValue({ status: 'completed', solver: old, value: [], committed: undefined });
+  const note = `PATH の ${binary} は使いません。固定版 5.5.0 と異なる版の Z3 です（4.15.4）。` +
+    'スモーク検算の結果が期待値と異なります。 ';
   const failure = { ok: false, code: 'SOLVER_SETUP_FAILED', externalPath: cache } as const;
   install.mockResolvedValueOnce({ ...failure, message: '取得に失敗しました。' });
   expect(await setup(env)).toStrictEqual({ ...failure, message: note + '取得に失敗しました。' });
@@ -215,14 +226,7 @@ test('installs the pinned solver when the Z3 on PATH is another version', async 
 test('uses one process when the Z3 on PATH is the pinned version', async () => {
   const solver = { kind: 'native', stage: 'native', source: 'path', location: binary, version: '5.5.0' } as const;
   batch.mockResolvedValueOnce({
-    status: 'completed', solver, committed: undefined, value: [
-      {
-        id: 'smoke-sat', status: 'sat', values: {
-          x: { kind: 'int', value: '42' }, ok: { kind: 'bool', value: true }, tag: { kind: 'string', value: 'veridia' },
-        },
-      },
-      { id: 'smoke-isolation', status: 'unsat' },
-    ],
+    status: 'completed', solver, committed: undefined, value: smokeAnswers,
   });
   expect(await setup({ PATH: cwd })).toStrictEqual({
     ok: true, report: {
