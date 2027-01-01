@@ -4,9 +4,10 @@ type Step = '*' | '**' | (
   (item: string, index: number, next: Set<number>, input: readonly string[]) => void
 );
 
-function accepts(input: readonly string[], steps: readonly Step[]): boolean {
+function accepts(input: readonly string[], steps: readonly Step[], prefix = false): boolean {
   let positions = new Set([0]);
   for (const step of steps) {
+    if (prefix && positions.has(input.length)) return true;
     if (typeof step === 'function') {
       const next = new Set<number>();
       for (const index of positions) {
@@ -71,5 +72,5 @@ export function glob(pattern: string) {
       if (accepts([...name], chars)) next.add(i + 1);
     });
   }
-  return (path: string) => accepts(path.split('/'), segments);
+  return (path: string, prefix = false) => accepts(path.split('/'), segments, prefix);
 }

@@ -139,7 +139,7 @@ export function advanceWatch(
   return { confirmed: history.confirmed, paths: [...paths].sort(), unknown: [...unknown].sort() };
 }
 
-function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): WatchScope | undefined {
+export function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): WatchScope | undefined {
   if (history === 'unrecoverable') return;
   let paths = history.paths;
   if (!history.confirmed && environment.kind === 'git') {

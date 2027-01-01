@@ -39,8 +39,8 @@ export interface InitialStore extends ArtifactStore {
   hasDirectory(path: string): Promise<boolean>;
   /** ワークスペースからのパスが、ワークスペース自身を指すか。どの綴りを同じ名前とみなすかは、ファイルシステムによって違う。 */
   isWorkspace(path: string): Promise<boolean>;
-  /** ワークスペースから上へ順に探して、最初に見つかった name の絶対パス。種類は問わない。 */
-  findUpward(name: string): Promise<string | undefined>;
+  /** ワークスペースから上へ順に探して、同じ階層に指定した名前がすべてあれば、最も近い name の絶対パスを返す。 */
+  findUpward(name: string, ...siblings: string[]): Promise<string | undefined>;
   apply(
     changeSet: ChangeSet,
     directories?: readonly ArtifactDirectory[],
@@ -303,12 +303,18 @@ export async function createArtifactStore(
     caseVariants,
     hasDirectory: (path) => exists(path, 'directory'),
     isWorkspace: (path) => ops.leadsTo(root, join(root, path)),
-    async findUpward(name) {
+    async findUpward(name, ...siblings) {
       const { root: top } = parse(root);
       const steps = [top, ...relative(top, root).split(sep)];
       const paths = steps.map((_, depth) => join(...steps.slice(0, depth + 1), name));
-      const kinds = await Promise.all(paths.map((path) => ops.kind(path)));
-      return paths.findLast((_, depth) => kinds[depth] !== 'absent');
+      const matches = await Promise.all(paths.map(async path => {
+        if (await ops.kind(path) === 'absent') return false;
+        for (const sibling of siblings) {
+          if (await ops.kind(join(dirname(path), sibling)) === 'absent') return false;
+        }
+        return true;
+      }));
+      return paths.findLast((_, depth) => matches[depth]);
     },
     async apply(changeSet, initial = []) {
       const { writes, basis } = copyChanges(changeSet);
@@ -525,4 +531,29 @@ export async function inspectWorkspaceSolverPaths(
   throw new OperationError('SOLVER_CONFIG_INVALID', 'qa の外に一時ディレクトリがありません。', {
     variable: 'TMPDIR',
   });
+}
+
+export async function readCodeFiles(cwd: string, matches: (path: string, prefix: boolean) => boolean) {
+  const root = await nodeFileOps.resolve(cwd);
+  const files = [];
+  const directories = [''];
+  for (const directory of directories) {
+    for (const name of await nodeFileOps.names(join(root, directory))) {
+      if (name === '.git') continue;
+      const path = directory + name;
+      if (path === 'qa' || path === '.veridia' || !matches(path, true)) continue;
+      const absolute = join(root, path);
+      const kind = await nodeFileOps.kind(absolute);
+      if (kind === 'directory') {
+        directories.push(path + '/');
+        continue;
+      }
+      if (kind !== 'file') return 'unavailable';
+      if (!matches(path, false)) continue;
+      const bytes = await nodeFileOps.read(absolute);
+      if (!bytes) return 'unavailable';
+      files.push({ path, bytes });
+    }
+  }
+  return files;
 }

@@ -239,6 +239,12 @@ function countRisks(requirements: unknown): RiskCounts {
   return risks;
 }
 
+export function parseArtifact(category: Category, bytes: Uint8Array) {
+  return category === 'exploratory'
+    ? parseFrontmatterBytes(bytes, STRICT_INTEGER_YAML_OPTIONS)
+    : parseYamlBytes(bytes, category === 'project' ? PROJECT_YAML_OPTIONS : STRICT_INTEGER_YAML_OPTIONS);
+}
+
 export function extractFile(input: FileInput): FileFacts {
   const { bytes, ...hash } = input;
   const { path } = hash;
@@ -250,13 +256,7 @@ export function extractFile(input: FileInput): FileFacts {
 
   if (hash.tier === 1) {
     const { category } = hash;
-    const yaml =
-      category === 'exploratory'
-        ? parseFrontmatterBytes(bytes, STRICT_INTEGER_YAML_OPTIONS)
-        : parseYamlBytes(
-            bytes,
-            category === 'project' ? PROJECT_YAML_OPTIONS : STRICT_INTEGER_YAML_OPTIONS,
-          );
+    const yaml = parseArtifact(category, bytes);
     if (!yaml.ok) {
       diagnostics.push({
         code: 'yaml_syntax',

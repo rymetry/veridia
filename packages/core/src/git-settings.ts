@@ -46,20 +46,20 @@ export function environmentForGit(env: Environment): Environment {
 }
 
 /** code は終了コード。起動できなければ、理由を表す文字列。 */
-type GitResult = { readonly code: unknown; readonly output: string };
+type GitResult<T = string> = { readonly code: unknown; readonly output: T; readonly stderr?: Buffer };
 
 function execute(
   file: string,
   cwd: string,
   env: Environment,
   args: readonly string[],
-): Promise<GitResult> {
+): Promise<GitResult<Buffer>> {
   // mutator-disable-next-line BlockStatement: 起動しない誤りは、時間切れとしてしか現れない。
   return new Promise((resolve) => {
-    const options = { cwd, env, maxBuffer: Infinity };
+    const options = { cwd, env, maxBuffer: Infinity, encoding: 'buffer' as const };
     // mutator-disable-next-line BlockStatement: 結果を返さない誤りは、時間切れとしてしか現れない。
-    const child = execFile(file, args, options, (error, stdout) => {
-      resolve({ code: error ? error.code : 0, output: stdout });
+    const child = execFile(file, args, options, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code : 0, output: stdout, stderr });
     });
     // 答えを待つ git のラッパーがあっても、止まらないようにする。
     child.stdin?.end();
@@ -70,16 +70,16 @@ function execute(
  * PATH の絶対パスから git を探して動かす。
  * 名前だけで起動すると、Windows では作業ディレクトリが先に探され、ワークスペースに置かれた git.exe が動いてしまう。
  */
-export async function runGit(
+export async function runGitBytes(
   cwd: string,
   env: Environment,
   args: readonly string[],
-): Promise<GitResult | undefined> {
+): Promise<GitResult<Buffer> | undefined> {
   // Windows では Path と書かれていることがある。
   const searchPath = Object.entries(env)
     .filter(([name]) => name.toUpperCase() === 'PATH')
     .flatMap(([, value]) => String(value).split(delimiter));
-  const inherited = environmentForGit(env);
+  const inherited = { ...environmentForGit(env), GIT_NO_LAZY_FETCH: '1' };
   for (const directory of searchPath.filter((entry) => isAbsolute(entry))) {
     // ディレクトリでない項目などは、起動する前に例外になる。
     const result = await execute(join(directory, 'git'), cwd, inherited, args).catch(
@@ -88,6 +88,11 @@ export async function runGit(
     if (result && typeof result.code !== 'string') return result;
   }
   return undefined;
+}
+
+export async function runGit(cwd: string, env: Environment, args: readonly string[]): Promise<GitResult | undefined> {
+  const result = await runGitBytes(cwd, env, args);
+  return result && { code: result.code, output: result.output.toString() };
 }
 
 /** NUL で区切られた答え。名前には改行も使えるので、ほかの文字では区切らない。 */
