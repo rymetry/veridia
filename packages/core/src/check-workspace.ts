@@ -370,7 +370,7 @@ function inboundDiagnosticPointers(doc: FileFacts, targetsScope: (id: string) =>
 
 export function reviewReferences(docs: readonly FileFacts[], scope: string) {
   const included = new Set(docs.filter(d => d.category === 'project' || d.ownerFeatureId === scope).map(d => d.path));
-  const declaredFeatureIds = new Set(docs.filter(d => d.category === 'features').map(d => d.ownerFeatureId));
+  const declaredFeatureIds = new Set(docs.filter(d => d.category === 'features').map(d => d.ownerFeatureId).filter(Boolean));
   const { diagnostics, byExact, targetsScope } = collectDefinitions(docs, scope, included);
   for (const doc of docs) {
     if (included.has(doc.path)) continue;

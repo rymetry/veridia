@@ -135,6 +135,7 @@ export type FileMetadata = {
 
 type Raw = Readonly<Record<string, unknown>>;
 type Category = keyof FileCounts;
+type DecisionKind = 'decisionGate1' | 'decisionGate2' | 'decisionGate12';
 
 type DefinitionKind =
   | 'exitCriterion'
@@ -147,7 +148,7 @@ type DefinitionKind =
   | 'defeater'
   | 'question'
   | 'incompleteness'
-  | 'decisionGate1'
+  | DecisionKind
   | 'decisionOther'
   | 'defect';
 
@@ -157,7 +158,7 @@ type ReferenceKind =
   | 'requirement'
   | 'risk'
   | 'defeater'
-  | 'decisionGate1'
+  | DecisionKind
   | 'question'
   | 'incompleteness';
 
@@ -350,18 +351,21 @@ function collect(doc: Document, planOnly?: boolean): void {
     value: unknown,
     base: string,
     relation: string,
-    expectedKind: ReferenceKind,
+    expected: ReferenceKind | readonly [DecisionKind, DecisionKind],
     enabled = true,
   ): void {
     const scalar =
-      expectedKind === 'feature' ||
-      expectedKind === 'externalSession' ||
-      expectedKind === 'decisionGate1';
-    const kind = expectedKind === 'externalSession' ? 'session' : expectedKind;
+      expected === 'feature' ||
+      expected === 'externalSession' ||
+      relation === 'prerequisiteDecisionId' ||
+      relation === 'previousDecisionId';
     const array = Array.isArray(value);
     const values: readonly unknown[] = array ? value : [value];
     for (const [index, targetId] of values.entries()) {
       if (typeof targetId !== 'string' || !targetId) continue;
+      const expectedKind = typeof expected === 'string' ? expected
+        : isValidId(targetId, expected[0]) ? expected[0] : expected[1];
+      const kind = expectedKind === 'externalSession' ? 'session' : expectedKind;
       const pointer = `${base}/${relation}${array ? `/${index}` : ''}`;
       edges.push({
         sourceId,
@@ -374,6 +378,14 @@ function collect(doc: Document, planOnly?: boolean): void {
         pointer,
       });
     }
+  }
+
+  function policyReferences(source: string | null) {
+    const review = raw.policyReview;
+    if (!isPlainRecord(review)) return;
+    const gates = ['decisionGate1', 'decisionGate12'] as const;
+    reference(source, review.previousDecisionId, '/policyReview', 'previousDecisionId', gates);
+    reference(source, review.additionalDecisionIds, '/policyReview', 'additionalDecisionIds', gates);
   }
 
   function whenResolved(pointers: readonly string[], diagnostic: Diagnostic): void {
@@ -427,6 +439,7 @@ function collect(doc: Document, planOnly?: boolean): void {
     for (const [index, entry] of records(raw.requirements)) {
       define(validId(entry.id, 'requirement'), 'requirement', `/requirements/${index}/id`);
     }
+    policyReferences(owner);
 
     // レビューでは未完成の計画でも、廃止済みの識別子と計画上のモデル名を予約する。
     const planned = new Map<string, string>();
@@ -575,17 +588,20 @@ function collect(doc: Document, planOnly?: boolean): void {
       const kind = classifyId(raw.id);
       if (kind === 'decisionGate1' || kind === 'decisionGate2' || kind === 'decisionGate12') {
         id = raw.id;
-        define(id, gate === 'gate1' ? 'decisionGate1' : 'decisionOther', '/id');
-      }
-      if (
-        (gate === 'gate1' || gate === 'gate2' || gate === 'gate1+2') &&
-        isValidDecisionIdForGate(raw.id, gate) &&
-        (outcome === 'approved' || outcome === 'rejected')
-      ) {
-        metadata.decision = { gate, outcome };
+        const matchesGate = (gate === 'gate1' || gate === 'gate2' || gate === 'gate1+2') &&
+          isValidDecisionIdForGate(id, gate);
+        define(id, matchesGate ? kind : 'decisionOther', '/id');
+        if (matchesGate && (outcome === 'approved' || outcome === 'rejected')) {
+          metadata.decision = { gate, outcome };
+        }
       }
     }
     reference(id, raw.feature, '', 'feature', 'feature');
+    policyReferences(id);
+    if (isPlainRecord(raw.baseline)) {
+      reference(id, raw.baseline.reconfirmedDecisionIds, '/baseline', 'reconfirmedDecisionIds',
+        ['decisionGate2', 'decisionGate12']);
+    }
     reference(
       id,
       raw.prerequisiteDecisionId,
