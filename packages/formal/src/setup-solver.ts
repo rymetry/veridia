@@ -85,10 +85,7 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
         message: `${note}導入先を決定できません。VERIDIA_CACHE_DIR に絶対パスを指定してください。`,
       };
     }
-    await cacheWrite.beforeCacheWrite(directory).catch((error: unknown) => {
-      if (error instanceof Error) error.message = note + error.message;
-      throw error;
-    });
+    await cacheWrite.beforeCacheWrite(directory);
     const installed = await installSolver(directory, async (candidate) => {
       const result = await smoke(candidate);
       return result.status === 'ready' ? result.solver : installationFailure(result);

@@ -217,10 +217,6 @@ test('installs the pinned solver when the Z3 on PATH is another version', async 
     ok: false, code: 'SOLVER_SETUP_FAILED',
     message: note + '導入先を決定できません。VERIDIA_CACHE_DIR に絶対パスを指定してください。',
   });
-  const conflict = new Error('キャッシュ先がディレクトリではありません。');
-  beforeCacheWrite.mockRejectedValueOnce(conflict);
-  await expect(setup(env)).rejects.toBe(conflict);
-  expect(conflict.message).toBe(note + 'キャッシュ先がディレクトリではありません。');
 });
 
 test('uses one process when the Z3 on PATH is the pinned version', async () => {

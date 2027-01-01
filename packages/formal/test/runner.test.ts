@@ -84,8 +84,13 @@ describe.each(solvers)('$kind runner', (solver) => {
         { name: 'at', sort: { kind: 'int' } }, { name: 'has', sort: { kind: 'bool' } },
       ],
     } as const;
-    const result = await runQueryBatch(options, [long, typed, long]);
-    expect(result).toMatchObject({ status: 'completed', value: [{ id: 'long' }, expected, { id: 'long' }] });
+    // 文字列そのものを読まなくても、それを使う値は読める。
+    const derived = { ...long, id: 'derived', outputs: long.outputs.slice(2) };
+    const result = await runQueryBatch(options, [long, typed, derived]);
+    expect(result).toMatchObject({ status: 'completed', value: [{ id: 'long' }, expected, {
+      id: 'derived', status: 'sat',
+      values: { at: { kind: 'int', value: '2' }, has: { kind: 'bool', value: expect.any(Boolean) } },
+    }] });
     const [answer] = result.status === 'completed' ? result.value : [];
     const values = answer?.status === 'sat' ? answer.values : {};
     const text = values.x?.kind === 'string' ? values.x.value : '';
