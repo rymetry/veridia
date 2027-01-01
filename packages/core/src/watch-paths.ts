@@ -6,6 +6,7 @@ import { decisionRounds } from './decision-rounds.ts';
 import { canonicalJson, filePaths, sha256, type SourceFile } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
 import { glob } from './watch-glob.ts';
+import { isPlainRecord } from './workspace-facts.ts';
 
 export type WatchEnvironment =
   | { readonly kind: 'unknown' }
@@ -161,12 +162,19 @@ function previousScope({ recovery, environment }: WatchSnapshot, history: WatchH
   return { previousPaths: paths };
 }
 
-function readWatch({ environment, files, workspacePrefix, recovery }: WatchSnapshot): WatchSnapshot {
+function readEnvironment(environment: WatchEnvironment): WatchEnvironment {
+  if (!environment) return { kind: 'unknown' };
   const { kind } = environment;
-  return {
-    environment: kind === 'git' ? { kind, source: environment.source, previousPaths: environment.previousPaths } : { kind },
-    files, workspacePrefix, recovery,
-  };
+  if (kind === 'non_git' || kind === 'unborn') return { kind };
+  if (kind === 'git') {
+    const { source, previousPaths } = environment;
+    if (source === 'HEAD' || source === 'base') return { kind, source, previousPaths };
+  }
+  return { kind: 'unknown' };
+}
+
+function readWatch({ environment, files, workspacePrefix, recovery }: WatchSnapshot): WatchSnapshot {
+  return { environment: readEnvironment(environment), files, workspacePrefix, recovery };
 }
 
 export function reviewWatch(
@@ -187,7 +195,8 @@ function snapshotApproval({ id, decidedAt, baseline }: Approval): Approval {
 
 /**
  * Gate 2・一括承認を時刻順で評価する。時刻の省略は全件同刻の場合だけ許す。
- * saved の再照合は、承認時に保存した旧・新両方のパターンで行う。
+ * recorded の再照合は、承認時に保存した旧・新両方のパターンで行う。
+ * 決裁は parseDecision 等で検証済みのプレーンオブジェクトを使い、共有配列を含め判定中は変更しない。
  */
 export function reviewWatchPaths(
   input: WatchSnapshot,
@@ -197,7 +206,14 @@ export function reviewWatchPaths(
 ): WatchReview {
   const snapshot = readWatch(input);
   if (snapshot.environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
-  const previous = approvals.map(snapshotApproval);
+  if (!Array.isArray(approvals) || (recorded !== undefined && !isPlainRecord(recorded))) {
+    return { ok: false, reason: 'paths_unknown' };
+  }
+  const previous: Approval[] = [];
+  for (const item of approvals) {
+    if (!isPlainRecord(item)) return { ok: false, reason: 'paths_unknown' };
+    previous.push(snapshotApproval(item));
+  }
   const saved = recorded && snapshotApproval(recorded);
   const savedAt = saved?.decidedAt;
   if (savedAt !== undefined && !isIsoTimestampWithTimezone(savedAt)) return { ok: false, reason: 'paths_unknown' };
@@ -267,22 +283,23 @@ function measure(
 ): WatchReview {
   const { environment, files, workspacePrefix = '' } = snapshot;
   if (environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
-  if (files === 'unavailable') return { ok: false, reason: 'code_unavailable' };
+  if (!Array.isArray(files)) return { ok: false, reason: 'code_unavailable' };
   const currentPaths = readList(requested);
   if (!previous || !currentPaths?.length) return { ok: false, reason: 'paths_unknown' };
   const { previousPaths, reconfirmedDecisionIds } = previous;
   const scope = reconfirmedDecisionIds ? { previousPaths, reconfirmedDecisionIds } : { previousPaths };
   const method = environment.kind === 'non_git' ? 'raw' : 'git';
   const patterns = [...scope.previousPaths, ...currentPaths].map(glob);
-  if (!patterns.every((match) => match !== undefined) ||
+  if (!patterns.every((match) => match !== undefined) || typeof workspacePrefix !== 'string' ||
       !/^(?:(?!\.{1,2}\/)[^/\0]+\/)*$/.test(workspacePrefix)) {
     return { ok: false, reason: 'paths_unknown' };
   }
   const hashes: Record<string, string> = Object.create(null);
   const seen = new Set<string>();
   for (const file of files) {
+    if (!file) return { ok: false, reason: 'code_unavailable' };
     const name = pathOf(file);
-    if (seen.has(name) || name.includes('\0') ||
+    if (typeof name !== 'string' || seen.has(name) || name.includes('\0') ||
         name.split('/').some((part) => !part || part === '.' || part === '..')) {
       return { ok: false, reason: 'code_unavailable' };
     }
@@ -290,7 +307,11 @@ function measure(
     if (!name.startsWith(workspacePrefix)) continue;
     const path = name.slice(workspacePrefix.length);
     if (path.startsWith('qa/') || path.startsWith('.veridia/')) continue;
-    if (patterns.some((match) => match(path))) hashes[path] = sha256(file.bytes);
+    if (patterns.some((match) => match(path))) {
+      const { bytes } = file;
+      if (!(bytes instanceof Uint8Array)) return { ok: false, reason: 'code_unavailable' };
+      hashes[path] = sha256(bytes);
+    }
   }
   const digest = sha256(canonicalJson({ method, ...scope, currentPaths, hashes }));
   return {

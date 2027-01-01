@@ -81,12 +81,14 @@ function decisionIndex(records: readonly DecisionRecord[], featureId: string) {
   return { index, resolvePlan };
 }
 
-// 記録だけで分かる件数超過と、全件揃って初めて分かる参照漏れを区別する。
-function fitReferences(count: number, recovered: readonly { id: string }[], ids: readonly string[] = []) {
-  if (new Set(recovered.map(item => normalizeId(item.id))).size !== recovered.length) return false;
-  if (count !== recovered.length) return new Set(ids).size <= count;
-  const known = new Set(recovered.map(item => item.id));
-  return ids.every(id => known.has(id));
+// 復元できた資料と明示参照の和集合が、当時のファイル数に収まる必要がある。
+function fitReferences(
+  count: number, recovered: readonly { id: string }[], ...references: (readonly string[] | undefined)[]
+) {
+  const ids = new Set(recovered.map(item => item.id));
+  if (ids.size !== recovered.length) return false;
+  for (const list of references) list?.forEach(id => ids.add(id));
+  return ids.size <= count && new Set(Array.from(ids, normalizeId)).size === ids.size;
 }
 
 type Source =
@@ -159,14 +161,16 @@ function historicalEvidence(
       if (source.kind !== 'charter' || source.value.feature !== plan.featureId) return false;
       charters.push(source.value);
     }
+    // Gate 1 の明示参照には設計資料も含められる。全 scope を束縛する設計決裁でまとめて照合する。
     const designRecord = gate === 'gate1' ? undefined : record;
-    if (!fitReferences(inputs.questions.size, questions, designRecord?.questions) ||
-        !fitReferences(inputs.incompleteness.size, incompleteness, designRecord?.incompleteness) ||
+    const linked = gate === 'gate2' ? prerequisite : undefined;
+    if (!fitReferences(inputs.questions.size, questions, designRecord?.questions, linked?.questions) ||
+        !fitReferences(inputs.incompleteness.size, incompleteness, designRecord?.incompleteness, linked?.incompleteness) ||
         !fitReferences(inputs.charters.size, charters)) return false;
     const recovered = { questions, incompleteness, charters };
 
-    const targets = gate === 'gate2' ? prerequisite?.formalTargets : record.formalTargets;
-    if (!consistentReferences(recovered, targets, record)) return false;
+    const targets = (linked ?? record).formalTargets;
+    if (!consistentReferences(recovered, targets, record, linked)) return false;
     const proved = proof?.status === 'valid';
     if (proved !== (gate !== 'gate1' && Boolean(targets?.length))) return false;
     if (!planMatches) {

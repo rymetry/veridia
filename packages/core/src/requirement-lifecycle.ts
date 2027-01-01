@@ -86,9 +86,10 @@ export function consistentEnvelope({ requirements, risks }: RiskEnvelope): boole
 // 定義は大小文字を無視して一意、参照は完全一致。両立できない表記は定義の復元を待たずに分かる。
 export function consistentReferences(
   { questions, incompleteness, charters }: Pick<FeatureInputs, 'questions' | 'incompleteness' | 'charters'>,
-  targets: DecisionRecord['formalTargets'], record: DecisionRecord,
+  targets: DecisionRecord['formalTargets'], record: DecisionRecord, prerequisite?: DecisionRecord,
 ) {
   const ids = new Set<string>(record.defeaters);
+  prerequisite?.defeaters?.forEach(id => ids.add(id));
   targets?.forEach(target => target.requirements.forEach(id => ids.add(id)));
   for (const item of [...questions, ...incompleteness, ...charters]) {
     item.requirements?.forEach(id => ids.add(id));
@@ -209,9 +210,11 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
 
   function duplicates({ questions, incompleteness }: Pick<FeatureInputs, 'questions' | 'incompleteness'>) {
     const conflicts = new Map<string, GateIssue>();
-    for (const { id } of [...questions, ...incompleteness]) {
-      const key = normalizeId(id);
-      if (owners.get(key) === null) conflicts.set(key, { code: 'duplicate_id', id });
+    for (const group of [questions, incompleteness]) {
+      for (const id of group.map(item => item.id).sort()) {
+        const key = normalizeId(id);
+        if (owners.get(key) === null && !conflicts.has(key)) conflicts.set(key, { code: 'duplicate_id', id });
+      }
     }
     return [...conflicts.values()];
   }

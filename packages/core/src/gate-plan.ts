@@ -33,6 +33,7 @@ function planInputs(request: GatePlanInput | GatePlanSnapshot) {
 }
 
 /**
+ * 値だけを渡す場合も、履歴を含め parseDecision 等で検証したプレーンオブジェクトを使い、判定中は変更しない。
  * 履歴参照には全機能・全 scope の資料を渡す。今回の検査対象はここで選ぶ。
  * 決裁と同じ履歴検査には GateInputs と decisions を渡す。値だけでは過去の質問・台帳・
  * チャーターの生バイトとの一致を判定できず、現行の内容で当時の判断を代用しない。

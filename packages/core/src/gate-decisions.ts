@@ -1,5 +1,5 @@
 import {
-  compareTimestamps,
+  compareTimestamps, normalizeId,
   type DecisionAudit,
   type DecisionRecord,
   type GateKind,
@@ -15,6 +15,7 @@ import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDec
 import { policyDecisionIds } from './policy-review.ts';
 import { checkMonitoring, reviewWatch, type MonitoringResult, type WatchSnapshot, type WatchReview } from './watch-paths.ts';
 
+/** 決裁には parseDecision の戻り値を使う。配列の要素を含め、判定中に値が変わらない入力を渡す。 */
 export interface GateSnapshot extends GateInputs {
   readonly decisions: readonly DecisionRecord[];
   readonly watch: WatchSnapshot;
@@ -87,7 +88,7 @@ function appendReferences(
   reviewed?: DecisionRecord['policyReview'],
 ) {
   const { artifacts, policy, prerequisite } = slot.references;
-  const key = (issue: GateIssue) => JSON.stringify([issue.code, issue.id]);
+  const key = ({ code, id }: GateIssue) => JSON.stringify([code, code === 'duplicate_id' ? normalizeId(id!) : id]);
   const reported = new Set(issues.map(key));
   for (const issue of artifacts) {
     if (issue.code !== 'duplicate_id' || !reported.delete(key(issue))) issues.push(issue);
@@ -175,6 +176,7 @@ export function evaluateGateDecisions(input: GateSnapshot, nowMs: number): GateD
   return evaluate(snapshot, nowMs, history(snapshot));
 }
 
+/** 候補も履歴と同様に parseDecision で検証した、判定中に変化しないプレーンオブジェクトを渡す。 */
 export function evaluateGateCandidate(
   input: GateSnapshot,
   nowMs: number,

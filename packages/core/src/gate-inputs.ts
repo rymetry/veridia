@@ -29,7 +29,7 @@ export function filePaths() {
   };
 }
 
-/** 正本の同じ読み取りから得た生バイトとスキーマ検証済みの値。 */
+/** 同じ読み取りから得た生バイトとスキーマ検証済みのプレーンオブジェクト。判定中に値が変わる getter 等は対象外。 */
 export interface GateInputs {
   readonly project: ProjectConfig;
   readonly feature: SourceFile & { readonly plan: FeaturePlan; readonly design: FeatureDesign };
