@@ -15,7 +15,7 @@ import type { SolverCandidateInfo, SolverConfigInvalid, SolverStageAttempt } fro
 
 export { platform };
 
-type SolverConfig = Extract<ReturnType<typeof parseSolverConfig>, { ok: true }>;
+export type SolverConfig = Extract<ReturnType<typeof parseSolverConfig>, { ok: true }>;
 type Resolution = SolverConfigInvalid | {
   ok: true;
   solver: SolverCandidateInfo | null;

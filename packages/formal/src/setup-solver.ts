@@ -1,4 +1,5 @@
-import { platform, resolveSolver } from './resolve-solver.ts';
+import { findSolver } from './find-solver.ts';
+import { platform } from './resolve-solver.ts';
 import { runQueryBatch } from './runner.ts';
 import { SMOKE_QUERIES, verifySmokeAnswers } from './smt-protocol.ts';
 import { installSolver } from './solver-cache.ts';
@@ -17,12 +18,7 @@ type SmokeFailure = Exclude<BatchRunResult, { status: 'completed' }>
   | { status: 'solver_error'; phase: 'smoke'; reason: 'protocol_error'; solver: VerifiedSolverInfo; message: string }
   | { status: 'solver_unknown'; solver: VerifiedSolverInfo; message: string };
 
-async function smokeTest(
-  { cwd, env, tempDir }: SetupSolverOptions,
-  timeoutMs: number,
-  solver: SolverCandidateInfo,
-): Promise<VerifiedSolverInfo | SmokeFailure> {
-  const result = await runQueryBatch({ cwd, env, tempDir, timeoutMs, solver }, SMOKE_QUERIES);
+function checkSmoke(result: BatchRunResult): VerifiedSolverInfo | SmokeFailure {
   if (result.status !== 'completed') return result;
   const status = verifySmokeAnswers(result.value);
   if (status === 'ready') return result.solver;
@@ -57,11 +53,14 @@ function installationFailure(result: SmokeFailure): SolverSetupFailed {
 export async function setupSolver(options: SetupSolverOptions): Promise<SetupSolverResult> {
   const config = parseSolverConfig(options.env, platform);
   if (!config.ok) return config;
-  const resolution = await resolveSolver(options.cwd, config);
-  if (!resolution.ok) return resolution;
-  const { solver, attempts } = resolution;
   const { cacheDirectory: directory, timeoutMs } = config;
-  const { cacheWrite } = options;
+  const { cwd, env, tempDir, cacheWrite } = options;
+  function smoke(candidate: SolverCandidateInfo): Promise<BatchRunResult> {
+    return runQueryBatch({ cwd, env, tempDir, timeoutMs, solver: candidate }, SMOKE_QUERIES);
+  }
+  const resolution = await findSolver(cwd, config, smoke);
+  if (!resolution.ok) return resolution;
+  const { solver, attempts, answer } = resolution;
   function report(data: SetupSolverReport): SetupSolverResult {
     return { ok: true, report: data };
   }
@@ -73,18 +72,23 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
         cache: { directory, action: 'skipped' },
       });
     }
+    const [native] = attempts;
+    const note = native?.status === 'unusable' ? `PATH の ${native.location} は使いません。${native.reason} ` : '';
     if (!directory) {
       return {
         ok: false, code: 'SOLVER_SETUP_FAILED',
-        message: '導入先を決定できません。VERIDIA_CACHE_DIR に絶対パスを指定してください。',
+        message: `${note}導入先を決定できません。VERIDIA_CACHE_DIR に絶対パスを指定してください。`,
       };
     }
-    await cacheWrite.beforeCacheWrite(directory);
+    await cacheWrite.beforeCacheWrite(directory).catch((error: unknown) => {
+      if (error instanceof Error) error.message = note + error.message;
+      throw error;
+    });
     const installed = await installSolver(directory, async (candidate) => {
-      const result = await smokeTest(options, timeoutMs, candidate);
+      const result = checkSmoke(await smoke(candidate));
       return 'status' in result ? installationFailure(result) : result;
     });
-    if ('ok' in installed) return installed;
+    if ('ok' in installed) return { ...installed, message: note + installed.message };
     return report({
       status: 'ready', solver: installed, attempts, smoke: { passed: true },
       cache: { directory, action: 'installed' },
@@ -93,7 +97,7 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
 
   const action = solver.stage === 'cache' ? 'reused' : 'not_needed';
   const common = { attempts, cache: { directory, action } } as const;
-  const result = await smokeTest(options, timeoutMs, solver);
+  const result = checkSmoke(answer ?? await smoke(solver));
   if (!('status' in result)) {
     return report({ ...common, status: 'ready', solver: result, smoke: { passed: true } });
   }

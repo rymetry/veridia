@@ -873,18 +873,57 @@ test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as co
   },
 );
 
+test('explains in text and JSON why an older Z3 on PATH is not used', async () => {
+  const cwd = await emptyWorkspace();
+  const location = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
+  await writeFile(location, '', { mode: 0o755 });
+  const env = { PATH: cwd, SystemRoot: process.env.SystemRoot, TMPDIR: cwd, VERIDIA_SOLVER_INSTALL: '0' };
+  const cp = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  const stub = String.raw`
+    const answers = ['sat', 'unsat'];
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+      if (line === '(check-sat)') console.log(answers.shift());
+      if (line.startsWith('(get-value ')) console.log('((x 42) (ok true) (tag "veridia"))');
+      if (line === '(get-info :name)') console.log('(:name "Z3")');
+      if (line === '(get-info :version)') console.log('(:version "4.15.4")');
+      if (line.startsWith('(echo ')) console.log(line.slice(7, -2));
+      if (line === '(exit)') process.exit();
+    });
+  `;
+  onTestFinished(() => { vi.mocked(spawn).mockReset(); });
+  vi.mocked(spawn).mockImplementation((_file, _args, opts) => cp.spawn(process.execPath, ['-e', stub], opts));
+  const json = contextFor(cwd);
+  expect(await runCli(['setup-solver', '--json'], { ...json, env })).toBe(1);
+  const reason = '固定版 5.5.0 と異なる版の Z3 です（4.15.4）。';
+  expect(parseLine(json.stdout.text)).toMatchObject({
+    ok: false, command: 'setup-solver', data: {
+      status: 'solver_not_found', solver: null, attempts: [
+        { stage: 'native', source: 'path', status: 'unusable', location, reason },
+        { stage: 'workspace', status: 'not_found' }, { stage: 'cache', status: 'not_found' },
+      ],
+    },
+  });
+  const text = contextFor(cwd);
+  expect(await runCli(['setup-solver'], { ...text, env })).toBe(1);
+  expect(text.stdout.text).toBe(
+    `ソルバ診断\tsolver_not_found\nキャッシュ\tskipped\n使わなかった候補\t${location}\t${reason}\nZ3 が見つかりません。\n`,
+  );
+});
+
 test('prints a missing version and sanitizes diagnostics when the handshake fails', async () => {
   const cwd = await emptyWorkspace();
   const prepare = vi.spyOn(core, 'prepareSolver').mockResolvedValueOnce({
     status: 'solver_error',
     solver: { stage: 'native', kind: 'native', source: 'path', location: '/opt/z3', version: null },
-    cache: { action: 'not_needed', directory: null }, attempts: [],
+    cache: { action: 'not_needed', directory: null }, attempts: [
+      { stage: 'native', source: 'path', status: 'unusable', location: '/old\tz3', reason: '版\n（4）' },
+    ],
     smoke: { passed: false, reason: 'handshake_failed', message: '応答が不正です。\n終了' },
   });
   try {
     expect(await run(cwd, 'setup-solver')).toStrictEqual({
       code: 1, stderr: '',
-      stdout: 'ソルバ診断\tsolver_error\nキャッシュ\tnot_needed\nZ3\tnative\t-\t/opt/z3\n応答が不正です。\\n終了\n',
+      stdout: 'ソルバ診断\tsolver_error\nキャッシュ\tnot_needed\nZ3\tnative\t-\t/opt/z3\n使わなかった候補\t/old\\tz3\t版\\n（4）\n応答が不正です。\\n終了\n',
     });
   } finally {
     prepare.mockRestore();

@@ -98,7 +98,7 @@ const failureCases = [
 ] as const;
 
 function fail(candidate: SolverCandidateInfo, failure: typeof failureCases[number], handshake: boolean) {
-  const solver = handshake ? candidate : { ...candidate, version: '4.15.4' };
+  const solver = handshake ? candidate : { ...candidate, version: '5.5.0' };
   const phase = handshake ? 'handshake' : 'before_checkpoint';
   const message = 'ソルバの異常';
   if (failure.status === 'solver_timeout') return { ...failure, solver, phase, message } as const;
@@ -122,7 +122,7 @@ test.each(failureCases)('preserves diagnostics and distinguishes the explicit ha
   batch.mockResolvedValueOnce(fail(solver, failure, false));
   expect(await setup(env)).toEqual({
     ok: true, report: {
-      status, solver: { ...solver, version: '4.15.4' }, cache: { directory: null, action: 'not_needed' },
+      status, solver: { ...solver, version: '5.5.0' }, cache: { directory: null, action: 'not_needed' },
       attempts: [{ stage: 'native', source: 'env', status: 'selected', location: binary }],
       smoke: { passed: false, message: 'ソルバの異常', ...details },
     },
@@ -132,6 +132,8 @@ test.each(failureCases)('preserves diagnostics and distinguishes the explicit ha
   expect(await setup({ PATH: cwd })).toMatchObject({
     ok: true, report: { status, solver: { source: 'path', version: null }, smoke: { passed: false, ...details } },
   });
+  // PATH の Z3 の版は検算と同じ実行で確かめ、同じ候補を起動し直さない。
+  expect(batch).toHaveBeenCalledTimes(3);
   expect(install).not.toHaveBeenCalled();
   const staging = { ...solver, source: 'cache-wasm', stage: 'cache', kind: 'wasm', location: cache } as const;
   batch.mockResolvedValueOnce(fail(staging, failure, true));
@@ -142,7 +144,7 @@ test.each(failureCases)('preserves diagnostics and distinguishes the explicit ha
 });
 
 test.each(['solver_unknown', 'unsat'] as const)('rejects an unexpected smoke answer: %s', async (status) => {
-  const solver = { kind: 'native', stage: 'native', source: 'path', location: binary, version: '4.15.4' } as const;
+  const solver = { kind: 'native', stage: 'native', source: 'path', location: binary, version: '5.5.0' } as const;
   const answer = {
     status: 'completed', solver, committed: undefined,
     value: [{ id: 'smoke-sat', status }, { id: 'smoke-isolation', status: 'unsat' }],
@@ -161,6 +163,74 @@ test.each(['solver_unknown', 'unsat'] as const)('rejects an unexpected smoke ans
     ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringMatching(/./),
     solverStatus, externalPath: binary, solverErrorReason: unknown ? undefined : 'protocol_error',
   });
+});
+
+test('installs the pinned solver when the Z3 on PATH is another version', async () => {
+  const old = { kind: 'native', stage: 'native', source: 'path', location: binary, version: '4.15.4' } as const;
+  const installed = {
+    kind: 'wasm', stage: 'cache', source: 'cache-wasm', location: cache, version: '5.5.0',
+  } as const;
+  batch.mockResolvedValue({ status: 'completed', solver: old, value: [], committed: undefined });
+  install.mockResolvedValueOnce(installed);
+  const attempts = [
+    { stage: 'native', source: 'path', status: 'unusable', location: binary, reason: expect.stringContaining('4.15.4') },
+    { stage: 'workspace', source: 'workspace', status: 'not_found' },
+    { stage: 'cache', source: 'cache-wasm', status: 'not_found' },
+  ];
+  const env = { PATH: cwd, VERIDIA_CACHE_DIR: cache, VERIDIA_SOLVER_TIMEOUT_MS: '321' };
+  expect(await setup(env)).toStrictEqual({
+    ok: true, report: {
+      status: 'ready', solver: installed, attempts, smoke: { passed: true },
+      cache: { directory: cache, action: 'installed' },
+    },
+  });
+  expect(beforeCacheWrite).toHaveBeenCalledExactlyOnceWith(cache);
+  expect(batch).toHaveBeenCalledOnce();
+  expect(batch.mock.calls[0]?.[0]).toStrictEqual({
+    solver: { ...old, version: null }, cwd, tempDir: tmpdir(), timeoutMs: 321, env,
+  });
+  expect(await setup(env, false)).toStrictEqual({
+    ok: true, report: {
+      status: 'solver_not_found', solver: null, attempts, smoke: null,
+      cache: { directory: cache, action: 'skipped' },
+    },
+  });
+  expect(install).toHaveBeenCalledOnce();
+
+  // 導入に失敗したときも、手元の Z3 を使わなかった理由が分かる。
+  const note = `PATH の ${binary} は使いません。固定版 5.5.0 と異なる版の Z3 です（4.15.4）。 `;
+  const failure = { ok: false, code: 'SOLVER_SETUP_FAILED', externalPath: cache } as const;
+  install.mockResolvedValueOnce({ ...failure, message: '取得に失敗しました。' });
+  expect(await setup(env)).toStrictEqual({ ...failure, message: note + '取得に失敗しました。' });
+  expect(await setup({ PATH: cwd })).toStrictEqual({
+    ok: false, code: 'SOLVER_SETUP_FAILED',
+    message: note + '導入先を決定できません。VERIDIA_CACHE_DIR に絶対パスを指定してください。',
+  });
+  const conflict = new Error('キャッシュ先がディレクトリではありません。');
+  beforeCacheWrite.mockRejectedValueOnce(conflict);
+  await expect(setup(env)).rejects.toBe(conflict);
+  expect(conflict.message).toBe(note + 'キャッシュ先がディレクトリではありません。');
+});
+
+test('uses one process when the Z3 on PATH is the pinned version', async () => {
+  const solver = { kind: 'native', stage: 'native', source: 'path', location: binary, version: '5.5.0' } as const;
+  batch.mockResolvedValueOnce({
+    status: 'completed', solver, committed: undefined, value: [
+      {
+        id: 'smoke-sat', status: 'sat', values: {
+          x: { kind: 'int', value: '42' }, ok: { kind: 'bool', value: true }, tag: { kind: 'string', value: 'veridia' },
+        },
+      },
+      { id: 'smoke-isolation', status: 'unsat' },
+    ],
+  });
+  expect(await setup({ PATH: cwd })).toStrictEqual({
+    ok: true, report: {
+      status: 'ready', solver, smoke: { passed: true }, cache: { directory: null, action: 'not_needed' },
+      attempts: [{ stage: 'native', source: 'path', status: 'selected', location: binary }],
+    },
+  });
+  expect(batch).toHaveBeenCalledOnce();
 });
 
 test('invalid configuration never starts a process or writes to the workspace', async () => {
