@@ -353,6 +353,9 @@ describe('policy review against the previous plan approval', () => {
     const review = { ...policyReview, previousDecisionId: blocked.id,
       mappings: [{ from: tax, to: [] }, { from: key, to: [key] }] };
     expect(assess([...decisionHistory, blocked], review, [target])).toStrictEqual([]);
+    const replaced = { ...blocked, formalTargets: [other] };
+    const restored = { ...review, mappings: [{ from: tax, to: [key] }, { from: key, to: [key] }] };
+    expect(assess([...decisionHistory, replaced], restored, [target])).toStrictEqual([]);
     const peer = { ...decision('gate1', 1), formalTargets: [other] };
     const unlinked = { ...policyReview, previousDecisionId: peer.id, mappings: [{ from: key, to: [] }] };
     expect(assess([...decisionHistory, peer], unlinked, [other])).toStrictEqual([required, invalid]);
