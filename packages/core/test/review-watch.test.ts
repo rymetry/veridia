@@ -622,7 +622,9 @@ test.each(['src/a.ts', featurePath, 'docs/unrelated'])('limits rejection of a re
   const planning = calculateReview(input, now);
   if (path === featurePath) {
     for (const gate of [planning, result]) {
-      expect(gate.diagnostics).toMatchObject([{ code: 'unexpected_file', path }]);
+      expect(gate.diagnostics).toStrictEqual([{
+        code: 'unexpected_file', path, pointer: '', line: null, message: 'Git の競合が未解決です',
+      }]);
       expect(gate).not.toHaveProperty('reviewHash');
     }
   } else {
@@ -755,13 +757,59 @@ test('only skips a nonmatching link if its target is a regular file', async () =
   expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
 });
 
+test('keeps a broken cache link and an unreadable unrelated directory out of the scan', async () => {
+  const { cwd, env } = await workspace({
+    [featurePath]: feature(['src/**', '.veridia/**']), 'src/a.ts': 'source', 'docs/note': 'note',
+  });
+  await symlink(join(cwd, 'missing'), join(cwd, '.veridia'), 'file');
+  const kind = nodeFileOps.kind;
+  const lookup = vi.spyOn(nodeFileOps, 'kind').mockImplementation(async path => {
+    if (path === join(cwd, 'docs')) throw new Error('access denied');
+    return kind(path);
+  });
+  onTestFinished(() => { lookup.mockRestore(); });
+  expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
+});
+
+test('monitors a new directory that replaces a differently cased tracked file', async () => {
+  const { cwd, env, git, init, commit } = await workspace({
+    [featurePath]: feature(['lib/**']), 'src/ENTRY': 'old file',
+  });
+  init();
+  git('config', 'core.ignorecase', 'true');
+  commit();
+  await rm(join(cwd, 'src/ENTRY'));
+  await put(cwd, { [featurePath]: feature(['src/entry/*.ts']), 'src/entry/a.ts': 'new' });
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ ok: true, matches: ['src/entry/a.ts'] });
+  issued(result);
+  await put(cwd, { [featurePath]: feature(['src/ENTRY/*.ts']), 'src/entry/.git/HEAD': 'nested' });
+  expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches: [] });
+});
+
+test('keeps subdirectories of an independent case variant even if their basenames coincide', async () => {
+  const { cwd, env } = await workspace({
+    [featurePath]: feature(['.Veridia/generated/**']), '.Veridia/generated/lib.ts': 'source',
+  });
+  // 大小文字を区別しない環境でも、別々のルートの下に同名の子がある状態を再現する。
+  const actual = nodeFileOps.actualName;
+  const lookup = vi.spyOn(nodeFileOps, 'actualName').mockImplementation(async path =>
+    path.endsWith('.veridia') ? '.veridia' : path.endsWith('generated') ? 'generated' : actual(path));
+  onTestFinished(() => { lookup.mockRestore(); });
+  const before = await review(cwd, env);
+  expect(before.watch).toMatchObject({ matches: ['.Veridia/generated/lib.ts'] });
+  await put(cwd, { '.Veridia/generated/lib.ts': 'changed' });
+  expect(issued(await review(cwd, env))).not.toBe(issued(before));
+});
+
 test('excludes aliases of managed roots but observes independent case variants', async () => {
   const paths = ['QA/**', '.Veridia/**', 'qa/**', '.veridia/**'];
   const { cwd, env, git, init, commit } = await workspace({
     [featurePath]: feature(paths), 'QA/lib.ts': 'a', '.Veridia/cache.ts': 'b', '.veridia/hidden.ts': 'ignored',
   });
   const aliases = existsSync(join(cwd, 'QA/project.yaml'));
-  const matches = aliases ? [] : ['.Veridia/cache.ts', 'QA/lib.ts'];
+  if (!aliases) await put(cwd, { 'QA/features/lib.ts': 'nested' });
+  const matches = aliases ? [] : ['.Veridia/cache.ts', 'QA/features/lib.ts', 'QA/lib.ts'];
   expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches });
   init();
   commit();
@@ -771,7 +819,7 @@ test('excludes aliases of managed roots but observes independent case variants',
     files: matches.map(path => ({ path, bytes: git('show', 'HEAD:' + path) })),
   }, paths);
   expect(before.watch).toStrictEqual(expected);
-  await put(cwd, { 'QA/lib.ts': 'edited', '.Veridia/cache.ts': 'changed' });
+  await put(cwd, aliases ? { 'QA/lib.ts': 'edited', '.Veridia/cache.ts': 'changed' } : { 'QA/features/lib.ts': 'edited' });
   const after = await review(cwd, env);
   expect(issued(after) === issued(before)).toBe(aliases);
 });
@@ -801,7 +849,9 @@ test.each([true, false])('compares the saved scope even when the new scope is un
     [featurePath]: feature(['src/a.ts']), 'src/a.ts': 'a',
     'qa/decisions/GATE12-0.yaml': JSON.stringify(old), 'qa/decisions/GATE12-1.yaml': JSON.stringify(current),
   });
-  const result = await review(cwd, env);
+  const request = await readReviewInput(await openArtifactReader(cwd), { cwd, env, featureId: plan.featureId, gate: 'gate1+2' });
+  expect(request.snapshot?.watch.files).toBe('unavailable');
+  const result = calculateReview(request, now);
   expect(result.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
   expect(result.previous?.gate2?.monitoring?.comparison).toBe(empty ? 'drift' : 'match');
   expect(result.previous?.gate2?.issues).not.toContainEqual({ code: 'code_unavailable' });

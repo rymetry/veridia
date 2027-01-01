@@ -180,7 +180,10 @@ test('a pure plan reassessment checks both document sets and the audit from the 
   const request = { featureId: plan.featureId, gate: 'gate1', diagnostics: [] } as const;
   const complete = { ...snapshot, questions: [source(questionPath, question)], incompleteness: [source(waiverPath, waiver)] };
   const joint = approval(complete, 'gate1+2', 1);
-  for (const input of [complete, { ...complete, questions: [] }, { ...complete, incompleteness: [] }]) {
+  for (const input of [complete, { ...complete, questions: [] }, { ...complete, incompleteness: [] },
+    { ...complete, questions: [source(questionPath, { ...question, feature: 'FEAT-other' })] },
+    { ...complete, incompleteness: [source(waiverPath, { ...waiver, feature: 'FEAT-other' })] },
+  ]) {
     const result = calculateReview({ ...request, snapshot: { ...input, decisions: [joint] } }, now);
     expect(result.previous?.gate1).toStrictEqual(input === complete
       ? { decision: joint, validity: 'unverified', issues: [] }
@@ -189,4 +192,37 @@ test('a pure plan reassessment checks both document sets and the audit from the 
   const invalid = { ...joint, audit: { ...audit(joint.inputHashes), iterationCount: -1 } };
   const result = calculateReview({ ...request, snapshot: { ...complete, decisions: [invalid] } }, now);
   expect(result.previous?.gate1).toMatchObject({ validity: 'stale', issues: [{ code: 'audit_invalid' }] });
+});
+
+test.each([questionPath, waiverPath])('confirms a change of owner at %s without an explicit decision reference', async path => {
+  const joint = approval({
+    ...snapshot, questions: [source(questionPath, question)], incompleteness: [source(waiverPath, waiver)],
+  }, 'gate1+2', 1);
+  const { cwd, review } = await workspace({
+    [questionPath]: JSON.stringify(question), [waiverPath]: JSON.stringify(waiver),
+    [jointPath]: JSON.stringify({ ...joint, audit: audit(joint.inputHashes) }),
+    'qa/features/other.yaml': featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'),
+  });
+  expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  await put(cwd, { [path]: JSON.stringify({ ...(path === questionPath ? question : waiver), feature: 'FEAT-other' }) });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    const result = await review(gate);
+    expect(result.diagnostics).toStrictEqual([]);
+    expect(result.previous?.gate1).toMatchObject({
+      validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
+    });
+  }
+});
+
+test('reports invalid plan and design fields together without repeating shared diagnostics', async () => {
+  const { cwd, review } = await workspace({ [featurePath]: JSON.stringify({
+    ...JSON.parse(featureText), title: '', unknown: 1, structuredModel: { threshold: 0.5 },
+  }) });
+  const checked = await checkWorkspace(await openArtifactReader(cwd), { scope: plan.featureId });
+  const combined = await review('gate1+2');
+  const pointers = ['/title', '/unknown', '/structuredModel/threshold'];
+  expect(combined.diagnostics.map(d => d.pointer).sort()).toStrictEqual(pointers.sort());
+  expect(combined.diagnostics).toEqual(expect.arrayContaining(checked.diagnostics.filter(d => pointers.includes(d.pointer))));
+  expect(combined).not.toHaveProperty('reviewHash');
+  expect((await review('gate1')).diagnostics.map(d => d.pointer).sort()).toStrictEqual(['/title', '/unknown']);
 });

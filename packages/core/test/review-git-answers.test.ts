@@ -332,6 +332,9 @@ test('distinguishes a missing file from a gitlink at a directory prefix', async 
   });
   const file = await probe(record('100644'), false, {});
   expect(file.result.watch).toMatchObject({ ok: true, matches: [] });
+  const conflict = await probe({ '--stage': [0, 'M 100644 ' + id + ' 3\tsrc\0'] }, false, {});
+  expect(conflict.result.watch).toMatchObject({ ok: true, matches: [] });
+  expect(conflict.result.reviewHash).toBeDefined();
   const link = await probe(record('160000'), false, {});
   expect(link.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
 });
@@ -358,9 +361,12 @@ test('reports that the QA checkout cannot be verified if Git cannot read its ind
 
 test('preserves embedded tabs and distinguishes absent metadata from a zero-length checkout', async () => {
   const sparse = 'S 100644 ' + id + ' 0\tsrc/not\tpresent.ts\0';
-  const { result } = await probe({ '--stage': [0, sparse] }, false, {});
+  const files = { 'qa/features/order.yaml': featureText.replace('src/**', 'src/*.ts') };
+  const { result } = await probe({ HEAD: [1, ''], '--stage': [0, sparse] }, false, files);
   expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   expect(result).not.toHaveProperty('reviewHash');
+  const cut = await probe({ HEAD: [1, ''], '--stage': [0, sparse.replace('\tpresent.ts', '')] }, false, files);
+  expect(cut.result.watch).toMatchObject({ ok: true, matches: [] });
 });
 
 test.each(['H 100644 ' + id + ' 2', 'M 100644 ' + id + ' 0'])('rejects conflict metadata %s before conversion', async row => {
@@ -382,8 +388,8 @@ test('rejects canonical collisions only when Git precomposes paths', async () =>
   const names = ['src/café.ts', 'src/cafe\u0301.ts'];
   const rows = names.map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
   const entries: Answer = [0, rows];
-  const precomposed = await probe({ '--stage': entries, 'core.precomposeunicode': [0, 'true\n'] });
-  expect(precomposed.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  await expect(probe({ '--stage': entries, 'core.precomposeunicode': [0, 'true\n'] }))
+    .resolves.toMatchObject({ result: { watch: { ok: false, reason: 'code_unavailable' } } });
   const separate = await probe({ '--stage': entries, 'core.precomposeunicode': [0, 'false\n'] });
   expect(separate.result.watch).toMatchObject({ ok: true, matches: [path] });
 });

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { expect, test } from 'vitest';
 import { checkWorkspace } from '../src/check-workspace.ts';
+import { calculateReview, readReviewInput } from '../src/index.ts';
 import { openArtifactReader } from '../src/artifact-store.ts';
 import {
   checkWorkspaceWithIndex,
@@ -518,6 +519,41 @@ const legacyRiskFiles = {
   ...omittedLevelFiles,
   [FEATURE]: `${omittedLevelFiles[FEATURE]}\n      level: Low`,
 };
+
+test('review leaves a sealed v3 index untouched and check re-extracts model numbers', async () => {
+  const source = [
+    omittedLevelFiles[FEATURE],
+    'structuredModel: { threshold: 0.5 }',
+  ].join('\n');
+  const files = { ...omittedLevelFiles, [FEATURE]: source };
+  const root = await workspaceWith(files);
+  const reader = await openArtifactReader(root);
+  const expected = await checkWorkspace(reader, { now });
+  const pointer = '/structuredModel/threshold';
+  const numeric = expected.diagnostics.filter(d => d.pointer === pointer);
+  expect(numeric).toMatchObject([{ code: 'invalid_value', pointer }]);
+  await syncWorkspaceIndex(root);
+  database(root, db => {
+    db.exec("UPDATE meta SET value='3' WHERE key='EXTRACTOR_VERSION'");
+    const row = db.prepare('SELECT diagnostics_json FROM files WHERE path=?').get(FEATURE)!;
+    const legacy = JSON.parse(String(row.diagnostics_json)).filter((d: { pointer: string }) => d.pointer !== pointer);
+    db.prepare('UPDATE files SET diagnostics_json=? WHERE path=?').run(JSON.stringify(legacy), FEATURE);
+    for (const path of Object.keys(files)) {
+      db.prepare('UPDATE files SET seal_sha256=? WHERE path=?').run(rowSeal(db, path, '3'), path);
+    }
+  });
+  const before = await everything(root);
+  const input = await readReviewInput(reader, { cwd: root, env: {}, featureId: 'FEAT-Pay', gate: 'gate2' });
+  expect(calculateReview(input, now.getTime()).diagnostics).toStrictEqual(numeric);
+  expect(await everything(root)).toStrictEqual(before);
+  await expect(checkWorkspaceWithIndex(root, { now })).resolves.toStrictEqual(expected);
+  database(root, db => {
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '4' }]);
+    expect(db.prepare('SELECT seal_sha256 FROM files WHERE path=?').get(FEATURE))
+      .toEqual({ seal_sha256: rowSeal(db, FEATURE) });
+  });
+  expect(await readFile(join(root, FEATURE), 'utf8')).toBe(source);
+});
 
 test('reports the legacy Low declaration without editing it and accepts a user correction', async () => {
   const root = await workspaceWith(legacyRiskFiles);

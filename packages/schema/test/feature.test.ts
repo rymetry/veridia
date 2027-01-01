@@ -1067,7 +1067,11 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       problem('/structuredModel/values/2'), problem('/structuredModel/values/3'),
     ] });
     const model = { schemaVersion: SCHEMA_VERSION, structuredModel: { exact }, formalModel: { exact } };
+    expect(() => parseDesign(model)).not.toThrow();
     expect(parseDesign(model)).toStrictEqual({ ok: true, value: model });
+    const shared = { threshold: 0.5 };
+    expect(parseDesign({ schemaVersion: SCHEMA_VERSION, structuredModel: { values: [shared, shared] } }))
+      .toStrictEqual({ ok: false, problems: [problem('/structuredModel/values/0/threshold')] });
   });
 
   test('validates formalModel, structuredModel, and exploratoryCharters plain object constraints', () => {
