@@ -87,19 +87,20 @@ function withReferences(
   assessed: readonly GateIssue[], slot: Extract<Slot, { conflict: false }>,
   reviewed?: DecisionRecord['policyReview'],
 ) {
-  const { artifacts, policy, prerequisite } = slot.references;
-  // 同じ重複を既に参照側で検出したら、定義の代表表記を決裁に書かれた各参照で置き換える。
-  const referenced = new Set(artifacts.flatMap(({ code, id }) => code === 'duplicate_id' ? [normalizeId(id!)] : []));
-  const issues = assessed.filter(({ code, id }) => code !== 'duplicate_id' || !referenced.has(normalizeId(id!)))
-    .concat(artifacts);
+  const { artifacts, duplicateDocuments, policy, prerequisite } = slot.references;
+  // 質問と台帳だけは定義の代表表記を使うため、決裁で参照したものは各参照の診断に置き換える。
+  const issues = assessed.filter(({ code, id }) => code !== 'duplicate_id' || !duplicateDocuments.has(normalizeId(id!)));
+  const key = ({ code, id }: GateIssue) => JSON.stringify([code, id]);
+  const reported = new Set(issues.map(key));
+  for (const issue of artifacts) {
+    if (issue.code !== 'duplicate_id' || !reported.delete(key(issue))) issues.push(issue);
+  }
   // 決裁 ID の重複は定義から一度だけまとめる。計画の別欄で報告した参照とは相殺しない。
   const duplicates = new Set(slot.prior.duplicates.map(issue => issue.id));
   function append(issue: GateIssue) {
     if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
   }
   if (policy) {
-    const key = ({ code, id }: GateIssue) => JSON.stringify([code, id]);
-    const reported = new Set(assessed.map(key));
     const ids = reviewed && policyDecisionIds(reviewed);
     ids?.forEach(id => duplicates.delete(id));
     for (const [position, issue] of policy.references) {

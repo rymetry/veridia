@@ -221,19 +221,23 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
 
   function references(record: DecisionRecord) {
     const issues: GateIssue[] = [];
+    const duplicateDocuments = new Set<string>();
     function check(kind: 'question' | 'incompleteness' | 'defeater', ids?: readonly string[]) {
       for (const id of ids ?? []) {
-        const owner = owners.get(normalizeId(id));
+        const key = normalizeId(id);
+        const owner = owners.get(key);
         if (!isValidId(id, kind)) issues.push({ code: 'traceability_bypass', id });
-        else if (owner === null) issues.push({ code: 'duplicate_id', id });
-        else if (owner?.id !== id) issues.push({ code: 'undefined_reference', id });
+        else if (owner === null) {
+          issues.push({ code: 'duplicate_id', id });
+          if (kind !== 'defeater') duplicateDocuments.add(key);
+        } else if (owner?.id !== id) issues.push({ code: 'undefined_reference', id });
         else if (owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
       }
     }
     check('question', record.questions);
     check('incompleteness', record.incompleteness);
     check('defeater', record.defeaters);
-    return issues;
+    return { issues, duplicateDocuments };
   }
   return { references, duplicates, foreignSessions };
 }

@@ -26,6 +26,7 @@ export type Slot =
       readonly prior: PriorDecisions;
       readonly references: {
         readonly artifacts: readonly GateIssue[];
+        readonly duplicateDocuments: ReadonlySet<string>;
         readonly policy: ReturnType<typeof assessPolicy> | undefined;
         readonly prerequisite: GateIssue | undefined;
       };
@@ -220,7 +221,7 @@ export function decisionHistory(
     if (conflict) return { conflict: true, decidedAt: decision.decidedAt };
     const { prerequisiteDecisionId } = decision;
     const formalTargets = decision.gate === 'gate2' ? appliedPlan?.formalTargets : decision.formalTargets;
-    const artifacts = references(decision);
+    const { issues: artifacts, duplicateDocuments } = references(decision);
     const policy = decision.policyReview && assessPolicy({ formalTargets, policyReview: decision.policyReview }, prior.policies);
     const target = prerequisiteDecisionId === undefined ? undefined : resolvePlan(prerequisiteDecisionId, true);
     const prerequisite = target && 'code' in target ? target : undefined;
@@ -230,7 +231,9 @@ export function decisionHistory(
       (baseline && isLegacyBaseline(baseline)) || canConfirmWatch(prior.watch, baseline);
     const eligible = watchEligible && !duplicates.length && !artifacts.length && !policy?.issues.length &&
       !policy?.references.size && !prerequisite && !audit.issues.length && consistent(decision, appliedPlan);
-    return { conflict, source, decision, prior, references: { artifacts, policy, prerequisite }, audit, eligible };
+    return {
+      conflict, source, decision, prior, references: { artifacts, duplicateDocuments, policy, prerequisite }, audit, eligible,
+    };
   }
 
   for (const round of decisionRounds(related)) {
