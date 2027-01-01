@@ -357,6 +357,29 @@ test('does not treat a short filesystem alias as a deleted tracked file', async 
   expect(result).not.toHaveProperty('reviewHash');
 });
 
+test('rejects a tracked alias when its entry is replaced during enumeration', async () => {
+  const identity = fileOps.entryIdentity;
+  const lookup = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async name =>
+    name.endsWith('NEW.ts') ? 'replaced' : identity(name));
+  onTestFinished(() => { lookup.mockRestore(); });
+  const { result } = await probe({ '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/NEW.ts\0'] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('does not open unrelated entries to resolve exact tracked names', async () => {
+  const identity = fileOps.entryIdentity;
+  const lookup = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async name => {
+    if (name.endsWith('private.txt')) throw new Error('EACCES');
+    return identity(name);
+  });
+  onTestFinished(() => { lookup.mockRestore(); });
+  const entries = answers['--stage']![1] + 'H 100644 ' + id + ' 0\tprivate.txt\0';
+  const { result } = await probe({ '--stage': [0, entries] }, false, { [path]: source, 'private.txt': 'private' });
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(result.reviewHash).toBeDefined();
+});
+
 test('does not guess the Git name of a differently spelled tracked file', async () => {
   const { result, commands } = await probe({
     '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/café.ts\0'],

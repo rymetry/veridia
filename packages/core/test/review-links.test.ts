@@ -163,13 +163,23 @@ test.each(['true', 'false'])('separates hard links from a case alias with ignore
   available(before);
   await rename(join(root, 'src/Other.txt'), join(root, 'temp'));
   await rename(join(root, 'temp'), join(root, 'src/other.txt'));
-  expect(await review()).toStrictEqual(before);
+  const ambiguous = fold === 'false' && existsSync(join(root, 'src/Other.txt'));
+  if (ambiguous) unavailable(await review());
+  else expect(await review()).toStrictEqual(before);
   await put(root, { 'src/other.txt': 'changes both names' });
   const changed = await review();
-  available(changed);
-  expect(changed.reviewHash).not.toBe(before.reviewHash);
+  if (ambiguous) {
+    unavailable(changed);
+    git(root, 'update-index', '--force-remove', 'src/Other.txt');
+  } else {
+    available(changed);
+    expect(changed.reviewHash).not.toBe(before.reviewHash);
+  }
   git(root, 'add', '-A');
-  expect(await review()).toStrictEqual(changed);
+  const staged = await review();
+  available(staged);
+  expect(staged.reviewHash).not.toBe(before.reviewHash);
+  if (!ambiguous) expect(staged).toStrictEqual(changed);
 });
 
 test('keeps a precomposed hard link distinct from its separately watched sibling', async () => {
@@ -222,4 +232,34 @@ test('does not count an old sibling blob as a second tree at the workspace path'
   const result = await review();
   available(result);
   expect(result.watch).toMatchObject({ baseline: { previousPaths: [keep] } });
+});
+
+test.each([
+  ['Iß.ts', 'Iẞ.ts', 'ıss.ts', true, false],
+  ['I.ts', 'i.ts', 'ı.ts', false, true],
+  ['Straße.ts', 'Straẞe.ts', 'note.ts', false, false],
+] as const)('uses the filesystem spelling for a hard link renamed from %s to %s', async (from, to, sibling, watched, gitEquivalent) => {
+  const { root, review, watch } = await workspace();
+  git(root, 'config', 'core.precomposeunicode', 'true');
+  const original = 'src/' + from;
+  const renamed = 'src/' + to;
+  await put(root, { [original]: 'source' });
+  const other = existsSync(join(root, 'src', sibling)) ? 'src/other.ts' : 'src/' + sibling;
+  await link(join(root, original), join(root, other));
+  const alias = existsSync(join(root, renamed));
+  await watch(watched ? renamed : other);
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'hard links');
+  const before = await review();
+  available(before, watched ? [] : [other]);
+  await rename(join(root, original), join(root, 'temp'));
+  await rename(join(root, 'temp'), join(root, renamed));
+  for (const phase of ['unstaged', 'staged', 'committed']) {
+    if (phase === 'staged') git(root, 'add', '--all');
+    if (phase === 'committed') git(root, 'commit', '--allow-empty', '-qm', phase);
+    const result = await review();
+    if (alias && !gitEquivalent) unavailable(result);
+    else if (watched) available(result, [renamed]);
+    else expect.soft(result, phase).toStrictEqual(before);
+  }
 });

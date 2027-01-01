@@ -7,8 +7,8 @@ vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof import('node:fs/promises')>()),
   realpath: vi.fn(),
   lstat: async (path: string, options?: { bigint?: boolean }) => {
-    const [dev, ino] = path.split('/').map(value => options?.bigint ? BigInt(value) : Number(value));
-    return { dev, ino };
+    const [dev, ino, mode = 0n] = path.split('/').map(value => options?.bigint ? BigInt(value) : Number(value));
+    return { dev, ino, mode };
   },
 }));
 const failWith = (code: string) =>
@@ -31,4 +31,10 @@ test('keeps distinct device and 64-bit file identifiers separate', async () => {
   const paths = ['1/23', '12/3', '1/9007199254740992', '1/9007199254740993'];
   const ids = await Promise.all(paths.map(entryIdentity));
   expect(new Set(ids).size).toBe(4);
+});
+
+test('distinguishes entry kinds while ignoring permission changes', async () => {
+  const file = await entryIdentity('1/23/0o100644');
+  expect(file).toBe(await entryIdentity('1/23/0o100600'));
+  expect(file).not.toBe(await entryIdentity('1/23/0o120644'));
 });
