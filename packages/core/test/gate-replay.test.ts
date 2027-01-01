@@ -236,12 +236,16 @@ function transfer(to: (typeof total)[]) {
   return { ...downgrade, mappings: [{ from: total, to }] };
 }
 
-function approvedTransfer(to: (typeof total)[]) {
-  const input = withFeature(narrowed, {
+function withTargets(input: GateSnapshot, to: (typeof total)[], policyReview?: DecisionRecord['policyReview']) {
+  return withFeature(input, {
     formalTargets: to.map(target => ({ ...target, requirements: ['REQ-a'], policy: 'required' })),
     formalModel: { functions: Object.fromEntries(to.map(t => [t.functionId, { requirements: ['REQ-a'] }])) },
-    policyReview: transfer(to),
+    policyReview,
   });
+}
+
+function approvedTransfer(to: (typeof total)[]) {
+  const input = withTargets(narrowed, to, transfer(to));
   const plan = approval(input, 'gate1', 2);
   expect(both(input, plan).validity).toBe('valid');
   return { ...input, decisions: [first, plan] as const };
@@ -282,6 +286,33 @@ test.each(transfers)('rejects an incomplete $kind on an otherwise unchanged plan
     const result = both(next, approval(next, gate, 3));
     expect(result.issues).toStrictEqual(transferIssues);
     expect(result.validity).toBe('stale');
+  }
+});
+
+test('checks a retained function declared alongside a rename at both decision times', () => {
+  const fee = { ...total, functionId: 'fee' };
+  const original = approval(withTargets(watched(['src/**'], 'required'), [total, fee]), 'gate1+2', 1);
+  const input = { ...withTargets(narrowed, [sum, fee], transfer([sum])), decisions: [original] };
+  const plan = approval(input, 'gate1', 2);
+  expect(both(input, plan).validity).toBe('valid');
+  const planned = { ...input, decisions: [original, plan] };
+  for (const [to, complete] of [[[], false], [[sum], false], [[fee], false], [[fee, sum], true]] as const) {
+    const policyReview = { ...downgrade, mappings: [{ from: total, to: [sum] }, { from: fee, to }] };
+    const changed = withFeature(input, { policyReview });
+    const issues = complete ? [] : [{ code: 'policy_mapping_invalid', id: 'MODEL-order/fee' }];
+    for (const gate of ['gate1', 'gate1+2'] as const) {
+      const result = both(changed, approval(changed, gate, 2));
+      expect(result.issues).toStrictEqual(issues);
+      expect(result.validity).toBe(complete ? 'valid' : 'stale');
+    }
+    for (const time of [2, 3]) {
+      const record = parsed({ ...approval(planned, 'gate2', time), policyReview });
+      const result = both(planned, record);
+      expect(result.issues).toStrictEqual(issues);
+      expect(result.validity).toBe(complete ? 'valid' : 'stale');
+      const next = { ...planned, decisions: [...planned.decisions, record] };
+      expect(reviewedPaths(next, 'gate2').matches).toStrictEqual(complete ? ['src/a.ts'] : allFiles);
+    }
   }
 });
 

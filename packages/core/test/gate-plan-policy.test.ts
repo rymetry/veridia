@@ -304,6 +304,9 @@ describe('policy review against the previous plan approval', () => {
     const removal = { ...policyReview, previousDecisionId: expanded.id, mappings: [{ from: key, to: [] }] };
     const accepted = { ...decision('gate1', 3), formalTargets: [other], policyReview: removal };
     const history = [...decisionHistory, expanded, accepted];
+    const omitted = () => assess(history, undefined, [other]);
+    expect(omitted).not.toThrow();
+    expect(omitted()).toStrictEqual([]);
     expect(assess(history, { ...removal, reason: '再評価' }, [other])).toStrictEqual([]);
     const cited = { ...removal, additionalDecisionIds: [approval.id] };
     expect(assess(history, cited, [other])).toStrictEqual([invalid]);
@@ -322,6 +325,10 @@ describe('policy review against the previous plan approval', () => {
     const review = { ...policyReview, mappings: [{ from: tax, to: [tax] }] };
     const retained = [diagnostic, other];
     const accepted = { ...decision('gate1', 2), formalTargets: retained, policyReview: review };
+    const tied = [...decisionHistory, peer];
+    expect(assess(tied, review, retained)).toStrictEqual([]);
+    expect(assess(tied, { ...review, mappings: [{ from: tax, to: [] }] }, retained))
+      .toStrictEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
     const history = [...decisionHistory, peer, accepted];
     expect(assess(history, { ...review }, retained)).toStrictEqual([]);
     expect(assess(history, { ...review, reason: '別の根拠' }, retained)).toStrictEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
