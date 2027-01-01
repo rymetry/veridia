@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises';
 import { expect, onTestFinished, test } from 'vitest';
 import { answerHash, calculateReview, checkWorkspace, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
 import { approval, downgrade, watched, withFeature } from './gate-approval-fixtures.ts';
-import { featureText, file, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
+import { decision, featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 import { everything, put, workspaceWith, type Files } from './workspace.ts';
 
 const featurePath = 'qa/features/order.yaml';
@@ -74,6 +74,35 @@ test('reads charter frontmatter and binds the text, waiver and deadline when rec
   expect(expired).not.toHaveProperty('reviewHash');
 });
 
+test('checks inline charter numbers before approval without blocking the plan', async () => {
+  const mode = { mode: 'exploratory-sbtm', id: 'SES-1', requirements: ['REQ-a'], risks: ['RISK-REQ-a'] };
+  const feature = {
+    ...JSON.parse(featureText), designModes: [mode], exploratoryCharters: { 'SES-1': { 'a/b~': [0, 1] } },
+  };
+  const text = JSON.stringify(feature);
+  const { cwd, review } = await setup({ ...base, [featurePath]: text });
+  const before = await review('gate1');
+  expect(before.reviewHash).toBeDefined();
+  const valid = await review('gate1+2');
+  expect(valid.reviewHash).toBeDefined();
+  expect(valid.design?.exploratoryCharters).toStrictEqual(feature.exploratoryCharters);
+
+  await put(cwd, { [featurePath]: text.replace('[0,1]', '[0.5,9007199254740992,.nan,.inf]') });
+  const expected = [0, 1, 2, 3].map(index => ({
+    code: 'invalid_value', pointer: '/exploratoryCharters/SES-1/a~1b~0/' + index, path: featurePath, line: 1,
+    message: 'モデルの数値は安全整数にのみ対応しています',
+  }));
+  const check = await checkWorkspace(await openArtifactReader(cwd), { scope: plan.featureId });
+  expect.soft(check.diagnostics.filter(d => d.pointer.startsWith('/exploratoryCharters'))).toStrictEqual(expected);
+  for (const gate of ['gate2', 'gate1+2'] as const) {
+    const blocked = await review(gate);
+    expect.soft(blocked.diagnostics).toStrictEqual(expected);
+    expect.soft(blocked).not.toHaveProperty('design');
+    expect.soft(blocked).not.toHaveProperty('reviewHash');
+  }
+  expect(await review('gate1')).toStrictEqual(before);
+});
+
 test('reports an absent feature and a missing project separately without writing', async () => {
   const missing = await setup({
     'qa/project.yaml': JSON.stringify(project),
@@ -122,11 +151,14 @@ test('keeps code and design questions out of Gate 1 and rejects incomplete plan 
   const request = { cwd, env: {}, gate: 'gate1', featureId: plan.featureId } as const;
   const input = await readReviewInput(reader, request);
   expect(input.snapshot?.watch).toStrictEqual({ environment: { kind: 'unknown' }, files: 'unavailable' });
-  expect(input).toMatchObject({ unparsedPaths: [] });
+  expect(input.snapshot?.unparsed).toStrictEqual([]);
   expect(calculateReview(input, now).questions).toStrictEqual([answer]);
-  await put(cwd, { [questionPath]: JSON.stringify({ ...question, answer: '' }) });
+  const draft = JSON.stringify({ ...question, answer: '' });
+  await put(cwd, { [questionPath]: draft });
   const invalid = await readReviewInput(reader, request);
-  expect(invalid).toMatchObject({ unparsedPaths: [questionPath] });
+  expect(invalid.snapshot?.unparsed).toStrictEqual([{
+    path: questionPath, sha256: hash(draft), category: 'questions', ownerFeatureId: plan.featureId, scope: 'plan',
+  }]);
   const failed = calculateReview(invalid, now);
   expect(failed.diagnostics).toMatchObject([{ path: questionPath, pointer: '/answer', line: 1 }]);
   expect(failed).not.toHaveProperty('reviewHash');
@@ -291,6 +323,88 @@ test('rejects foreign plan references to both current and retired requirements',
   }
   await put(cwd, { [otherFeature]: JSON.stringify(other).replace('REQ-a', 'REQ-b').replace('REQ-past', 'REQ-b') });
   expect((await review('gate1')).reviewHash).toBeDefined();
+});
+
+test('checks inbound policy and baseline references from plans and decisions in both scoped commands', async () => {
+  const joint = approval(snapshot, 'gate1+2', 2);
+  const design = { ...decision('gate2', 3), outcome: 'rejected' };
+  const otherPath = 'qa/decisions/GATE12-other.yaml';
+  const other = JSON.parse(featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'));
+  const foreign = { ...joint, feature: 'FEAT-other', id: 'GATE12-other' };
+  const { cwd, review } = await setup({
+    ...base, [approvedPath]: JSON.stringify(approved),
+    'qa/decisions/GATE12-2.yaml': JSON.stringify(joint), 'qa/decisions/GATE2-3.yaml': JSON.stringify(design),
+    [otherFeature]: JSON.stringify({ ...other, policyReview: { ...downgrade, previousDecisionId: foreign.id } }),
+    [otherPath]: JSON.stringify(foreign),
+  });
+  const reader = await openArtifactReader(cwd);
+  await expect(checkWorkspace(reader)).resolves.toMatchObject({ diagnostics: [] });
+  await expect(review('gate1')).resolves.toHaveProperty('reviewHash');
+
+  await put(cwd, {
+    [otherFeature]: JSON.stringify({
+      ...other, policyReview: { ...downgrade, previousDecisionId: approved.id, additionalDecisionIds: [joint.id] },
+    }),
+    [otherPath]: JSON.stringify({
+      ...foreign, policyReview: { ...downgrade, previousDecisionId: joint.id, additionalDecisionIds: [approved.id] },
+      baseline: { ...joint.baseline, previousPaths: ['src/**'], reconfirmedDecisionIds: [design.id, joint.id] },
+    }),
+  });
+  const expected = [
+    [otherFeature, '/policyReview/previousDecisionId', approved.id],
+    [otherFeature, '/policyReview/additionalDecisionIds/0', joint.id],
+    [otherPath, '/policyReview/previousDecisionId', joint.id],
+    [otherPath, '/policyReview/additionalDecisionIds/0', approved.id],
+    [otherPath, '/baseline/reconfirmedDecisionIds/0', design.id],
+    [otherPath, '/baseline/reconfirmedDecisionIds/1', joint.id],
+  ].map(([path, pointer, id]) => ({
+    code: 'foreign_reference', path, pointer, line: 1, message: `参照先 ${id} は別の機能（FEAT-order）に属しています`,
+  }));
+  const check = await checkWorkspace(reader, { scope: plan.featureId });
+  expect.soft(check.diagnostics).toHaveLength(expected.length);
+  expect.soft(check.diagnostics).toEqual(expect.arrayContaining(expected));
+  for (const gate of ['gate1', 'gate2', 'gate1+2'] as const) {
+    const blocked = await review(gate);
+    expect.soft(blocked.diagnostics).toHaveLength(expected.length);
+    expect.soft(blocked.diagnostics).toEqual(expect.arrayContaining(expected));
+    expect.soft(blocked).not.toHaveProperty('reviewHash');
+  }
+});
+
+test('keeps malformed policy references scoped without accepting a different gate or shape', async () => {
+  const other = JSON.parse(featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'));
+  const { cwd, review } = await setup({
+    ...base, [approvedPath]: JSON.stringify(approved),
+    [otherFeature]: JSON.stringify({
+      ...other, policyReview: { ...downgrade, previousDecisionId: [approved.id], additionalDecisionIds: approved.id },
+    }),
+  });
+  const reader = await openArtifactReader(cwd);
+  const scoped = async () => (await checkWorkspace(reader, { scope: plan.featureId })).diagnostics;
+  const invalid = [
+    { code: 'invalid_value', path: otherFeature, pointer: '/policyReview/additionalDecisionIds' },
+    { code: 'invalid_value', path: otherFeature, pointer: '/policyReview/previousDecisionId' },
+  ];
+  expect.soft(await scoped()).toMatchObject(invalid);
+  expect.soft((await review('gate1')).diagnostics).toEqual(expect.arrayContaining(invalid.map(d => expect.objectContaining(d))));
+
+  const wrong = { ...downgrade, previousDecisionId: 'GATE2-x', additionalDecisionIds: ['GATE12-missing'] };
+  await put(cwd, { [otherFeature]: JSON.stringify({ ...other, policyReview: wrong }) });
+  expect(await scoped()).toStrictEqual([]);
+  expect((await review('gate1')).reviewHash).toBeDefined();
+  const check = await checkWorkspace(reader, { scope: 'FEAT-other' });
+  expect(check.diagnostics).toMatchObject([
+    { code: 'undefined_reference', pointer: '/policyReview/additionalDecisionIds/0' },
+    { code: 'traceability_bypass', pointer: '/policyReview/previousDecisionId' },
+  ]);
+
+  await put(cwd, {
+    [otherFeature]: JSON.stringify({ ...other, policyReview: downgrade }),
+    'qa/decisions/GATE12-1.yaml': JSON.stringify({ ...decision('gate2', 1), id: 'GATE12-1', outcome: 'rejected' }),
+  });
+  expect((await review('gate1')).diagnostics).toContainEqual(expect.objectContaining({
+    code: 'traceability_bypass', path: otherFeature, pointer: '/policyReview/previousDecisionId',
+  }));
 });
 
 test('reports missing owners of questions, waivers and decisions consistently with scoped checks', async () => {

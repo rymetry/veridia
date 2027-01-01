@@ -112,7 +112,9 @@ test.each([
   const { cwd, review } = await workspace({
     [questionPath]: JSON.stringify(question), [waiverPath]: JSON.stringify(waiver), [jointPath]: JSON.stringify(record),
   });
-  expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  const original = await review('gate1');
+  expect(original.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  expect(original.comparison?.inputs).toBe('unavailable');
   await rm(join(cwd, path));
   const expected = {
     validity: 'stale',
@@ -137,7 +139,7 @@ test('retains a combined approval’s audit defects and missing references indep
   });
 });
 
-test('excludes unread charters and present design drafts from confirmed deletions', async () => {
+test('detects a modified design draft without treating it or an unread charter as deleted', async () => {
   const design = { ...question, scope: 'design' as const };
   const charter = { schemaVersion: 1, id: 'SES-test', feature: plan.featureId, requirements: ['REQ-a'], risks: ['RISK-REQ-a'] } as const;
   const input = withFeature({
@@ -145,10 +147,16 @@ test('excludes unread charters and present design drafts from confirmed deletion
   }, { designModes: [{ mode: 'exploratory-sbtm', externalCharter: charter.id }] });
   const joint = approval(input, 'gate1+2', 1);
   const { cwd, review } = await workspace({
-    [featurePath]: input.feature.bytes, [questionPath]: JSON.stringify({ ...design, answer: '' }),
+    [featurePath]: input.feature.bytes, [questionPath]: JSON.stringify(design),
     [jointPath]: JSON.stringify({ ...joint, audit: audit(joint.inputHashes), questions: [design.id] }),
   });
   expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  await put(cwd, { [questionPath]: JSON.stringify({ ...design, answer: '' }) });
+  const changed = await review('gate1');
+  expect(changed.reviewHash).toBeDefined();
+  expect(changed.previous?.gate1).toMatchObject({
+    validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
+  });
   await rm(join(cwd, questionPath));
   expect((await review('gate1')).previous?.gate1).toMatchObject({
     validity: 'stale',
@@ -234,7 +242,7 @@ test('reports invalid plan and design fields together without repeating shared d
   expect((await review('gate1')).diagnostics.map(d => d.pointer).sort()).toStrictEqual(['/title', '/unknown']);
 });
 
-test('reserves a previous path only while the draft can still belong to this feature', async () => {
+test('uses recorded bytes to prove a change despite unknown or foreign ownership', async () => {
   const design = { ...question, scope: 'design' as const };
   const joint = approval({ ...snapshot, questions: [source(questionPath, design)] }, 'gate1+2', 1);
   const { cwd, review } = await workspace({
@@ -243,7 +251,9 @@ test('reserves a previous path only while the draft can still belong to this fea
   });
   const unknown = await review('gate1');
   expect(unknown.diagnostics).toMatchObject([{ code: 'yaml_syntax', path: questionPath }]);
-  expect(unknown.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  expect(unknown.previous?.gate1).toMatchObject({
+    validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
+  });
   await put(cwd, { [questionPath]: JSON.stringify(design) });
   expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
   await put(cwd, { [questionPath]: JSON.stringify({ ...design, answer: '別の回答' }) });
@@ -257,4 +267,122 @@ test('reserves a previous path only while the draft can still belong to this fea
   expect((await review('gate1')).previous?.gate1).toMatchObject({
     validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
   });
+});
+
+const changedInputs = [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }];
+
+test.each(['gate1', 'gate1+2'] as const)('never restores the %s approval after a new plan answer becomes invalid', async gate => {
+  const saved = approval(snapshot, gate, 1);
+  const { cwd, review } = await workspace({
+    ['qa/decisions/' + saved.id + '.yaml']: JSON.stringify({ ...saved, audit: audit(saved.inputHashes) }),
+    'src/order.ts': 'register()',
+  });
+  const before = await review(gate);
+  expect(before.previous?.gate1.validity).toBe('valid');
+  expect(before.comparison?.inputs).toBe('match');
+  for (const answer of [question.answer, '']) {
+    await put(cwd, { [questionPath]: JSON.stringify({ ...question, answer }) });
+    const result = await review(gate);
+    expect(result.previous?.gate1).toMatchObject({ validity: 'stale', issues: changedInputs });
+    expect(result.comparison?.inputs).toBe('unavailable');
+    if (gate === 'gate1+2') {
+      expect(result.previous?.gate2).toMatchObject({ validity: 'stale', issues: changedInputs });
+      expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'stale', issues: changedInputs });
+    }
+  }
+  await put(cwd, { [questionPath]: 'answer: [' });
+  const unknown = await review(gate);
+  expect(unknown.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  expect(unknown.comparison?.inputs).toBe('unavailable');
+  expect(unknown).not.toHaveProperty('reviewHash');
+  await put(cwd, { [waiverPath]: JSON.stringify({ ...waiver, status: 'draft' }) });
+  expect((await review(gate)).previous?.gate1).toMatchObject({ validity: 'stale', issues: changedInputs });
+});
+
+test.each([
+  ['gate1', 'gate1'], ['gate1+2', 'gate1'], ['gate1+2', 'gate1+2'],
+] as const)('distinguishes an unverified %s record from a changed one in %s', (gate, requested) => {
+  const valid = source(questionPath, question);
+  const saved = approval({ ...snapshot, questions: [valid] }, gate, 1);
+  // 読取側の検査が厳しくなっても、同じバイト列であれば変更とは断定できない。
+  function inspect(sha256: string) {
+    return calculateReview({
+      featureId: plan.featureId, gate: requested,
+      diagnostics: [{ path: questionPath, pointer: '/answer', line: 1, code: 'invalid_value', message: '形式が不正です' }],
+      snapshot: {
+        ...snapshot, decisions: [saved],
+        unparsed: [{ path: questionPath, category: 'questions', sha256, ownerFeatureId: null, scope: null }],
+      },
+    }, now);
+  }
+  const same = inspect(hash(valid.bytes));
+  expect(same.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  expect(same.comparison?.inputs).toBe('unavailable');
+  expect(inspect(hash('変更')).previous?.gate1).toMatchObject({
+    validity: 'stale', issues: [{ code: 'inputs_changed' }],
+  });
+});
+
+test('restricts the effect of unparsed documents to the affected gates and feature', async () => {
+  const first = approval(snapshot, 'gate1', 1);
+  const second = approval({ ...snapshot, decisions: [first] }, 'gate2', 2);
+  const { cwd, review } = await workspace({
+    'qa/decisions/GATE1-1.yaml': JSON.stringify(first), 'qa/decisions/GATE2-2.yaml': JSON.stringify(second),
+    'qa/features/other.yaml': featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'),
+    'src/order.ts': 'register()',
+  });
+  for (const path of [questionPath, waiverPath, 'qa/exploratory/test.md']) {
+    const draft = (feature: string) => path.endsWith('.md')
+      ? '---\nfeature: ' + feature + '\n---\n'
+      : JSON.stringify({ feature, scope: 'design' });
+    await put(cwd, { [path]: draft('FEAT-other') });
+    const other = await review('gate2');
+    expect(other.previous?.gate1.validity).toBe('valid');
+    expect(other.previous?.gate2?.validity).toBe('valid');
+    expect(other.comparison?.inputs).toBe('match');
+    await put(cwd, { [path]: draft(plan.featureId) });
+    const changed = await review('gate2');
+    expect(changed.previous?.gate1.validity).toBe('valid');
+    expect(changed.previous?.gate2).toMatchObject({ validity: 'stale', issues: [{ code: 'inputs_changed' }] });
+    expect(changed.comparison?.inputs).toBe('unavailable');
+    const planning = await review('gate1');
+    expect(planning.comparison?.inputs).toBe('match');
+    expect(planning.reviewHash).toBeDefined();
+    await rm(join(cwd, path));
+  }
+  await put(cwd, { [questionPath]: 'answer: [' });
+  const unknown = await review('gate2');
+  expect(unknown.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  expect(unknown.previous?.gate2).toMatchObject({ validity: 'unverified', issues: [] });
+  expect(unknown.comparison?.inputs).toBe('unavailable');
+  expect(unknown.issues).toContainEqual({ code: 'gate1_required' });
+  await put(cwd, { [questionPath]: JSON.stringify({ feature: plan.featureId, scope: 'unknown' }) });
+  const unspecified = await review('gate2');
+  expect(unspecified.previous?.gate1.validity).toBe('unverified');
+  expect(unspecified.previous?.gate2?.validity).toBe('stale');
+  expect((await review('gate1')).comparison?.inputs).toBe('unavailable');
+});
+
+test.each(['absent', 'invalid design'] as const)('checks time and audits even when the snapshot is %s', async state => {
+  const { cwd } = await workspace({
+    [featurePath]: state === 'absent' ? 'title: [' : JSON.stringify({ ...JSON.parse(featureText), designModes: 'draft' }),
+    [waiverPath]: JSON.stringify(waiver),
+  });
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1+2', featureId: plan.featureId });
+  expect(input.snapshot).toBeUndefined();
+  expect(() => calculateReview(input, NaN)).toThrow('基準時刻が不正です');
+  const summary = audit({ [featurePath]: hash(featureText) });
+  const at = Date.parse(waiver.revisitAt);
+  const due = state === 'absent' ? [] : [{ code: 'revisit_at_due', id: waiver.id }];
+  const invalid = calculateReview(input, at, { ...summary, iterationCount: 0 });
+  expect(invalid.audit).toBeUndefined();
+  expect(invalid.issues).toStrictEqual([...due, { code: 'audit_invalid' }]);
+  expect(calculateReview(input, at, summary).issues).toStrictEqual(due);
+  for (const key of ['P0', 'P1']) {
+    const blocking = { ...summary, unresolvedFindings: { ...summary.unresolvedFindings, [key]: 1 } };
+    const result = calculateReview(input, at, blocking);
+    expect(result.audit).toStrictEqual(blocking);
+    expect(result.issues).toStrictEqual([...due, { code: 'audit_findings' }]);
+    expect(result).not.toHaveProperty('reviewHash');
+  }
 });

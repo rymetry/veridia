@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput } from '../src/index.ts';
-import { nodeFileOps } from '../src/file-ops.ts';
+import * as fileOps from '../src/file-ops.ts';
 import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
 import { workspaceWith } from './workspace.ts';
@@ -131,7 +131,6 @@ test.each<[string, Record<string, Answer>]>([
 });
 
 test.each<[string, Record<string, Answer>]>([
-  ['qa is a file', { 'ls-tree': [0, entry('qa')] }],
   ['case collision', { 'core.ignorecase': [0, 'true\n'],
     'ls-tree': [0, entry('QA', '040000 tree', qa) + entry('qa', '040000 tree', qa)] }],
   ['features is a file', { [qa]: [0, entry('features')] }],
@@ -160,8 +159,10 @@ test.each([
   expect(result).not.toHaveProperty('reviewHash');
 });
 
-test('ignores an unrelated QA directory with a common prefix', async () => {
-  await expect(probe({ [qa]: [0, entry('features-old')] })).resolves.toMatchObject({
+test.each<Record<string, Answer>>([
+  { 'ls-tree': [0, entry('qa')] }, { [qa]: [0, entry('features-old')] },
+])('starts with an empty scope if HEAD has no managed directory (%j)', async answers => {
+  await expect(probe(answers)).resolves.toMatchObject({
     result: { watch: { ok: true, baseline: { previousPaths: [] } } },
   });
 });
@@ -189,10 +190,17 @@ test.each([
 });
 
 test.each([
-  ['mixed text=auto eol=lf\n', source], ['crlf \n', source], ['crlf text\n', 'code\n'], ['lf text=auto\n', 'code\n'],
+  ['mixed text=auto eol=lf\n', source], ['crlf text=auto eol=crlf\n', source], ['crlf text=auto\n', source],
+  ['crlf \n', source], ['crlf text\n', 'code\n'], ['lf text=auto\n', 'code\n'],
 ])('respects existing line endings only in automatic mode (%j)', async (output, text) => {
   const { input } = await probe({ 'ls-files': [0, '0 ' + output!.slice(0, -1) + '\t' + path + '\0'] });
   expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from(text!) }]);
+});
+
+test('does not infer automatic EOL handling from a prefix of an unknown attribute', async () => {
+  const { result } = await probe({ 'ls-files': [0, '0 crlf text=auto eol=other\t' + path + '\0'] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
 });
 
 test('leaves multiple index stages unresolved and keeps code out of an unknown environment', async () => {
@@ -307,9 +315,9 @@ test('checks sparse files only in the requested scope and never uses a QA entry 
 
 test('keeps distinct tracked spellings separate when core.ignorecase is off', async () => {
   // 大小文字を区別する環境で旧名だけが削除された状態を再現する。
-  const actualName = nodeFileOps.actualName;
-  const lookup = vi.spyOn(nodeFileOps, 'actualName').mockImplementation(async name =>
-    name.endsWith('NEW.ts') ? undefined : actualName(name));
+  const identity = fileOps.entryIdentity;
+  const lookup = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async name =>
+    name.endsWith('NEW.ts') ? undefined : identity(name));
   onTestFinished(() => { lookup.mockRestore(); });
   const entries = ['src/NEW.ts', path].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
   const { result, commands } = await probe({ '--stage': [0, entries], 'core.ignorecase': [0, 'false\n'] });
@@ -324,14 +332,10 @@ test('keeps distinct tracked spellings separate when core.ignorecase is off', as
 });
 
 test('does not guess the Git name of a differently spelled tracked file', async () => {
-  const actualName = nodeFileOps.actualName;
-  const lookup = vi.spyOn(nodeFileOps, 'actualName').mockImplementation(async name =>
-    name.endsWith('café.ts') ? 'cafe\u0301.ts' : actualName(name));
-  onTestFinished(() => { lookup.mockRestore(); });
   const { result, commands } = await probe({
     '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/café.ts\0'],
     'core.precomposeunicode': [0, 'true\n'], 'check-attr': [128, ''],
-  }, false, { 'src/note.md': 'note' });
+  }, false, { 'src/cafe\u0301.ts': 'note' });
   expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   expect(commands.flat()).not.toContain('hash-object');
 });
@@ -414,7 +418,7 @@ test('rejects canonical collisions only when Git precomposes paths', async () =>
   const entries: Answer = [0, rows];
   const composed = await probe({
     '--stage': entries, 'core.precomposeunicode': [0, 'true\n'], 'check-attr': [0, 'src/café.ts\0text\0unspecified\0'],
-  });
+  }, false, { 'src/cafe\u0301.ts': source });
   expect(composed.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   expect(composed.commands.find(args => args.includes('check-attr'))?.slice(5))
     .toStrictEqual(['check-attr', '-z', 'text', '--', names[1]]);
@@ -432,11 +436,20 @@ test.each<[number, string]>([[128, 'src/café.ts\0text\0unspecified\0'], [0, 'an
     const tracked = await probe({
       'core.precomposeunicode': [0, 'true\n'], 'check-attr': [code, output],
       '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/cafe\u0301.ts\0'],
-    }, false, {});
+    }, false, { 'src/cafe\u0301.ts': source });
     expect(tracked.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
     expect(tracked.result).not.toHaveProperty('reviewHash');
   },
 );
+
+test('does not ask Git for the worktree spelling of a deleted index entry', async () => {
+  const { result, commands } = await probe({
+    'core.precomposeunicode': [0, 'true\n'], '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/cafe\u0301.ts\0'],
+  }, false, {});
+  expect(commands.flat()).not.toContain('check-attr');
+  expect(result.watch).toMatchObject({ ok: true, matches: [] });
+  expect(result.reviewHash).toBeDefined();
+});
 
 test('does not merge tracked names with distinct lowercase spellings', async () => {
   const entries = ['src/straße.ts', 'src/strasse.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');

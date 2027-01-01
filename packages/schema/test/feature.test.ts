@@ -1061,12 +1061,17 @@ describe('feature schemas: parsePlan and parseDesign', () => {
       schemaVersion: SCHEMA_VERSION,
       formalModel: { 'a/b~': [{ weights: [1, 0.5, Number.MAX_SAFE_INTEGER + 1] }] },
       structuredModel: { values: [Number.NaN, -Infinity, Infinity, Number.MIN_SAFE_INTEGER - 1] },
+      exploratoryCharters: { 'SES/a~': { 'limits/~': [0, 0.5] }, 'SES-b': { value: Infinity } },
     })).toStrictEqual({ ok: false, problems: [
       problem('/formalModel/a~1b~0/0/weights/1'), problem('/formalModel/a~1b~0/0/weights/2'),
       problem('/structuredModel/values/0'), problem('/structuredModel/values/1'),
       problem('/structuredModel/values/2'), problem('/structuredModel/values/3'),
+      problem('/exploratoryCharters/SES~1a~0/limits~1~0/1'), problem('/exploratoryCharters/SES-b/value'),
     ] });
-    const model = { schemaVersion: SCHEMA_VERSION, structuredModel: { exact }, formalModel: { exact } };
+    const model = {
+      schemaVersion: SCHEMA_VERSION, structuredModel: { exact }, formalModel: { exact },
+      exploratoryCharters: { 'SES-a': { exact } },
+    };
     expect(() => parseDesign(model)).not.toThrow();
     expect(parseDesign(model)).toStrictEqual({ ok: true, value: model });
     const shared = { threshold: 0.5 };

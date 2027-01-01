@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput, reviewWatchPaths, type Environment } from '../src/index.ts';
 import { nodeFileOps } from '../src/file-ops.ts';
+import * as fileOps from '../src/file-ops.ts';
 import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
 import { gitEnvironment, openAs } from './git.ts';
@@ -906,7 +907,7 @@ test('only skips a nonmatching link if its target is a regular file', async () =
   expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
 });
 
-test('keeps a broken cache link and an unreadable unrelated directory out of the scan', async () => {
+test('only excludes a reserved directory and never opens unrelated directories', async () => {
   const { cwd, env } = await workspace({
     [featurePath]: feature(['src/**', '.veridia/**']), 'src/a.ts': 'source', 'docs/note': 'note',
   });
@@ -917,6 +918,8 @@ test('keeps a broken cache link and an unreadable unrelated directory out of the
     return kind(path);
   });
   onTestFinished(() => { lookup.mockRestore(); });
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  await put(cwd, { [featurePath]: feature(['src/**']) });
   expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
 });
 
@@ -938,16 +941,16 @@ test('monitors a new directory that replaces a differently cased tracked file', 
 
 test('keeps subdirectories of an independent case variant even if their basenames coincide', async () => {
   const { cwd, env } = await workspace({
-    [featurePath]: feature(['.Veridia/generated/**']), '.Veridia/generated/lib.ts': 'source',
+    [featurePath]: feature(['.Veridia/qa/**']), '.Veridia/qa/lib.ts': 'source',
   });
   // 大小文字を区別しない環境でも、別々のルートの下に同名の子がある状態を再現する。
-  const actual = nodeFileOps.actualName;
-  const lookup = vi.spyOn(nodeFileOps, 'actualName').mockImplementation(async path =>
-    path.endsWith('.veridia') ? '.veridia' : path.endsWith('generated') ? 'generated' : actual(path));
+  const identity = fileOps.entryIdentity;
+  const lookup = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async path =>
+    path.endsWith('.veridia') ? undefined : identity(path));
   onTestFinished(() => { lookup.mockRestore(); });
   const before = await review(cwd, env);
-  expect(before.watch).toMatchObject({ matches: ['.Veridia/generated/lib.ts'] });
-  await put(cwd, { '.Veridia/generated/lib.ts': 'changed' });
+  expect(before.watch).toMatchObject({ matches: ['.Veridia/qa/lib.ts'] });
+  await put(cwd, { '.Veridia/qa/lib.ts': 'changed' });
   expect(issued(await review(cwd, env))).not.toBe(issued(before));
 });
 
@@ -1116,4 +1119,114 @@ test('distinguishes an unexpanded project file from an ordinary missing project'
   const result = await review(cwd, env);
   expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'unexpected_file', path: 'qa/project.yaml' }));
   expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each(['src/café.ts', 'src/cafe\u0301.ts', 'src/**'])('keeps raw index names separate from Git argument spelling for %s', async pattern => {
+  const path = 'src/cafe\u0301.ts';
+  const { cwd, env, init, git, commit } = await workspace({
+    [featurePath]: feature([pattern]), [path]: 'one\r\n',
+  });
+  init();
+  git('config', 'core.precomposeunicode', 'false');
+  commit();
+  git('config', 'core.precomposeunicode', 'true');
+  await put(cwd, { '.gitattributes': '* text=auto\n' });
+  expect(git('ls-files', '-z', '--', 'src').toString()).toBe(path + '\0');
+  expect(git('ls-files', '--eol', '--', 'src').toString()).toMatch(/^i\/crlf/);
+  const spelling = git('check-attr', '-z', 'text', '--', path).toString().split('\0')[0];
+  const before = await review(cwd, env);
+  await put(cwd, { [path]: 'two\r\n' });
+  const after = await review(cwd, env);
+  if (spelling !== path) {
+    for (const result of [before, after]) {
+      expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+      expect(result).not.toHaveProperty('reviewHash');
+    }
+  } else {
+    const matches = pattern === path.normalize() ? [] : [path];
+    expect(before.watch).toMatchObject({ ok: true, matches });
+    expect(issued(before) === issued(after)).toBe(!matches.length);
+  }
+});
+
+test('separates a decomposed workspace prefix from its tracked spelling without blocking plan review', async () => {
+  const path = 'cafe\u0301';
+  const { cwd, root, env, git } = await workspace({ 'src/a.ts': 'one' }, path + '/app');
+  git('init', '-q', '--template=', root);
+  git('-C', root, 'config', 'core.precomposeunicode', 'false');
+  git('-C', root, 'add', '--all');
+  git('-C', root, 'commit', '-qm', 'decomposed');
+  git('-C', root, 'config', 'core.precomposeunicode', 'true');
+  expect(git('-C', root, 'ls-files', '-z').toString()).toContain(path + '/app/src/a.ts\0');
+  const spelling = git('rev-parse', '--show-prefix').toString().trim();
+  const result = await review(cwd, env);
+  if (spelling !== path + '/app/') {
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(result).not.toHaveProperty('reviewHash');
+  } else {
+    expect(result.watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
+    issued(result);
+  }
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1', featureId: plan.featureId });
+  issued(calculateReview(input, now));
+});
+
+test.each([['160000', '100644'], ['100644', '160000']])('retains a conflicted gitlink in stages %s and %s', async (ours, theirs) => {
+  const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature(['src/sub/**']) });
+  init();
+  commit();
+  const entry = (mode: string, stage: number) => {
+    const oid = git('rev-parse', mode === '160000' ? 'HEAD' : 'HEAD:' + featurePath).toString().trim();
+    return mode + ' ' + oid + ' ' + stage + '\tsrc/sub\n';
+  };
+  execFileSync('git', ['update-index', '--index-info'], { cwd, env, input: entry(ours, 2) + entry(theirs, 3) });
+  expect(git('ls-files', '-u').toString()).toBe(entry(ours, 2) + entry(theirs, 3));
+  const result = await review(cwd, env);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('watches a regular file named .veridia in Git and outside Git', async () => {
+  const { cwd, env, init, commit } = await workspace({ [featurePath]: feature(['.veridia']), '.veridia': 'one' });
+  for (const tracked of [false, true]) {
+    if (tracked) { init(); commit(); }
+    const before = await review(cwd, env);
+    expect(before.watch).toMatchObject({ ok: true, matches: ['.veridia'] });
+    await put(cwd, { '.veridia': tracked ? 'three' : 'two' });
+    expect(issued(await review(cwd, env))).not.toBe(issued(before));
+  }
+});
+
+test('starts with an empty old scope when HEAD has a regular qa file', async () => {
+  const { cwd, env, init, commit } = await workspace({ 'src/a.ts': 'a' });
+  await rename(join(cwd, 'qa'), join(cwd, 'saved'));
+  await put(cwd, { qa: 'old' });
+  init();
+  commit();
+  await rm(join(cwd, 'qa'));
+  await rename(join(cwd, 'saved'), join(cwd, 'qa'));
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ ok: true, matches: ['src/a.ts'], baseline: { previousPaths: [] } });
+  issued(result);
+});
+
+test('checks raw tracked basenames below a parent with a composed Git spelling', async () => {
+  const parent = 'src/café';
+  const file = 'é.ts';
+  const tracked = parent + '/' + file.normalize('NFD');
+  const disk = tracked.normalize('NFD');
+  const { cwd, env, init, git } = await workspace({ [featurePath]: feature([tracked.normalize()]), [disk]: 'real' });
+  init();
+  git('config', 'core.precomposeunicode', 'false');
+  const oid = git('hash-object', '-w', '--', disk).toString().trim();
+  git('update-index', '--add', '--cacheinfo', '100644,' + oid + ',' + tracked);
+  git('config', 'core.precomposeunicode', 'true');
+  const result = await review(cwd, env);
+  if (git('check-attr', '-z', 'text', '--', disk).toString().startsWith(tracked.normalize() + '\0')) {
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(result).not.toHaveProperty('reviewHash');
+  } else {
+    expect(result.watch).toMatchObject({ ok: true, matches: [] });
+    issued(result);
+  }
 });

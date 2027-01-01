@@ -146,3 +146,11 @@ describe.skipIf(onWindows)('permissions', () => {
     }
   });
 });
+
+test('recognizes a file through a link and propagates link resolution errors', async () => {
+  const root = await workspaceWith({ file: 'contents' });
+  await symlink(join(root, 'file'), join(root, 'alias'), 'file');
+  await expect(pointsToFile(join(root, 'alias'))).resolves.toBe(true);
+  await symlink(join(root, 'loop'), join(root, 'loop'), 'file');
+  await expect(pointsToFile(join(root, 'loop'))).rejects.toHaveProperty('code', 'ELOOP');
+});

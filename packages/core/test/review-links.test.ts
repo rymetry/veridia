@@ -1,0 +1,136 @@
+import { existsSync } from 'node:fs';
+import { rename, rm, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, onTestFinished, test } from 'vitest';
+import { calculateReview, openArtifactReader, readReviewInput, type ReviewResult } from '../src/index.ts';
+import { featureText, now, plan, project } from './gate-fixtures.ts';
+import { git, gitEnvironment, repositoryWith } from './git.ts';
+import { put } from './workspace.ts';
+
+const feature = 'qa/features/order.yaml';
+const keep = 'src/keep.ts';
+
+async function workspace(path = '.') {
+  const root = await repositoryWith({});
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, path);
+  const env = { ...gitEnvironment(root), GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
+  git(root, 'config', 'core.symlinks', 'true');
+  git(root, 'config', 'core.ignorecase', 'true');
+  await put(cwd, { 'qa/project.yaml': JSON.stringify(project), [keep]: 'keep' });
+  const watch = (...watchPaths: string[]) =>
+    put(cwd, { [feature]: JSON.stringify({ ...JSON.parse(featureText), watchPaths }) });
+  async function review(gate: 'gate1' | 'gate1+2' = 'gate1+2') {
+    const reader = await openArtifactReader(cwd);
+    return calculateReview(await readReviewInput(reader, { cwd, env, featureId: plan.featureId, gate }), now);
+  }
+  return { root, cwd, watch, review };
+}
+
+function available(result: ReviewResult, matches = [keep]) {
+  expect.soft(result.watch).toMatchObject({ ok: true, matches });
+  expect.soft(result.reviewHash).toMatch(/^[0-9a-f]{64}$/);
+}
+
+function unavailable(result: ReviewResult) {
+  expect.soft(result.watch).toMatchObject({ ok: false, reason: 'code_unavailable' });
+  expect.soft(result.reviewHash).toBeUndefined();
+}
+
+test.each(['unstaged', 'staged', 'committed'])('distinguishes %s entries inside and outside the watch', async phase => {
+  const { root, watch, review } = await workspace();
+  await put(root, { 'src/dir/a.ts': 'a', 'src/other.ts': 'other' });
+  await symlink('keep.ts', join(root, 'src/valid'), 'file');
+  await symlink('missing', join(root, 'src/broken'), 'file');
+  await symlink('loop', join(root, 'src/loop'), 'file');
+  await symlink('dir', join(root, 'src/alias'), 'dir');
+  if (phase !== 'unstaged') git(root, 'add', '--', 'src');
+  if (phase === 'committed') git(root, 'commit', '-qm', 'entries');
+
+  await watch(keep);
+  available(await review());
+  await watch('src/dir/**', 'src/other.ts');
+  available(await review(), ['src/dir/a.ts', 'src/other.ts']);
+  for (const pattern of ['src/valid', 'src/broken', 'src/loop', 'src/alias/a.ts']) {
+    await watch(pattern);
+    unavailable(await review());
+  }
+});
+
+test('uses the tracked link name rather than the target name after a case-only rename', async () => {
+  const { root, watch, review } = await workspace();
+  await watch(keep);
+  await symlink('keep.ts', join(root, 'src/Note.txt'), 'file');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'notes');
+  const before = await review();
+  available(before);
+  await rename(join(root, 'src/Note.txt'), join(root, 'temp'));
+  await rename(join(root, 'temp'), join(root, 'src/note.txt'));
+  const after = await review();
+  available(after);
+  expect.soft(after.reviewHash).toBe(before.reviewHash);
+});
+
+test('does not mistake a broken link for deletion of its watched alias', async () => {
+  const { root, watch, review } = await workspace();
+  git(root, 'config', 'core.ignorecase', 'false');
+  await put(root, { 'src/Foo.ts': 'old' });
+  await watch('src/Foo.ts');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'tracked file');
+  const aliased = existsSync(join(root, 'src/foo.ts'));
+  await rm(join(root, 'src/Foo.ts'));
+  available(await review(), []);
+  await symlink('missing', join(root, 'src/foo.ts'), 'file');
+  const result = await review();
+  if (aliased) unavailable(result);
+  else available(result, []);
+});
+
+test('ignores a cyclic link replacing an unrelated tracked file under another spelling', async () => {
+  const { root, watch, review } = await workspace();
+  await put(root, { 'src/loop.ts': 'old' });
+  await watch(keep);
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'unrelated file');
+  await rm(join(root, 'src/loop.ts'));
+  await symlink('LOOP.ts', join(root, 'src/LOOP.ts'), 'file');
+  available(await review());
+});
+
+test.each(['dir', 'notdir'])('does not resolve a watched directory alias through a link to %s', async target => {
+  const { root, watch, review } = await workspace();
+  await put(root, { 'src/dir/a.ts': 'old', ['other/' + target]: 'other' });
+  await watch('src/dir/**');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'tracked directory');
+  const aliased = existsSync(join(root, 'src/DIR'));
+  await rm(join(root, 'src/dir'), { recursive: true });
+  await symlink('../other/' + target, join(root, 'src/DIR'), 'file');
+  const result = await review();
+  if (aliased) unavailable(result);
+  else available(result, []);
+  git(root, 'rm', '-qr', '--cached', '--', 'src/dir');
+  git(root, 'add', '--', 'src/DIR');
+  available(await review(), []);
+});
+
+test.each(['app', 'app/sub'])('excludes sibling links at any depth when locating %s', async path => {
+  const { root, watch, review } = await workspace(path);
+  await watch(keep);
+  await put(root, { [path.replace('app', 'docs') + '/help.md']: 'docs' });
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'siblings');
+  await watch('src/new.ts');
+  await rename(join(root, 'docs'), join(root, 'documentation'));
+  await symlink('app', join(root, 'docs'), 'dir');
+  for (const phase of ['unstaged', 'staged', 'committed']) {
+    if (phase === 'staged') git(root, 'add', '--', 'docs', 'documentation');
+    if (phase === 'committed') git(root, 'commit', '-qm', 'linked sibling');
+    expect.soft((await review('gate1')).diagnostics, phase).toStrictEqual([]);
+    const result = await review();
+    available(result);
+    expect.soft(result.watch, phase).toMatchObject({ baseline: { previousPaths: [keep] } });
+  }
+});
