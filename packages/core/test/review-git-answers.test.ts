@@ -40,6 +40,7 @@ const answers: Record<string, Answer> = {
   'check-ignore': [1, ''],
   'check-attr': [0, path + '\0filter\0unset\0' + path + '\0working-tree-encoding\0utf-8\0'],
   'core.ignorecase': [1, ''],
+  'core.precomposeunicode': [1, ''],
   config: [1, ''],
   'hash-object': [0, blob + '\n'],
   ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0H src/.gitattributes\0'],
@@ -128,7 +129,8 @@ test.each<[string, Record<string, Answer>]>([
 
 test.each<[string, Record<string, Answer>]>([
   ['qa is a file', { 'ls-tree': [0, entry('qa')] }],
-  ['case collision', { 'ls-tree': [0, entry('QA', '040000 tree', qa) + entry('qa', '040000 tree', qa)] }],
+  ['case collision', { 'core.ignorecase': [0, 'true\n'],
+    'ls-tree': [0, entry('QA', '040000 tree', qa) + entry('qa', '040000 tree', qa)] }],
   ['features is a file', { [qa]: [0, entry('features')] }],
   ['missing tree', { [qa]: [128, ''] }],
   ['missing features', { [features]: [128, ''] }],
@@ -165,6 +167,7 @@ test.each<[string, Answer]>([
   [':(top,glob)**/.gitattributes', [128, '']],
   ['check-attr', [128, '']], ['config', [128, '']], ['hash-object', [128, blob]],
   ['hash-object', [0, id]], ['ls-files', [128, '']], ['core.ignorecase', [128, '']],
+  ['core.precomposeunicode', [128, '']],
 ])('denies approval if %s with %j cannot establish the stored bytes', async (name, answer) => {
   const { result, commands } = await probe({ [name]: answer });
   expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
@@ -278,10 +281,13 @@ test('does not read a working-tree file when its ignore status cannot be establi
 
 test('includes an ordinary untracked addition under the canonical tracked directory', async () => {
   const entry = 'H 100644 ' + id + ' 0\tsrc/other.ts\0';
-  const { result, input } = await probe({
+  const { result, input, commands } = await probe({
     'core.ignorecase': [0, 'true\n'], '--stage': [0, entry], 'check-ignore': [1, ''],
     'check-attr': [0, ''], 'ls-files': [0, ''],
   }, false, { 'Src/new.ts': source });
+  for (const command of ['check-attr', 'hash-object']) {
+    expect(commands.find(args => args.includes(command))?.slice(-2)).toStrictEqual(['--', 'Src/new.ts']);
+  }
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
   expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from('code\n') }]);
 });
@@ -313,7 +319,7 @@ test('asks Git to check the literal disk path for each untracked component', asy
   const { result, commands } = await probe({ '--stage': [0, ''] });
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
   expect(commands.filter(args => args.includes('check-ignore')).map(args => args.slice(3))).toStrictEqual([
-    ['check-ignore', '-q', '--', './src'], ['check-ignore', '-q', '--', './src/new.ts'],
+    ['check-ignore', '--no-index', '-q', '--', './src'], ['check-ignore', '--no-index', '-q', '--', './src/new.ts'],
   ]);
 });
 
@@ -349,9 +355,35 @@ test('reports that the QA checkout cannot be verified if Git cannot read its ind
 });
 
 test('preserves embedded tabs and distinguishes absent metadata from a zero-length checkout', async () => {
-  const sparse = 'S 100644 ' + id + ' 0\ts\trc/not-present.ts\0';
+  const sparse = 'S 100644 ' + id + ' 0\tsrc/not\tpresent.ts\0';
   const { result } = await probe({ '--stage': [0, sparse] }, false, {});
-  expect(result.watch).toMatchObject({ ok: true, matches: [] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each(['H 100644 ' + id + ' 2', 'M 100644 ' + id + ' 0'])('rejects conflict metadata %s before conversion', async row => {
+  const { result, commands } = await probe({ '--stage': [0, row + '\t' + path + '\0'] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(commands.flat()).not.toContain('hash-object');
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('uses exact managed names for case-sensitive HEAD trees', async () => {
+  const other = entry('QA', '040000 tree', 'c'.repeat(64));
+  const both = await probe({ 'ls-tree': [0, other + entry('qa', '040000 tree', qa)] });
+  expect(both.result.watch).toMatchObject({ ok: true, baseline: { previousPaths: plan.watchPaths } });
+  const only = await probe({ 'ls-tree': [0, other] });
+  expect(only.result.watch).toMatchObject({ ok: true, baseline: { previousPaths: [] } });
+});
+
+test('rejects canonical collisions only when Git precomposes paths', async () => {
+  const names = ['src/café.ts', 'src/cafe\u0301.ts'];
+  const rows = names.map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const entries: Answer = [0, rows];
+  const precomposed = await probe({ '--stage': entries, 'core.precomposeunicode': [0, 'true\n'] });
+  expect(precomposed.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  const separate = await probe({ '--stage': entries, 'core.precomposeunicode': [0, 'false\n'] });
+  expect(separate.result.watch).toMatchObject({ ok: true, matches: [path] });
 });
 
 test('does not merge tracked names with distinct lowercase spellings', async () => {

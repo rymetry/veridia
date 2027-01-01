@@ -36,7 +36,7 @@ test('reads only the selected plan even with unfinished design records and other
   await put(cwd, {
     [featurePath]: JSON.stringify({ ...JSON.parse(featureText), designModes: 'unfinished' }),
     [charterPath]: '---\ntitle: [\n---\n',
-    'qa/questions/Q-draft.yaml': JSON.stringify({ ...question, scope: 'design', answer: '' }),
+    'qa/questions/Q-draft.yaml': JSON.stringify({ ...question, id: 'Q-draft', scope: 'design', answer: '' }),
     [waiverPath]: JSON.stringify({ ...waiver, scope: 'design', status: 'draft' }),
     'qa/features/other.yaml': JSON.stringify({ featureId: 'FEAT-other', title: 0 }),
     'qa/features/second.yaml': featureText.replace('FEAT-order', 'FEAT-second').replace('REQ-a', 'REQ-second'),
@@ -195,6 +195,7 @@ test('checks an external charter against inline declarations in other features',
   const foreign = { ...charter, feature: 'FEAT-third', id: 'SES-other', requirements: ['REQ-c'], risks: ['RISK-REQ-c'] };
   await put(cwd, {
     [other]: definition('SES-other'),
+    'qa/features/third.yaml': featureText.replace('FEAT-order', 'FEAT-third').replace('REQ-a', 'REQ-c'),
     'qa/exploratory/third.md': '---\n' + JSON.stringify(foreign) + '\n---\n別機能の検証',
   });
   expect(await review('gate1+2')).toStrictEqual(before);
@@ -251,9 +252,9 @@ test.each([
   }
 });
 
-test('checks only inbound references from a different feature', async () => {
+test.each(['plan', 'design'])('checks inbound references in a different feature’s %s question', async scope => {
   const path = 'qa/questions/Q-cross.yaml';
-  const other = { ...question, id: 'Q-cross', feature: 'FEAT-other', requirements: ['REQ-a'] };
+  const other = { ...question, id: 'Q-cross', feature: 'FEAT-other', scope, requirements: ['REQ-a'] };
   const { cwd, review } = await setup({
     ...base, [path]: JSON.stringify(other),
     [otherFeature]: JSON.stringify({ ...foreignPlan, requirements: [{ ...foreignPlan.requirements[0], id: 'REQ-b' }] }),
@@ -265,6 +266,78 @@ test('checks only inbound references from a different feature', async () => {
   }
   await put(cwd, { [path]: JSON.stringify({ ...other, requirements: ['REQ-b'] }) });
   expect((await review('gate1')).reviewHash).toBeDefined();
+});
+
+test('rejects foreign plan references to both current and retired requirements', async () => {
+  const other = {
+    ...foreignPlan, requirements: [{ ...foreignPlan.requirements[0], id: 'REQ-b' }],
+    lightBrief: { requirements: ['REQ-a'], reason: '理由', deferredScope: '範囲', alternativeVerification: '代替' },
+    formalTargets: [{ modelId: 'MODEL-other', functionId: 'cost', requirements: ['REQ-past'] }],
+  };
+  const { cwd, review } = await setup({
+    ...base, [otherFeature]: JSON.stringify(other, null, 2),
+    [featurePath]: JSON.stringify({ ...JSON.parse(featureText), retired: { requirements: ['REQ-past'] } }),
+  });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    const rejected = await review(gate);
+    expect(rejected.diagnostics).toMatchObject([
+      { code: 'foreign_reference', path: otherFeature, pointer: '/lightBrief/requirements/0' },
+      { code: 'foreign_reference', path: otherFeature, pointer: '/formalTargets/0/requirements/0' },
+    ]);
+    expect(rejected).not.toHaveProperty('reviewHash');
+  }
+  await put(cwd, { [otherFeature]: JSON.stringify(other).replace('REQ-a', 'REQ-b').replace('REQ-past', 'REQ-b') });
+  expect((await review('gate1')).reviewHash).toBeDefined();
+});
+
+test('reports missing owners of questions, waivers and decisions consistently with scoped checks', async () => {
+  const feature = 'FEAT-ordr';
+  const path = 'qa/questions/Q-typo.yaml';
+  const { cwd, review } = await setup({
+    ...base,
+    [path]: JSON.stringify({
+      schemaVersion: 1, id: 'Q-typo', feature, scope: 'plan', source: 'undefined_spec',
+      status: 'open', question: '取消可能か',
+    }),
+    [waiverPath]: JSON.stringify({ ...waiver, feature, scope: 'design' }),
+    [approvedPath]: JSON.stringify({ ...approved, feature }),
+  });
+  const checked = await checkWorkspace(await openArtifactReader(cwd), { scope: plan.featureId });
+  const owners = checked.diagnostics.filter(d => d.pointer === '/feature');
+  expect(owners.map(d => d.path).sort()).toStrictEqual([path, waiverPath, approvedPath].sort());
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    const result = await review(gate);
+    expect(result.diagnostics).toHaveLength(3);
+    expect(result.diagnostics).toEqual(expect.arrayContaining(owners));
+    expect(result.questions).toStrictEqual([answer]);
+    expect(result).not.toHaveProperty('reviewHash');
+  }
+});
+
+test('distinguishes an unfinished owner from a missing one even before schema validation', async () => {
+  const path = 'qa/questions/Q-other.yaml';
+  const value = { ...question, id: 'Q-other', feature: 'FEAT-other' };
+  const { cwd, review } = await setup({
+    ...base, [path]: JSON.stringify(value),
+    [otherFeature]: JSON.stringify({ featureId: value.feature, title: '' }),
+  });
+  expect((await review('gate1')).reviewHash).toBeDefined();
+  await put(cwd, { [path]: JSON.stringify({ ...value, feature: 'FEAT-ordr', schemaVersion: 2 }) });
+  const result = await review('gate1');
+  expect(result.diagnostics).toMatchObject([{ path, code: 'unsupported_schema_version', pointer: '/schemaVersion' }]);
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each([
+  ['qa/questions/Q-unfinished.yaml', { ...question, scope: 'design', answer: '' }],
+  ['qa/incompleteness/INC-unfinished.yaml', { ...waiver, scope: 'design', status: 'draft' }],
+] as const)('rejects a draft sharing a plan ID at %s', async (path, raw) => {
+  const { review } = await setup({ ...base, [waiverPath]: JSON.stringify(waiver), [path]: JSON.stringify(raw) });
+  const result = await review('gate1');
+  expect(result.diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/id' }]);
+  expect(result.issues).toContainEqual({ code: 'duplicate_id', id: raw.id });
+  expect(result.questions).toStrictEqual([answer]);
+  expect(result).not.toHaveProperty('reviewHash');
 });
 
 test('separates invalid design bodies from identifiable design definitions', async () => {
@@ -312,6 +385,14 @@ test('preserves a reviewed policy when an explicitly referenced design answer be
   expect(planOnly.issues).toStrictEqual([]);
   expect(planOnly.reviewHash).toBeDefined();
   expect((await review('gate1+2')).diagnostics).toMatchObject([{ path, pointer: '/answer' }]);
+  for (const duplicate of ['qa/questions/Q-a.yaml', 'qa/questions/Q-z.yaml']) {
+    await put(cwd, { [duplicate]: JSON.stringify({ ...value, id: 'Q-DESIGN', answer: '' }) });
+    const ambiguous = await review('gate1');
+    expect(ambiguous.diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/id' }]);
+    expect(ambiguous.issues).toContainEqual({ code: 'policy_review_required', id: prior.id });
+    expect(ambiguous).not.toHaveProperty('reviewHash');
+    await rm(cwd + '/' + duplicate);
+  }
   await rm(cwd + '/' + path);
   expect((await review('gate1')).issues).toContainEqual({ code: 'policy_review_required', id: prior.id });
 });
@@ -355,10 +436,13 @@ test.each(['qa/project.yaml', 'qa/decisions', 'qa/decisions/GATE1-old.yaml'])(
   },
 );
 
-test('retains malformed inbound references without reporting unrelated schema errors', async () => {
+test.each(['plan', 'design'])('retains malformed inbound %s references without reporting unrelated schema errors', async scope => {
   const path = 'qa/questions/Q-foreign.yaml';
-  const foreign = { ...question, id: 'Q-foreign', feature: 'FEAT-other', requirements: 'REQ-a', answer: '' };
-  const { review } = await setup({ ...base, [path]: JSON.stringify(foreign) });
+  const foreign = { ...question, id: 'Q-foreign', feature: 'FEAT-other', scope, requirements: 'REQ-a', answer: '' };
+  const { review } = await setup({
+    ...base, [path]: JSON.stringify(foreign),
+    [otherFeature]: featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'),
+  });
   const result = await review('gate1');
   expect(result.diagnostics).toMatchObject([{ path, pointer: '/requirements', line: 1 }]);
   expect(result).not.toHaveProperty('reviewHash');
@@ -372,7 +456,8 @@ test('reserves retired IDs even in an unfinished foreign plan', async () => {
 
 test('reserves model IDs in unfinished plans without requiring a design', async () => {
   const current = watched(['src/**'], 'diagnostic');
-  const other = { ...foreignPlan, requirements: [], formalTargets: current.feature.plan.formalTargets };
+  const formalTargets = current.feature.plan.formalTargets?.map(target => ({ ...target, requirements: ['REQ-b'] }));
+  const other = { ...foreignPlan, requirements: [], formalTargets };
   const { review } = await setup({ ...base, [featurePath]: current.feature.bytes, [otherFeature]: JSON.stringify(other) });
   expect((await review('gate1')).diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/formalTargets/0/modelId' }]);
 });

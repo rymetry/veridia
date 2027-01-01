@@ -283,13 +283,15 @@ test('displays the full pricing evidence, fixed status labels and previous issue
   const result: ReviewResult = {
     featureId, version: 'review-v1', gate: 'gate1+2', issues: [], warnings: [], guidance: [], diagnostics: [],
     inputHashes: {}, questions: [], audit: undefined, evidence,
-    previous: { gate1: { validity: 'stale', issues: [{ code: 'inputs_changed' }] } },
+    previous: { gate1: { validity: 'stale', issues: [
+      { code: 'inputs_changed' }, { code: 'undefined_reference', id: 'Q-past' },
+    ] } },
     comparison: { inputs: 'unavailable', policies: [{ decisionId: 'GATE1-a', changes: 'unavailable' }] },
   };
   const text = formatReview(result);
   expect(text).toContain(JSON.stringify(evidence, null, 2));
   expect(text).toContain('rule　RULE-fee　明記');
-  expect(text).toContain('前回のgate1　失効\n前回のgate1　inputs_changed');
+  expect(text).toContain('前回のgate1　失効\n前回のgate1　inputs_changed\n前回のgate1　undefined_reference　Q-past\n');
   expect(text).toContain('前回との比較　旧正本の内容は比較不能\nGATE1-a　旧方針は比較不能');
   expect(formatReview({ ...result, comparison: { inputs: 'conflict', policies: [] } })).toContain('前回との比較　決裁競合');
 });

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile, rename, rm, symlink } from 'node:fs/promises';
+import { readdir, readFile, rename, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput, reviewWatchPaths, type Environment } from '../src/index.ts';
@@ -573,6 +573,93 @@ test('does not confuse missing assume-unchanged files with ordinary deletions', 
   expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches: [] });
 });
 
+test('does not diagnose an unmanaged descendant as an unexpanded source', async () => {
+  const path = 'qa/features/sub/a.yaml';
+  const { cwd, env, git, init, commit } = await workspace({ [path]: 'unmanaged' });
+  init();
+  commit();
+  git('update-index', '--assume-unchanged', '--', path);
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1', featureId: plan.featureId });
+  expect(input.diagnostics).toMatchObject([{ code: 'unexpected_file', path: 'qa/features/sub' }]);
+});
+
+test('allows sparse indices with all watched code and source files expanded', async () => {
+  const { cwd, env, git, init, commit } = await workspace({ 'src/a.ts': 'code', 'docs/readme': 'unrelated' });
+  init();
+  commit();
+  git('sparse-checkout', 'init', '--cone', '--sparse-index');
+  git('sparse-checkout', 'set', 'qa', 'src');
+  expect(git('ls-files', '--sparse', '--', 'docs').toString()).toBe('docs/\n');
+  const index = await readFile(join(cwd, '.git/index'));
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1', featureId: plan.featureId });
+  expect(input.diagnostics).toStrictEqual([]);
+  issued(calculateReview(input, now));
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
+  issued(result);
+  expect(await readFile(join(cwd, '.git/index'))).toStrictEqual(index);
+  git('sparse-checkout', 'set', 'qa');
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test.each(['src/a.ts', featurePath, 'docs/unrelated'])('limits rejection of a real merge conflict to its scope (%s)', async path => {
+  const { cwd, env, git, init, commit } = await workspace({ [path]: path === featurePath ? featureText : 'base\n' });
+  init();
+  commit();
+  git('checkout', '-qb', 'one');
+  await put(cwd, { [path]: 'one\n' });
+  commit();
+  git('checkout', '-qb', 'two', 'HEAD^');
+  await put(cwd, { [path]: path === featurePath ? featureText + '\n' : 'two\n' });
+  commit();
+  expect(() => git('merge', '--no-edit', 'one')).toThrow();
+  expect(git('ls-files', '--unmerged', '-z').toString().split('\0').slice(0, -1)
+    .map(row => row.slice(row.lastIndexOf(' ') + 1))).toStrictEqual(['1\t' + path, '2\t' + path, '3\t' + path]);
+  if (path === featurePath) await put(cwd, { [path]: featureText });
+  const index = await readFile(join(cwd, '.git/index'));
+  const result = await review(cwd, env);
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1', featureId: plan.featureId });
+  const planning = calculateReview(input, now);
+  if (path === featurePath) {
+    for (const gate of [planning, result]) {
+      expect(gate.diagnostics).toMatchObject([{ code: 'unexpected_file', path }]);
+      expect(gate).not.toHaveProperty('reviewHash');
+    }
+  } else {
+    issued(planning);
+    if (path === 'src/a.ts') {
+      expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+      expect(result).not.toHaveProperty('reviewHash');
+    } else issued(result);
+  }
+  expect(await readFile(join(cwd, '.git/index'))).toStrictEqual(index);
+});
+
+test('uses the Git spelling and attributes of a decomposed name without folding distinct files', async () => {
+  const composed = 'src/café.ts';
+  const decomposed = composed.normalize('NFD');
+  const { cwd, env, git, init, commit } = await workspace({
+    [decomposed]: 'one\r\n', '.gitattributes': composed + ' -text\n',
+  });
+  const aliases = existsSync(join(cwd, composed));
+  const paths = aliases ? [composed] : [decomposed, composed];
+  if (!aliases) await put(cwd, { [composed]: 'other\n' });
+  await put(cwd, { [featurePath]: feature(paths) });
+  init();
+  git('config', 'core.precomposeUnicode', String(aliases));
+  commit();
+  expect(await readdir(join(cwd, 'src'))).toContain('cafe\u0301.ts');
+  expect(git('ls-files', '-z', '--', 'src').toString()).toBe(paths.join('\0') + '\0');
+  const expected = reviewWatchPaths({
+    environment: { kind: 'git', source: 'HEAD', previousPaths: paths },
+    files: paths.map(path => ({ path, bytes: git('show', 'HEAD:' + path) })),
+  }, paths);
+  const before = await review(cwd, env);
+  expect(before.watch).toStrictEqual(expected);
+  await put(cwd, { [decomposed]: 'two\r\n' });
+  expect(issued(await review(cwd, env))).not.toBe(issued(before));
+});
+
 test('matches a case-only rename against the tracked name before applying a literal glob', async () => {
   const path = 'src/order.ts';
   const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature([path]), [path]: 'old' });
@@ -608,6 +695,24 @@ test.each([1, 2])('compares a file replacing a directory with %i tracked descend
     environment: { kind: 'git', source: 'HEAD', previousPaths: plan.watchPaths }, files: [{ path, bytes }],
   }, plan.watchPaths));
   issued(result);
+});
+
+test('treats an ignored replacement of a tracked directory as an untracked file', async () => {
+  const path = 'src/sub';
+  const { cwd, env, git, init, commit } = await workspace({ 'src/sub/a.ts': 'tracked' });
+  init();
+  commit();
+  await put(cwd, { '.gitignore': path + '\n' });
+  expect((await review(cwd, env)).watch).toMatchObject({ matches: ['src/sub/a.ts'] });
+  await rm(join(cwd, path), { recursive: true });
+  await put(cwd, { [path]: 'replacement' });
+  expect(git('status', '--porcelain', '-uall', '--', path).toString()).toBe(' D src/sub/a.ts\n');
+  const ignored = await review(cwd, env);
+  expect(ignored.watch).toMatchObject({ ok: true, matches: [] });
+  await put(cwd, { [path]: 'ignored edit' });
+  expect(issued(await review(cwd, env))).toBe(issued(ignored));
+  await rm(join(cwd, '.gitignore'));
+  expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches: [path] });
 });
 
 test('excludes ignored untracked code only under Git', async () => {
@@ -650,9 +755,25 @@ test('only skips a nonmatching link if its target is a regular file', async () =
   expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
 });
 
-test('does not monitor case variants of reserved directories', async () => {
-  const { cwd, env } = await workspace({ [featurePath]: feature(['**/*', '.Veridia/**']), '.Veridia/cache.txt': 'cache' });
-  expect((await review(cwd, env)).watch).toMatchObject({ matches: [] });
+test('excludes aliases of managed roots but observes independent case variants', async () => {
+  const paths = ['QA/**', '.Veridia/**', 'qa/**', '.veridia/**'];
+  const { cwd, env, init, commit } = await workspace({
+    [featurePath]: feature(paths), 'QA/lib.ts': 'a', '.Veridia/cache.ts': 'b', '.veridia/hidden.ts': 'ignored',
+  });
+  const aliases = existsSync(join(cwd, 'QA/project.yaml'));
+  const matches = aliases ? [] : ['.Veridia/cache.ts', 'QA/lib.ts'];
+  expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches });
+  init();
+  commit();
+  const before = await review(cwd, env);
+  const expected = reviewWatchPaths({
+    environment: { kind: 'git', source: 'HEAD', previousPaths: paths },
+    files: matches.map(path => ({ path, bytes: git('show', 'HEAD:' + path) })),
+  }, paths);
+  expect(before.watch).toStrictEqual(expected);
+  await put(cwd, { 'QA/lib.ts': 'edited', '.Veridia/cache.ts': 'changed' });
+  const after = await review(cwd, env);
+  expect(issued(after) === issued(before)).toBe(aliases);
 });
 
 test('does not block a review on an unreadable file needed only to compare a saved baseline', async () => {
@@ -672,7 +793,7 @@ test('does not block a review on an unreadable file needed only to compare a sav
   issued(reviewable);
 });
 
-test.each([true, false])('never compares an uncollected scope with an empty list (saved empty %s)', async empty => {
+test.each([true, false])('compares the saved scope even when the new scope is unknown (saved empty %s)', async empty => {
   const input = watched(['src/a.ts']);
   const old = { ...approval(input, 'gate1+2', 0), baseline: { commit: 'abc123' } };
   const current = approval({ ...input, watch: { ...input.watch, files: empty ? [] : input.watch.files } }, 'gate1+2', 1);
@@ -682,8 +803,12 @@ test.each([true, false])('never compares an uncollected scope with an empty list
   });
   const result = await review(cwd, env);
   expect(result.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
-  expect(result.previous?.gate2?.monitoring?.comparison).toBe('unknown');
+  expect(result.previous?.gate2?.monitoring?.comparison).toBe(empty ? 'drift' : 'match');
+  expect(result.previous?.gate2?.issues).not.toContainEqual({ code: 'code_unavailable' });
   expect(result).not.toHaveProperty('reviewHash');
+  await rm(join(cwd, 'src/a.ts'));
+  const deleted = await review(cwd, env);
+  expect(deleted.previous?.gate2?.monitoring?.comparison).toBe(empty ? 'match' : 'drift');
 });
 
 test('rejects an ignored nested repository when a watched directory overlaps it', async () => {
@@ -748,10 +873,10 @@ test('uses the same code observation for a covered prior range', async () => {
 });
 
 test('matches broad globs outside reserved roots and blocks an omitted similarly named tracked source', async () => {
-  const paths = ['**/*', '.git/**', '.Veridia/**'];
+  const paths = ['**/*', '.git/**', '.veridia/**'];
   const { cwd, env, git, init, commit } = await workspace({
     [featurePath]: feature(paths), 'testqa/run.ts': 'a', 'qabase/b.ts': 'b',
-    'qa/generated/proof.json': 'generated', '.Veridia/index.sqlite': 'cache',
+    'qa/generated/proof.json': 'generated', '.veridia/index.sqlite': 'cache',
   });
   init();
   commit();
