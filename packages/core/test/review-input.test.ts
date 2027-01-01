@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { expect, onTestFinished, test } from 'vitest';
+import { extractFile, reviewReferences, scanSources } from '../src/check-workspace.ts';
 import { answerHash, calculateReview, checkWorkspace, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
 import { approval, downgrade, watched, withFeature } from './gate-approval-fixtures.ts';
 import { decision, featureText, file, hash, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
@@ -429,6 +430,18 @@ test('reports missing owners of questions, waivers and decisions consistently wi
     expect(result.questions).toStrictEqual([answer]);
     expect(result).not.toHaveProperty('reviewHash');
   }
+});
+
+test('a feature with no ID cannot own a question with no feature', async () => {
+  const { cwd } = await setup({
+    ...base,
+    [otherFeature]: JSON.stringify({ schemaVersion: 1 }),
+    [questionPath]: JSON.stringify({ ...question, feature: undefined }),
+  });
+  const { files } = await scanSources(await openArtifactReader(cwd), 'review');
+  expect(reviewReferences(files.map(extractFile), plan.featureId)).toContainEqual(
+    expect.objectContaining({ path: questionPath, pointer: '/feature' }),
+  );
 });
 
 test('distinguishes an unfinished owner from a missing one even before schema validation', async () => {

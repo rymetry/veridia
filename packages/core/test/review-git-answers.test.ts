@@ -341,6 +341,22 @@ test('keeps distinct tracked spellings separate when core.ignorecase is off', as
   expect(commands.flat()).not.toContain('check-ignore');
 });
 
+test('does not treat a short filesystem alias as a deleted tracked file', async () => {
+  const identity = fileOps.entryIdentity;
+  const lookup = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async name =>
+    identity(name.replace(/VERYLO~1\.TS$/, 'very-long-name.ts')));
+  onTestFinished(() => { lookup.mockRestore(); });
+  const alias = 'src/VERYLO~1.TS';
+  const { result } = await probe({
+    '--stage': [0, 'H 100644 ' + id + ' 0\t' + alias + '\0'], HEAD: [1, ''],
+  }, false, {
+    'src/very-long-name.ts': source,
+    'qa/features/order.yaml': JSON.stringify({ ...JSON.parse(featureText), watchPaths: [alias] }),
+  });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
 test('does not guess the Git name of a differently spelled tracked file', async () => {
   const { result, commands } = await probe({
     '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/café.ts\0'],

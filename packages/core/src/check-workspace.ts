@@ -370,11 +370,13 @@ function inboundDiagnosticPointers(doc: FileFacts, targetsScope: (id: string) =>
 
 export function reviewReferences(docs: readonly FileFacts[], scope: string) {
   const included = new Set(docs.filter(d => d.category === 'project' || d.ownerFeatureId === scope).map(d => d.path));
+  // スキーマ未確定でも、機能 ID が読めれば他機能の作成途中の文書を区別できる。
+  const declaredFeatureIds = new Set(docs.filter(d => d.category === 'features').map(d => d.ownerFeatureId).filter(Boolean));
   const { diagnostics, byExact, targetsScope } = collectDefinitions(docs, scope, included);
   for (const doc of docs) {
     if (included.has(doc.path)) continue;
     const pointers = inboundDiagnosticPointers(doc, targetsScope);
-    if (byExact.has(scope) && (!doc.ownerFeatureId || !byExact.has(doc.ownerFeatureId))) {
+    if (declaredFeatureIds.has(scope) && !declaredFeatureIds.has(doc.ownerFeatureId)) {
       pointers.add('/feature');
       pointers.add('/schemaVersion');
     }

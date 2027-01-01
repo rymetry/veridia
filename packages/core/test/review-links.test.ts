@@ -183,6 +183,32 @@ test('keeps a precomposed hard link distinct from its separately watched sibling
   available(await review());
 });
 
+test('keeps exact hard-link names distinct even if uppercasing makes them equal', async () => {
+  const { root, review, watch } = await workspace();
+  await watch('src/i.ts');
+  await link(join(root, keep), join(root, 'src/i.ts'));
+  const dotless = join(root, 'src/ı.ts');
+  if (!existsSync(dotless)) await link(join(root, keep), dotless);
+  git(root, 'add', '--all');
+  available(await review(), ['src/i.ts']);
+});
+
+test('considers every index alias of one entry even if only the first name is watched', async () => {
+  const { root, review, watch } = await workspace();
+  git(root, 'config', 'core.ignorecase', 'false');
+  await watch('src/ONE.ts');
+  await put(root, { 'src/one.ts': 'one' });
+  git(root, 'add', '--', keep);
+  const oid = git(root, 'rev-parse', ':' + keep).trim();
+  for (const name of ['ONE', 'One']) {
+    git(root, 'update-index', '--add', '--cacheinfo', '100644,' + oid + ',src/' + name + '.ts');
+  }
+  if (existsSync(join(root, 'src/ONE.ts'))) unavailable(await review());
+  else available(await review(), []);
+  await watch(keep);
+  available(await review());
+});
+
 test('does not count an old sibling blob as a second tree at the workspace path', async () => {
   const { root, review, watch } = await workspace('app');
   await watch(keep);
