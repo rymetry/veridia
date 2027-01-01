@@ -15,6 +15,36 @@ const unknownPaths = { ok: false, reason: 'paths_unknown' };
 const previous = { baseline: { method: 'raw', digest: '0'.repeat(64), previousPaths: ['legacy'], currentPaths: oldPaths } } as const;
 const saved = { baseline: { ...previous.baseline, previousPaths: ['other/**'], currentPaths } };
 
+test.each([
+  ['environment_unknown', { environment: {} }],
+  ['environment_unknown', { environment: null }],
+  ['environment_unknown', { environment: { kind: 'other' } }],
+  ['environment_unknown', { environment: { kind: 'git', source: 'unknown', previousPaths: 'new' } }],
+  ['code_unavailable', { files: '' }],
+  ['code_unavailable', { files: null }],
+  ['code_unavailable', { files: Array(1) }],
+  ['code_unavailable', { files: [{ path: 2, bytes: Buffer.alloc(0) }] }],
+  ['code_unavailable', { files: [{ path: 'src/new.ts', bytes: 'invalid' }] }],
+  ['paths_unknown', { workspacePrefix: ['pkg/'], files: [file('pkg/src/new.ts', '新')] }],
+] as const)('returns %s for malformed watch input %j', (reason, patch) => {
+  const input = { ...watch, ...patch } as unknown as typeof watch;
+  const check = () => reviewWatchPaths(input, currentPaths);
+  expect(check).not.toThrow();
+  expect(check()).toStrictEqual({ ok: false, reason });
+  expect(reviewWatchPaths(input, currentPaths, [], saved)).toStrictEqual({ ok: false, reason });
+});
+
+test('refuses malformed and sparse watch histories instead of assuming an initial scope', () => {
+  for (const value of [null, '', Array(1), [null], [3], [[]]]) {
+    const check = () => reviewWatchPaths(watch, currentPaths, value as typeof previous[]);
+    expect(check).not.toThrow();
+    expect(check()).toStrictEqual(unknownPaths);
+  }
+  for (const value of [null, '', 3, []]) {
+    expect(reviewWatchPaths(watch, currentPaths, [], value as unknown as typeof saved)).toStrictEqual(unknownPaths);
+  }
+});
+
 test('distinguishes unborn HEAD, confirmed non-Git, new Git feature and unknown scope', () => {
   for (const [environment, method] of [
     [unborn, 'git'], [raw, 'raw'], [{ kind: 'git', source: 'base', previousPaths: 'new' }, 'git'],

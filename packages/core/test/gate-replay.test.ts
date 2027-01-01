@@ -1,11 +1,17 @@
 import { expect, test } from 'vitest';
-import type { DecisionRecord, WatchBaseline } from '@veridia/schema';
+import { parseDecision, type DecisionRecord, type WatchBaseline } from '@veridia/schema';
 import { evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot } from '../src/index.ts';
 import { allFiles, approval, both, downgrade, reviewedPaths, watched, withFeature } from './gate-approval-fixtures.ts';
 import { file, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
 
 function source<T>(path: string, value: T) {
   return { ...file(path, JSON.stringify(value)), value };
+}
+
+function parsed(record: DecisionRecord) {
+  const result = parseDecision(record);
+  if (!result.ok) expect.fail(JSON.stringify(result.problems));
+  return result.value;
 }
 
 function charter(id: string, requirements = ['REQ-a'], feature = plan.featureId) {
@@ -21,6 +27,114 @@ const declared = withFeature(narrowed, {
 });
 const second = approval(narrowed, 'gate1+2', 2);
 const required = [{ code: 'policy_review_required', id: first.id }];
+
+function references(scope: 'plan' | 'design') {
+  const items = ['a', 'b', 'c'];
+  return {
+    questions: items.map(id => source('qa/questions/Q-' + id + '.yaml', { ...question, scope, id: 'Q-' + id })),
+    incompleteness: items.map(id => source('qa/incompleteness/INC-' + id + '.yaml', { ...waiver, scope, id: 'INC-' + id })),
+  };
+}
+
+function edited<T extends { bytes: Uint8Array }>(item: T) {
+  return { ...item, bytes: Buffer.concat([item.bytes, Buffer.from(' ')]) };
+}
+
+test.each(['questions', 'incompleteness'] as const)('counts recovered %s together with explicit references', kind => {
+  const files = references('design')[kind];
+  const [a, b, c] = files.map(item => item.value.id);
+  const input = { ...narrowed, [kind]: files.slice(0, 2) };
+  const signed = approval(input, 'gate1+2', 2);
+  const impossible = parsed({ ...signed, [kind]: [b, c] });
+  for (const remaining of [files, [files[0], edited(files[1]!), files[2]]]) {
+    const current = { ...input, [kind]: remaining };
+    expect(reviewedPaths(retry(current, impossible, required)).matches).toStrictEqual(allFiles);
+    const possible = parsed({ ...signed, [kind]: [a, b] });
+    expect(reviewedPaths(retry(current, possible, [])).matches).toStrictEqual(['src/a.ts']);
+  }
+  const unknown = { ...input, [kind]: files.map(edited) };
+  expect(reviewedPaths(retry(unknown, impossible, [])).matches).toStrictEqual(['src/a.ts']);
+  const duplicate = { ...input, [kind]: [files[0], { ...edited(files[0]!), path: files[1]!.path }] };
+  const repeated = approval(duplicate, 'gate1+2', 2);
+  expect(reviewedPaths(retry(duplicate, repeated, required)).matches).toStrictEqual(allFiles);
+});
+
+test.each(['questions', 'incompleteness'] as const)('carries prerequisite %s into the design input set', kind => {
+  const files = references('design')[kind];
+  const [a, b] = files.map(item => item.value.id);
+  const broad = approval(watched(['src/**']), 'gate1+2', 1);
+  const input = { ...watched(['src/a.ts']), decisions: [broad], [kind]: files.slice(0, 2) };
+  const plan = parsed({ ...approval(input, 'gate1', 2), [kind]: [a] });
+  expect(both(input, plan).validity).toBe('valid');
+  const planned = { ...input, decisions: [broad, plan] };
+  const design = approval(planned, 'gate2', 3);
+  for (const remaining of [[], [files[1]]]) {
+    const inputHashes = reviewGate({ ...planned, [kind]: remaining }, now, 'gate2').inputHashes;
+    const incomplete = parsed({ ...design, inputHashes });
+    expect(both(planned, incomplete).issues).toStrictEqual([{ code: 'inputs_changed' }]);
+    const next = { ...planned, decisions: [broad, plan, incomplete] };
+    expect(reviewedPaths(next, 'gate2').matches).toStrictEqual(allFiles);
+    const candidate = approval(next, 'gate2', 4);
+    const changed = { ...next, watch: { ...next.watch, files: next.watch.files.map(f => f.path === 'src/b.ts' ? edited(f) : f) } };
+    expect(both(changed, candidate).monitoring).toStrictEqual({ comparison: 'drift', definition: 'unchanged' });
+  }
+  const paths = (ids: string[]) => reviewedPaths({
+    ...planned, [kind]: files.map(edited), decisions: [broad, plan, parsed({ ...design, [kind]: ids })],
+  }, 'gate2').matches;
+  expect(paths([a!, b!])).toStrictEqual(['src/a.ts']);
+  expect(paths([b!, files[2]!.value.id])).toStrictEqual(allFiles);
+});
+
+test('checks a prerequisite defeater against recovered design entries after a feature edit', () => {
+  const defs = { defeaters: [{ id: 'DEF-a', requirements: ['REQ-a'], doubt: '取消' }] };
+  const broad = approval(withFeature(watched(['src/**']), defs), 'gate1+2', 1);
+  for (const id of ['DEF-A', 'DEF-a']) {
+    const entry = source('qa/incompleteness/INC-1.yaml', { ...waiver, scope: 'design', defeaters: [id] } as const);
+    const input = { ...withFeature(watched(['src/a.ts']), defs), decisions: [broad], incompleteness: [entry] };
+    const plan = parsed({ ...approval(input, 'gate1', 2), defeaters: ['DEF-a'] });
+    const planned = { ...input, decisions: [broad, plan] };
+    const design = approval(planned, 'gate2', 3);
+    const mismatch = id === 'DEF-A';
+    expect(both(planned, design).issues).toStrictEqual(mismatch ? [{ code: 'undefined_reference', id }] : []);
+    for (const feature of [planned.feature, edited(planned.feature)]) {
+      const next = { ...planned, feature, decisions: [broad, plan, design] };
+      expect(reviewedPaths(next, 'gate2').matches).toStrictEqual(mismatch ? allFiles : ['src/a.ts']);
+    }
+  }
+});
+
+test.each(['questions', 'incompleteness'] as const)('reports conflicting %s spellings independently of order', kind => {
+  const files = references('plan')[kind];
+  const a = files[0]!;
+  const id = a.value.id.toUpperCase();
+  const alias = source(files[1]!.path, { ...a.value, id });
+  const expected = [{ code: 'duplicate_id', id }];
+  for (const order of [[a, alias], [alias, a]]) {
+    const input = { ...snapshot, [kind]: order };
+    expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(expected);
+    for (const ref of [id, a.value.id]) {
+      const record = parsed({ ...approval(input, 'gate1', 1), [kind]: [ref] });
+      expect(both(input, record).issues).toStrictEqual(expected);
+    }
+  }
+});
+
+test('uses the plain decision returned by the schema for aliased patterns and formal targets', () => {
+  let pathsRead = 0;
+  const shared = ['src/**'];
+  Object.defineProperty(shared, 0, { get: () => pathsRead++ ? 'src/a.ts' : 'src/**' });
+  const targets = [...first.formalTargets!];
+  const original = targets[0]!;
+  let targetsRead = 0;
+  Object.defineProperty(targets, 0, { get: () => targetsRead++ ? { ...original, policy: 'diagnostic' } : original });
+  const record = parsed({ ...first, formalTargets: targets, baseline: {
+    ...monitor(first), previousPaths: shared, currentPaths: shared,
+  } });
+  const next = { ...watched(['src/a.ts'], 'diagnostic'), decisions: [record] };
+  expect(reviewedPaths(next).matches).toStrictEqual(allFiles);
+  expect(both(next, approval(next, 'gate1', 2)).issues).toStrictEqual(required);
+  expect(record.formalTargets).toStrictEqual(first.formalTargets);
+});
 
 function retry(input: GateSnapshot, item: DecisionRecord, expected: typeof required) {
   const next = withFeature({ ...input, decisions: [item, first] }, { policyReview: undefined });
