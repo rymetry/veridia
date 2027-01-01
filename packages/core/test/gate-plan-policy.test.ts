@@ -347,6 +347,17 @@ describe('policy review against the previous plan approval', () => {
       .toStrictEqual([{ ...required, id: accepted.id }]);
   });
 
+  test('keeps the applied plan as a source even when only a later obligation changes', () => {
+    const other = { ...target, ...tax };
+    const blocked = { ...decision('gate1', 2), formalTargets: [target, other], audit: audit({}) };
+    const review = { ...policyReview, previousDecisionId: blocked.id,
+      mappings: [{ from: tax, to: [] }, { from: key, to: [key] }] };
+    expect(assess([...decisionHistory, blocked], review, [target])).toStrictEqual([]);
+    const peer = { ...decision('gate1', 1), formalTargets: [other] };
+    const unlinked = { ...policyReview, previousDecisionId: peer.id, mappings: [{ from: key, to: [] }] };
+    expect(assess([...decisionHistory, peer], unlinked, [other])).toStrictEqual([required, invalid]);
+  });
+
   test('checks new requirement assignments on known functions across a tied approval', () => {
     const extra = { ...formal, id: 'REQ-extra' };
     const other = { ...target, ...tax };

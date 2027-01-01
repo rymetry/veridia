@@ -475,6 +475,36 @@ test('checks an uncited peer before a tied plan or its mapping can be reused', (
   }
 });
 
+test.each(['gate1', 'gate1+2'] as const)('does not let a failed %s introduce its own mapping source on retry', gate => {
+  const fee = { ...total, functionId: 'fee' };
+  const peer = approval(withTargets(watched(['src/**'], 'required'), [fee]), 'gate1', 1);
+  for (const decisions of [[first], [first, peer]]) {
+    const targets = [sum, fee];
+    const rename = transfer(targets);
+    if (decisions.includes(peer)) rename.mappings.push({ from: fee, to: targets });
+    const invalid = { ...rename, mappings: [...rename.mappings, { from: sum, to: [sum] }] };
+    let input: GateSnapshot = { ...withTargets(narrowed, targets, invalid), decisions };
+    const issues = [{ code: 'policy_mapping_invalid', id: 'MODEL-order/sum' }];
+    for (const index of [2, 3, 4]) {
+      expect(reviewGate(input, now, gate).issues).toStrictEqual(issues);
+      const candidate = approval(input, gate, index);
+      const result = both(input, candidate);
+      expect(result.validity).toBe('stale');
+      expect(result.issues).toStrictEqual(issues);
+      input = { ...input, decisions: [...input.decisions, candidate] };
+      expect(reviewedPaths(input).matches).toStrictEqual(allFiles);
+    }
+    const corrected = withFeature(input, { policyReview: rename });
+    expect(both(corrected, approval(corrected, gate, 5)).validity).toBe('valid');
+    const cited = { ...invalid, additionalDecisionIds: [input.decisions.at(-1)!.id] };
+    expect(reviewGate(withFeature(input, { policyReview: cited }), now, gate).issues).toStrictEqual([]);
+    const lost = withTargets(input, [sum], transfer([sum]));
+    expect(reviewGate(lost, now, gate).issues).toStrictEqual(
+      input.decisions.slice(1).map(({ id }) => ({ code: 'policy_review_required', id })),
+    );
+  }
+});
+
 test('checks a design mapping against the recorded targets without accepting an invalid prerequisite', () => {
   const planned = approvedTransfer([sum]);
   const plan = planned.decisions[1];
