@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   isSha256Hex,
+  SCHEMA_VERSION,
   type AnsweredQuestionRecord,
   type ExternalCharterFrontmatter,
   type FeatureDesign,
@@ -116,6 +117,7 @@ export function recordedInputs(hashes: Readonly<Record<string, string>>, gate: G
   for (const { key } of projectSections(gate)) {
     if (!keys.delete(key)) return;
   }
+  if (hashes[PROJECT_FILE + '#schemaVersion'] !== sha256(canonicalJson(SCHEMA_VERSION))) return;
   let feature: { path: string; digest: string } | undefined;
   const questions = new Map<string, string>();
   const incompleteness = new Map<string, string>();
