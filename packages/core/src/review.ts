@@ -1,8 +1,10 @@
 import { isNonBlankString, type DecisionAudit, type DecisionRecord, type GateKind, type ProjectConfig } from '@veridia/schema';
 import {
-  evaluateGateDecisions, reviewGate, type GateResult, type GateReview, type GateSnapshot,
+  evaluateGateDecisions, evaluatePreviousPlan, reviewGate, type GateResult, type GateReview, type GateSnapshot,
 } from './gate-decisions.ts';
+import { assessArtifacts } from './gate-conditions.ts';
 import { answerHash, belongsToGate, canonicalJson, sha256, type GateInputs } from './gate-inputs.ts';
+import { checkGateTime } from './gate-plan.ts';
 import { PROJECT_FILE } from './layout.ts';
 import { targetId } from './policy-review.ts';
 import { isPlainRecord, type Diagnostic } from './workspace-facts.ts';
@@ -14,8 +16,17 @@ type Request = {
 };
 
 export type ReviewInput = Request & (
-  | { readonly snapshot: GateSnapshot; readonly previousWatch?: GateSnapshot['watch'] }
-  | { readonly snapshot: undefined; readonly questions: GateInputs['questions'] }
+  | {
+      readonly snapshot: GateSnapshot;
+      readonly previousWatch?: GateSnapshot['watch'];
+      /** 設計の編集中で解析できない資料も含む、正本の列挙結果。 */
+      readonly listedPaths?: readonly string[];
+    }
+  | {
+      readonly snapshot: undefined;
+      readonly questions: GateInputs['questions'];
+      readonly partial?: Pick<GateReview, 'plan' | 'incompleteness'>;
+    }
 );
 
 type RecordedList = readonly string[] | 'not_recorded' | 'unverified';
@@ -133,18 +144,6 @@ function guidanceFor({ design, proofRequired }: GateReview, evidence?: ReviewEvi
   return guidance;
 }
 
-function previousPlan(previous: GateResult, review: GateReview, { path, bytes }: GateInputs['feature']): GateResult {
-  const { decision } = previous;
-  if (decision?.gate !== 'gate1+2' || decision.outcome !== 'approved') return previous;
-  // 一括承認の正本はファイル全体の版。設計専用の資料を省いたこと自体を失効理由にしない。
-  const changed = decision.inputHashes[path] !== sha256(bytes) ||
-    Object.entries(review.inputHashes).some(([key, value]) => key !== path + '#plan' && decision.inputHashes[key] !== value);
-  const issues = previous.issues.filter(({ code, id }) =>
-    code === 'inputs_changed' ? changed : code === 'policy_snapshot_mismatch' ||
-      review.issues.some(issue => issue.code === code && issue.id === id));
-  return { decision, issues, validity: issues.length ? 'stale' : 'unverified' };
-}
-
 function compare({ inputHashes, plan, previousPlans }: GateReview, previous: GateResult) {
   const inputs = previous.validity === 'none' ? 'none'
     : previous.issues.some(issue => issue.code === 'decision_conflict') ? 'conflict'
@@ -173,16 +172,28 @@ export function calculateReview(
   const version = 'review-v1' as const;
   const planOnly = gate === 'gate1';
   if (!snapshot || snapshot.feature.plan.featureId !== featureId) {
-    const questions = input.snapshot ? input.snapshot.questions : input.questions;
-    return {
+    const partial = input.snapshot ? undefined : input.partial;
+    const owner = (snapshot?.feature.plan ?? partial?.plan)?.featureId;
+    const questions = (input.snapshot ? input.snapshot.questions : input.questions)
+      .filter(({ value }) => belongsToGate(value, featureId, planOnly));
+    const result: ReviewResult = {
       version, featureId, gate, diagnostics, audit, inputHashes: {}, warnings: [], guidance: [],
-      issues: snapshot ? [{ code: 'foreign_reference', id: snapshot.feature.plan.featureId }] : [],
-      questions: questions.filter(({ value }) => belongsToGate(value, featureId, planOnly)).map(presentQuestion),
+      issues: owner && owner !== featureId ? [{ code: 'foreign_reference', id: owner }] : [],
+      questions: questions.map(presentQuestion),
     };
+    if (!partial || owner !== featureId) return result;
+    checkGateTime(nowMs);
+    const incompleteness = partial.incompleteness.filter(({ value }) => belongsToGate(value, featureId, planOnly));
+    const { issues } = assessArtifacts({
+      questions: questions.map(q => q.value), incompleteness: incompleteness.map(entry => entry.value),
+    }, nowMs);
+    return { ...result, plan: partial.plan, incompleteness: incompleteness.map(located), issues };
   }
 
   const review = reviewGate(snapshot, nowMs, gate, audit);
-  const { gate1, gate2 } = evaluateGateDecisions({ ...snapshot, watch: input.previousWatch ?? snapshot.watch }, nowMs);
+  const previous = planOnly
+    ? { gate1: evaluatePreviousPlan(snapshot, nowMs, input.listedPaths) }
+    : evaluateGateDecisions({ ...snapshot, watch: input.previousWatch ?? snapshot.watch }, nowMs);
   const { plan, questions, incompleteness, charters, previousPlans, ...assessment } = review;
   const { retired, ...active } = plan;
   const requirements = retired?.requirements;
@@ -195,9 +206,9 @@ export function calculateReview(
     questions: questions.map(presentQuestion),
     incompleteness: incompleteness.map(located),
     charters: charters.map(located),
-    previous: planOnly ? { gate1: previousPlan(gate1, review, snapshot.feature) } : { gate1, gate2 },
+    previous,
     previousPlans: previousPlans.map(({ id, formalTargets, policyReview }) => ({ id, formalTargets, policyReview })),
-    comparison: compare(review, planOnly ? gate1 : gate2),
+    comparison: compare(review, 'gate2' in previous ? previous.gate2 : previous.gate1),
     evidence: presented,
     guidance: guidanceFor(review, presented),
   };

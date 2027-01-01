@@ -1,6 +1,6 @@
 import {
   parseDecision, parseDesign, parseExternalCharter, parseIncompleteness,
-  parsePlan, parseProject, parseQuestion, SCHEMA_VERSION,
+  parsePlan, parseProject, parseQuestion,
   type DecisionRecord, type GateKind, type Parsed,
 } from '@veridia/schema';
 import type { ArtifactReader } from './artifact-store.ts';
@@ -44,7 +44,7 @@ export async function readReviewInput(
   const charters: GateInputs['charters'][number][] = [];
   const decisions: DecisionRecord[] = [];
   let project: GateInputs['project'] | undefined;
-  let feature: GateInputs['feature'] | undefined;
+  let feature: GateInputs['feature'] | Pick<GateInputs['feature'], 'plan'> | undefined;
   const docs: (FileFacts & { ownerLine: number })[] = [];
   const draftReferences: { id: string; feature: string }[] = [];
 
@@ -61,14 +61,12 @@ export async function readReviewInput(
     const related = !owner || owner === featureId;
     const designOnly = planOnly && (category === 'questions' || category === 'incompleteness') &&
       isPlainRecord(raw) && raw.scope === 'design';
-    if (!designOnly) docs.push({ ...facts, ownerLine: resolveLine(lines, '/feature') });
+    docs.push({ ...facts, ownerLine: resolveLine(lines, '/feature') });
 
     function validated<T>(parsed: Parsed<T>) {
       if (parsed.ok) return parsed.value;
-      if (designOnly && owner) {
-        if (owner === featureId) {
-          for (const { id } of facts.definitions) draftReferences.push({ id, feature: owner });
-        }
+      if (designOnly && owner === featureId) {
+        for (const { id } of facts.definitions) draftReferences.push({ id, feature: owner });
         return;
       }
       for (const problem of parsed.problems) {
@@ -91,10 +89,11 @@ export async function readReviewInput(
           for (const { id, kind } of documentFacts(input, raw, lines).definitions) {
             if (kind === 'defeater') draftReferences.push({ id, feature: featureId });
           }
+          design = { schemaVersion: plan.schemaVersion };
         } else {
           design = validated(parsed);
         }
-        if (related) feature = { path, bytes, plan, design: design ?? { schemaVersion: SCHEMA_VERSION } };
+        if (related) feature = design ? { path, bytes, plan, design } : { plan };
         break;
       }
       case 'questions': {
@@ -130,7 +129,10 @@ export async function readReviewInput(
   }
   const request = { gate, featureId, diagnostics };
   if (!project || !feature) return { ...request, snapshot: undefined, questions };
+  if (!('design' in feature)) {
+    return { ...request, snapshot: undefined, questions, partial: { plan: feature.plan, incompleteness } };
+  }
   const sources = { project, feature, questions, incompleteness, charters, decisions, draftReferences };
   const { watch, previousWatch } = await readWatch(sources);
-  return { ...request, snapshot: { ...sources, watch }, previousWatch };
+  return { ...request, snapshot: { ...sources, watch }, previousWatch, listedPaths: files.map(file => file.path) };
 }

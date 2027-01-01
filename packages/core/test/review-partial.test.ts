@@ -47,7 +47,7 @@ test.each(['structuredModel', 'formalModel'])('checks %s numbers only when revie
   expect(check.diagnostics.filter(d => d.pointer.startsWith('/' + model))).toStrictEqual(expected);
   const result = await review('gate1+2');
   expect(result.diagnostics).toStrictEqual(expected);
-  expect(result.questions[0]?.answerHash).toBe(answerHash(question));
+  expect(result.questions).toStrictEqual([{ ...question, path: questionPath, answerHash: answerHash(question) }]);
   expect(result).not.toHaveProperty('design');
   expect(result).not.toHaveProperty('reviewHash');
   const planning = await review('gate1');

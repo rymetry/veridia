@@ -207,9 +207,7 @@ export function decisionReferenceChecker(
   }
   for (const q of questions) define(q.id, q.feature);
   for (const inc of incompleteness) define(inc.id, inc.feature);
-  for (const { id, feature } of drafts) {
-    if (!owners.has(normalizeId(id))) define(id, feature);
-  }
+  for (const { id, feature } of drafts) define(id, feature);
   design.defeaters?.forEach(({ id }) => define(id, plan.featureId));
   // 決裁は履歴なので、廃止済みの Defeater も参照できる。
   plan.retired?.defeaters?.forEach((id) => define(id, plan.featureId));

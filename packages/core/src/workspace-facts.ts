@@ -429,8 +429,12 @@ function collect(doc: Document, planOnly?: boolean): void {
     // レビューでは未完成の計画でも、廃止済みの識別子と計画上のモデル名を予約する。
     const planned = new Map<string, string>();
     if (planOnly !== undefined) {
+      if (isPlainRecord(raw.lightBrief)) {
+        reference(owner, raw.lightBrief.requirements, '/lightBrief', 'requirements', 'requirement');
+      }
       for (const [index, entry] of records(raw.formalTargets)) {
         const id = validId(entry.modelId, 'model');
+        reference(id, entry.requirements, `/formalTargets/${index}`, 'requirements', 'requirement');
         if (id) planned.set(id, `/formalTargets/${index}/modelId`);
       }
       if (isPlainRecord(raw.retired)) {

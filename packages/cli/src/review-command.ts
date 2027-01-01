@@ -51,8 +51,11 @@ export function formatReview(data: ReviewResult) {
     `承認前レビュー　${data.featureId}　${data.gate}　承認用ハッシュ${data.reviewHash ? '発行済み' : '未発行'}`,
     `承認を妨げる理由 ${data.issues.length} 件　正本の診断 ${data.diagnostics.length} 件　注意 ${data.warnings.length} 件`,
   ];
+  function appendIssue(label: string, { code, id }: ReviewResult['issues'][number]) {
+    summary.push(id ? `${label}　${code}　${id}` : `${label}　${code}`);
+  }
   for (const [label, entries] of [['要確認', data.issues], ['注意', data.warnings]] as const) {
-    for (const { code, id } of entries) summary.push(id ? `${label}　${code}　${id}` : `${label}　${code}`);
+    for (const issue of entries) appendIssue(label, issue);
   }
   if (data.proof) {
     const status = { not_required: '不要', disconnected: '未接続', incomplete: '不完全', valid: '有効' };
@@ -73,7 +76,7 @@ export function formatReview(data: ReviewResult) {
     const status = { none: '前回なし', valid: '有効', unverified: '未確認', invalid: '無効', stale: '失効' };
     for (const [gate, result] of Object.entries(data.previous)) {
       summary.push(`前回の${gate}　${status[result.validity]}`);
-      for (const issue of result.issues) summary.push(`前回の${gate}　${issue.code}`);
+      for (const issue of result.issues) appendIssue(`前回の${gate}`, issue);
     }
   }
   if (data.comparison) {
