@@ -9,9 +9,9 @@ const cache = join(root, 'node_modules', '.cache', 'solver-archives');
 export async function lockedSolverArchives() {
   const { parseAllDocuments } = createRequire(join(root, 'packages/core/package.json'))('yaml');
   // pnpm は、pnpm 自身の版を先頭の文書に、プロジェクトの依存を最後の文書に書く。
-  const project = parseAllDocuments(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8')).at(-1);
-  if (project.errors.length > 0) throw project.errors[0];
-  const lock = project.toJS();
+  const documents = parseAllDocuments(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'));
+  for (const { errors } of documents) if (errors.length > 0) throw errors[0];
+  const lock = documents.at(-1).toJS();
   const versions = new Map<string, string>([
     ['z3-solver', lock.importers['.'].devDependencies['z3-solver'].version],
   ]);
