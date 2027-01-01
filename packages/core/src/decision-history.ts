@@ -213,15 +213,29 @@ export function decisionHistory(
   const duplicates = [...new Set(related.map((d) => d.id))]
     .filter((id) => index.get(normalizeId(id)) === null).sort()
     .map((id) => ({ code: 'duplicate_id' as const, id }));
-  let prior: PriorDecisions = { policies: emptyPolicyHistory(resolvePlan), watch: emptyWatchHistory(), duplicates, artifactDuplicates, foreignSessions };
+  // 履歴の採用は欠落が分かった時点から止める。現在の効力を検査するときは
+  // それ以前の計画決裁も含め、全件から確定した欠落を同じ集合で参照する。
+  const missingPrerequisites = new Set<string>();
+  let prior: PriorDecisions = {
+    policies: emptyPolicyHistory(resolvePlan), watch: emptyWatchHistory(),
+    duplicates, artifactDuplicates, foreignSessions, missingPrerequisites,
+  };
   let appliedPlan: DecisionRecord | undefined;
 
-  type Entry = ReturnType<typeof snapshotDecision> & { source: DecisionRecord };
-  function resolve({ source, decision, audit }: Entry, conflict: boolean): Slot {
-    if (conflict) return { conflict: true, decidedAt: decision.decidedAt };
+  function prepare(source: DecisionRecord) {
+    const { decision, audit } = snapshotDecision(source);
     const { prerequisiteDecisionId } = decision;
     const target = prerequisiteDecisionId === undefined ? undefined : resolvePlan(prerequisiteDecisionId, true);
     const prerequisite = target && 'code' in target ? target : undefined;
+    if (approved(decision) && prerequisite?.code === 'undefined_reference') {
+      missingPrerequisites.add(prerequisiteDecisionId!);
+    }
+    return { source, decision, audit, target, prerequisite };
+  }
+
+  function resolve(entry: ReturnType<typeof prepare>, conflict: boolean): Slot {
+    if (conflict) return { conflict: true, decidedAt: entry.decision.decidedAt };
+    const { source, decision, audit, target, prerequisite } = entry;
     // 不成立でも直近の前提に記録された対象で対応表を照合する。履歴の採用には appliedPlan を使う。
     const plan = gate1 && !gate1.conflict && gate1.source === target ? gate1.decision : appliedPlan;
     const formalTargets = decision.gate === 'gate2' ? plan?.formalTargets : decision.formalTargets;
@@ -231,7 +245,7 @@ export function decisionHistory(
     const { gate, baseline } = decision;
     const watchEligible = gate !== 'gate1+2' || (baseline === undefined && !sources) ||
       (baseline && isLegacyBaseline(baseline)) || canConfirmWatch(prior.watch, baseline);
-    const eligible = watchEligible && !duplicates.length && !artifacts.length && !policy?.issues.length &&
+    const eligible = !missingPrerequisites.size && watchEligible && !duplicates.length && !artifacts.length && !policy?.issues.length &&
       !policy?.references.size && !prerequisite && !audit.issues.length && consistent(decision, appliedPlan);
     return {
       conflict, source, decision, prior, references: { artifacts, duplicateDocuments, policy, prerequisite }, audit, eligible,
@@ -240,7 +254,7 @@ export function decisionHistory(
 
   for (const round of decisionRounds(related)) {
     round.sort((a, b) => compareCodeUnit(a.id, b.id));
-    const entries = round.map(source => ({ source, ...snapshotDecision(source) }));
+    const entries = round.map(prepare);
     const plans = entries.filter(({ decision }) => decision.gate !== 'gate2');
     const designs = entries.filter(({ decision }) => decision.gate !== 'gate1');
     const joint = entries.some(({ decision }) => decision.gate === 'gate1+2');
@@ -257,7 +271,7 @@ export function decisionHistory(
       const blocked = gate2.conflict || !gate2.eligible || (joint && !appliedPlan);
       watch = advanceWatch(watch, designs.map(item => item.decision).filter(approved), blocked);
     }
-    prior = { policies, watch, duplicates, artifactDuplicates, foreignSessions };
+    prior = { ...prior, policies, watch };
   }
   return { gate1, gate2, prior };
 }

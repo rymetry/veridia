@@ -28,6 +28,7 @@ export interface GatePlanEvaluation {
 
 export interface PriorPlans {
   readonly policies: PolicyHistory;
+  readonly missingPrerequisites: ReadonlySet<string>;
   readonly foreignSessions: ReadonlyMap<string, string | null>;
   readonly artifactDuplicates: ReturnType<typeof decisionReferenceChecker>['duplicates'];
   readonly duplicates: readonly GateIssue[];
@@ -139,6 +140,7 @@ export function inspectFeature(input: GateConditions, history?: PriorPlans) {
     for (const issue of checkPolicyReview(plan, history.policies)) {
       if (issue.code !== 'duplicate_id' || !duplicates.delete(issue.id)) issues.push(issue);
     }
+    for (const id of history.missingPrerequisites) issues.push({ code: 'policy_review_required', id });
   }
 
   const design = planOnly ? undefined : input.design;
