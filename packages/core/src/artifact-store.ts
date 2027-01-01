@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import paths, { basename, dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
 import { nodeFileOps, pointsToFile, type Attributes, type FileOps } from './file-ops.ts';
-import { STANDARD_DIRECTORIES, TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
+import { outsideCodeScope, STANDARD_DIRECTORIES, TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
 import { interrupted, OperationError } from './operation-error.ts';
 
@@ -535,8 +535,9 @@ export async function inspectWorkspaceSolverPaths(
 
 export async function readCodeFiles(
   cwd: string, matches: (path: string, prefix: boolean) => boolean,
-  tracked: (path: string) => string | undefined,
+  tracked: (path: string) => { path: string; directory: boolean } | undefined,
   ignored: (path: string) => Promise<boolean | undefined>,
+  spelling: (path: string) => string = path => path,
 ) {
   const root = await nodeFileOps.resolve(cwd);
   const files = [];
@@ -545,27 +546,32 @@ export async function readCodeFiles(
     for (const name of await nodeFileOps.names(join(root, directory.disk))) {
       const disk = directory.disk + name;
       if (name.toLowerCase() === '.git') continue;
-      if (/^(qa|\.veridia)$/i.test(disk)) continue;
+      // 同じ実体の別表記だけを除く。大小文字を区別する場所の QA/ はコードになり得る。
+      const lower = disk.toLowerCase();
+      if (outsideCodeScope(lower + '/') &&
+          (disk === lower || await nodeFileOps.actualName(join(root, lower)) === name)) continue;
       const indexed = tracked(disk);
-      const path = indexed ?? directory.canonical + name;
-      if (!matches(path, true)) continue;
+      const addition = directory.canonical + spelling(name);
+      if (!matches(indexed?.path ?? addition, true) && !matches(addition, true)) continue;
       const absolute = join(root, disk);
       const kind = await nodeFileOps.kind(absolute);
-      if (kind === 'directory') {
-        if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
-      } else if (kind !== 'file') {
-        if (!matches(path, false) && await pointsToFile(absolute)) continue;
-        return;
-      } else if (!matches(path, false)) continue;
-
-      if (!indexed) {
+      const recorded = indexed?.directory === (kind === 'directory');
+      const path = recorded ? indexed.path : addition;
+      if (!matches(path, true)) continue;
+      if (kind === 'file' && !matches(path, false)) continue;
+      if (!recorded) {
         const skip = await ignored(disk);
         if (skip === undefined) return;
         if (skip) continue;
       }
       if (kind === 'directory') {
+        if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
         directories.push({ disk: disk + '/', canonical: path + '/' });
         continue;
+      }
+      if (kind !== 'file') {
+        if (!matches(path, false) && await pointsToFile(absolute)) continue;
+        return;
       }
       const bytes = await nodeFileOps.read(absolute);
       if (!bytes) return;

@@ -5,6 +5,7 @@ import {
 import { decisionRounds } from './decision-rounds.ts';
 import { canonicalJson, filePaths, sha256, type SourceFile } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
+import { outsideCodeScope } from './layout.ts';
 import { glob } from './watch-glob.ts';
 import { isPlainRecord } from './workspace-facts.ts';
 
@@ -306,7 +307,7 @@ function measure(
     seen.add(name);
     if (!name.startsWith(workspacePrefix)) continue;
     const path = name.slice(workspacePrefix.length);
-    if (path.startsWith('qa/') || path.startsWith('.veridia/')) continue;
+    if (outsideCodeScope(path)) continue;
     if (patterns.some((match) => match(path))) {
       const { bytes }: SourceFile = file;
       if (!ArrayBuffer.isView(bytes) || Object.prototype.toString.call(bytes) !== '[object Uint8Array]') {

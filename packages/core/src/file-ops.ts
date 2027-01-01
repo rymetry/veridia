@@ -74,8 +74,8 @@ async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<
 }
 
 /** 照合対象でないリンクが、監視対象のディレクトリを隠していないかだけを調べる。 */
-export async function pointsToFile(path: string) {
-  return (await stat(path)).isFile();
+export function pointsToFile(path: string) {
+  return unless(['ENOENT'], false, async () => (await stat(path)).isFile());
 }
 
 export const nodeFileOps: FileOps = {

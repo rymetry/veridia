@@ -38,6 +38,11 @@ export const STANDARD_DIRECTORIES: readonly string[] = [
 ];
 
 export const PROJECT_FILE = 'qa/project.yaml';
+
+export function outsideCodeScope(path: string) {
+  return path.startsWith('qa/') || path.startsWith('.veridia/');
+}
+
 export const IGNORE_FILE = '.gitignore';
 export const ATTRIBUTES_FILE = '.gitattributes';
 export const ARTIFACT_ATTRIBUTES_FILE = 'qa/.gitattributes';
