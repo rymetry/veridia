@@ -273,6 +273,8 @@ test('uses the watched Git name after renaming both hard links', async () => {
   await link(join(root, keep), join(root, 'src/Straße.ts'));
   git(root, 'add', '--all');
   git(root, 'commit', '-qm', 'linked sources');
+  const before = await review();
+  available(before);
   const aliased = existsSync(join(root, 'src/Straẞe.ts'));
   for (const [from, to] of [['Straße.ts', 'Straẞe.ts'], ['keep.ts', 'Keep.ts']] as const) {
     await rename(join(root, 'src', from), join(root, 'temp'));
@@ -282,8 +284,19 @@ test('uses the watched Git name after renaming both hard links', async () => {
     if (phase === 'staged') git(root, 'add', '--all');
     if (phase === 'committed') git(root, 'commit', '--allow-empty', '-qm', phase);
     const result = await review();
-    if (aliased) unavailable(result);
-    else available(result);
+    if (aliased) {
+      unavailable(result);
+      continue;
+    }
+    // 大小文字を区別する環境では、git add -A で旧名の削除だけがステージされることがある。
+    const tracked = git(root, 'ls-files', '-z', '--', 'src').split('\0');
+    if (tracked.includes(keep)) {
+      available(result);
+      expect(result.reviewHash).toBe(before.reviewHash);
+    } else {
+      available(result, []);
+      expect(result.reviewHash).not.toBe(before.reviewHash);
+    }
   }
 });
 
