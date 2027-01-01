@@ -11,3 +11,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # 対応する Node の下限と同じ系に保ち、下限にない機能の使用を型検査で見つける。
+      # 下限のメジャーを上げるときに、手動で合わせて上げる。
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
