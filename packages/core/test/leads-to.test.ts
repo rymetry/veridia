@@ -28,9 +28,9 @@ test('a failure of the disk is not taken for another place', async () => {
 });
 
 test('keeps distinct device and 64-bit file identifiers separate', async () => {
-  const paths = ['1/23', '12/3', '1/9007199254740992', '1/9007199254740993'];
+  const paths = ['1/23', '12/3', '12/23', '1/9007199254740992', '1/9007199254740993'];
   const ids = await Promise.all(paths.map(entryIdentity));
-  expect(new Set(ids).size).toBe(4);
+  expect(new Set(ids).size).toBe(5);
 });
 
 test('distinguishes entry kinds while ignoring permission changes', async () => {

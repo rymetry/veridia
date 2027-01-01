@@ -99,20 +99,23 @@ test('ignores a cyclic link replacing an unrelated tracked file under another sp
   available(await review());
 });
 
-test.each(['dir', 'notdir'])('does not resolve a watched directory alias through a link to %s', async target => {
+test.each([
+  ['DIR', 'dir'], ['DIR', 'notdir'], ['dir', 'notdir'],
+] as const)('does not resolve a watched directory %s through a link to %s', async (name, target) => {
   const { root, watch, review } = await workspace();
   await put(root, { 'src/dir/a.ts': 'old', ['other/' + target]: 'other' });
   await watch('src/dir/**');
   git(root, 'add', '--all');
   git(root, 'commit', '-qm', 'tracked directory');
-  const aliased = existsSync(join(root, 'src/DIR'));
+  const replacement = 'src/' + name;
+  const aliased = existsSync(join(root, replacement));
   await rm(join(root, 'src/dir'), { recursive: true });
-  await symlink('../other/' + target, join(root, 'src/DIR'), 'file');
+  await symlink('../other/' + target, join(root, replacement), 'file');
   const result = await review();
   if (aliased) unavailable(result);
   else available(result, []);
   git(root, 'rm', '-qr', '--cached', '--', 'src/dir');
-  git(root, 'add', '--', 'src/DIR');
+  git(root, 'add', '--', replacement);
   available(await review(), []);
 });
 

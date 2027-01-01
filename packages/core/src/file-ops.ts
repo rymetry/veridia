@@ -1,4 +1,5 @@
 import {
+  constants,
   lstat,
   mkdir,
   open,
@@ -80,8 +81,8 @@ export function pointsToFile(path: string) {
 
 export function entryIdentity(path: string) {
   return unless<string | undefined>(['ENOENT'], undefined, async () => {
-    const { dev, ino } = await lstat(path, { bigint: true });
-    return dev + ':' + ino;
+    const { dev, ino, mode } = await lstat(path, { bigint: true });
+    return [dev, ino, mode & BigInt(constants.S_IFMT)].join(':');
   });
 }
 

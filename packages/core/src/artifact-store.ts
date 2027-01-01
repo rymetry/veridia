@@ -548,30 +548,44 @@ export async function isWorkspaceDirectory(root: string, path: string, prefix: s
 
 type TrackedName = { path: string; directory: boolean };
 
-async function namesByIdentity(folder: string, names: Set<string>) {
-  const entries = [];
-  for (const name of names) entries.push({ name, id: await entryIdentity(join(folder, name)) });
-  return Map.groupBy(entries, ({ id }) => id);
+type CodeEntry = {
+  name: string;
+  gitPath: string;
+  addition: string;
+  indexed: TrackedName | undefined;
+};
+
+async function namesByIdentity(folder: string, entries: Iterable<CodeEntry>) {
+  const names = [];
+  for (const entry of entries) names.push({ entry, id: await entryIdentity(join(folder, entry.name)) });
+  return Map.groupBy(names, ({ id }) => id);
 }
 
-async function trackedEntries(folder: string, names: Set<string>, children: TrackedName[]) {
-  const entries = new Map<string, TrackedName[]>();
+async function trackedEntries(
+  folder: string, entries: ReadonlyMap<string, CodeEntry>, children: TrackedName[],
+  matches: (path: string, prefix: boolean) => boolean,
+) {
+  const recorded = new Set<CodeEntry>();
   let siblings;
   for (const child of children) {
     const base = posix.basename(child.path);
-    let candidates = [base];
-    if (!names.has(base)) {
-      const id = await entryIdentity(join(folder, base));
-      if (!id) continue;
-      siblings ??= await namesByIdentity(folder, names);
-      const same = siblings.get(id)?.map(({ name }) => name) ?? [];
-      // ハードリンクは inode が同じでも独立した名前を持つ。区別できない場合は全候補を照合する。
-      const aliases = same.filter(name => name.normalize().toUpperCase() === base.normalize().toUpperCase());
-      candidates = aliases.length ? aliases : same;
+    const direct = entries.get(base);
+    if (direct?.indexed === child) {
+      recorded.add(direct);
+      continue;
     }
-    for (const name of candidates) entries.set(name, [...(entries.get(name) ?? []), child]);
+    const id = await entryIdentity(join(folder, base));
+    if (!id) continue;
+    siblings ??= await namesByIdentity(folder, entries.values());
+    const candidates = siblings.get(id);
+    if (!candidates) return;
+    // 同じ inode を持つハードリンクは、Git が元の追跡名と同一視する表記で区別する。
+    const original = candidates.find(({ entry }) => entry.indexed === child);
+    if (original) recorded.add(original.entry);
+    else if (matches(child.path, child.directory) ||
+        candidates.some(({ entry }) => matches(entry.addition, child.directory))) return;
   }
-  return entries;
+  return recorded;
 }
 
 export async function readCodeFiles(
@@ -587,20 +601,20 @@ export async function readCodeFiles(
   const children = Map.groupBy(tracked.values(), ({ path }) => path.slice(0, path.lastIndexOf('/') + 1));
   for (const directory of directories) {
     const folder = join(root, directory.disk);
-    const names = new Set(await nodeFileOps.names(folder));
-    const entries = await trackedEntries(folder, names, children.get(directory.canonical) ?? []);
-    for (const name of names) {
-      const disk = directory.disk + name;
+    const entries = new Map<string, CodeEntry>();
+    for (const name of await nodeFileOps.names(folder)) {
       if (name.toLowerCase() === '.git') continue;
-      const absolute = join(root, disk);
-      const gitPath = await spelling(disk);
+      const gitPath = await spelling(directory.disk + name);
       if (!gitPath) return;
-      const indexed = tracked.get(key(gitPath));
       const addition = directory.canonical + posix.basename(gitPath);
-      const originals = entries.get(name) ?? [];
-      for (const entry of originals) {
-        if (entry !== indexed && (matches(entry.path, entry.directory) || matches(addition, entry.directory))) return;
-      }
+      entries.set(name, { name, gitPath, addition, indexed: tracked.get(key(gitPath)) });
+    }
+    const originals = await trackedEntries(folder, entries, children.get(directory.canonical) ?? [], matches);
+    if (!originals) return;
+    for (const entry of entries.values()) {
+      const { name, gitPath, addition, indexed } = entry;
+      const disk = directory.disk + name;
+      const absolute = join(root, disk);
       if (!matches(indexed?.path ?? addition, true) && !matches(addition, true)) continue;
       const kind = await nodeFileOps.kind(absolute);
       if (!directory.disk && kind === 'directory') {
@@ -614,7 +628,7 @@ export async function readCodeFiles(
         if (skip === undefined) return;
         if (skip) continue;
       }
-      if (kind === 'other' && indexed?.directory && originals.includes(indexed) && matches(indexed.path, true)) return;
+      if (kind === 'other' && indexed?.directory && originals.has(entry) && matches(indexed.path, true)) return;
       if (!matches(path, kind !== 'file')) continue;
       if (kind === 'directory') {
         if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;

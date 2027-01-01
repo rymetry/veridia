@@ -78,7 +78,7 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
 }
 
 type PathKey = (path: string) => string;
-type Tracked = { path: string; tag: string; gitlink: boolean; fullPath: string; unmerged: boolean; alias: boolean };
+type Tracked = { path: string; tag: string; gitlink: boolean; fullPath: string; unmerged: boolean; alias: string };
 type Index = { prefix: string; entries: Tracked[]; key: PathKey; spelling(path: string): Promise<string | undefined> };
 
 async function locate(cwd: string, git: Git) {
@@ -120,7 +120,6 @@ async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<
   const rows = result.output.toString().split('\0');
   if (rows.pop() !== '') return;
   const entries = new Map<string, Tracked>();
-  const siblings = new Map<string, boolean>();
   for (const row of rows) {
     const [metadata, ...parts] = row.split('\t');
     const fullPath = parts.join('\t');
@@ -128,19 +127,18 @@ async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<
     if (!tag || !mode || !fullPath) return;
     const partsOfPath = fullPath.split('/');
     if (partsOfPath.length <= depth) return;
-    const alias = !key(fullPath).startsWith(key(prefix));
-    if (alias) {
-      const other = partsOfPath.slice(0, depth).join('/');
-      const same = siblings.get(other) ?? await isWorkspace(other);
-      siblings.set(other, same);
-      if (!same) continue;
-    }
+    const alias = key(fullPath).startsWith(key(prefix)) ? '' : partsOfPath.slice(0, depth).join('/');
     const prior = entries.get(fullPath);
     const unmerged = stage !== '0' || tag === 'M' || !!prior;
     const gitlink = mode === '160000' || !!prior?.gitlink;
     entries.set(fullPath, { tag, gitlink, fullPath, path: partsOfPath.slice(depth).join('/'), unmerged, alias });
   }
-  return { prefix, entries: [...entries.values()], key, spelling };
+  const groups = Map.groupBy(entries.values(), entry => entry.alias);
+  const selected = [];
+  for (const [other, group] of groups) {
+    if (!other || await isWorkspace(other)) selected.push(group);
+  }
+  return { prefix, entries: selected.flat(), key, spelling };
 }
 
 async function environment(git: Git, workspace: Workspace, featureId: string, confirmed: boolean, key: PathKey): Promise<WatchEnvironment> {
