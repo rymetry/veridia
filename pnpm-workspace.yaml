@@ -4,3 +4,11 @@ packages:
 patchedDependencies:
   yaml@2.9.1: patches/yaml@2.9.1.patch
   zod@4.6.7: patches/zod@4.6.7.patch
+
+# 導入時のスクリプトは実行しない。esbuild はスクリプトなしでも動く。
+allowBuilds:
+  esbuild: false
+
+# スキルは .github/scripts/sync-skills.sh で写し、差分を確認して取り込む。pnpm には配置させない。
+skills:
+  dirs: []

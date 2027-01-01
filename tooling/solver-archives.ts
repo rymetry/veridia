@@ -6,9 +6,12 @@ import { join } from 'node:path';
 const root = join(import.meta.dirname, '..');
 const cache = join(root, 'node_modules', '.cache', 'solver-archives');
 
-export async function lockedSolverArchives() {
-  const { parse } = createRequire(join(root, 'packages/core/package.json'))('yaml');
-  const lock = parse(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'));
+export async function lockedSolverArchives(lockfile = join(root, 'pnpm-lock.yaml')) {
+  const { parseAllDocuments } = createRequire(join(root, 'packages/core/package.json'))('yaml');
+  // pnpm は、pnpm 自身の版を先頭の文書に、プロジェクトの依存を最後の文書に書く。
+  const documents = parseAllDocuments(await readFile(lockfile, 'utf8'));
+  for (const { errors } of documents) if (errors.length > 0) throw errors[0];
+  const lock = documents.at(-1).toJS();
   const versions = new Map<string, string>([
     ['z3-solver', lock.importers['.'].devDependencies['z3-solver'].version],
   ]);

@@ -533,7 +533,7 @@ type Row = Record<string, SQLOutputValue>;
 
 class InvalidIndexValue extends Error {}
 
-// Node 22.13.0 の TEXT は NUL 以降を失い、不正な UTF-8 も置換文字に変わる。
+// Node 24.15.0 の TEXT は NUL 以降を失い、不正な UTF-8 も置換文字に変わる。
 // 正規 DDL と照合済みの列を保存順に読み、元のバイト列と照合する。
 function selectRows(db: DatabaseSync, table: string, clause = ''): StatementSync {
   const columns = db.prepare('SELECT name, type FROM pragma_table_info(?) ORDER BY cid').all(table);

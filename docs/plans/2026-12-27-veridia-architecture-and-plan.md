@@ -87,7 +87,7 @@ flowchart LR
         AGY["Google Antigravity<br>plugin.json + rules/AGENTS.md + skills/ + PreToolUse Hook"]
     end
 
-    subgraph CLI_CORE["veridia（Node 22.13+/24・CLI コア JS のみ 600,000 bytes 未満をビルドで強制）"]
+    subgraph CLI_CORE["veridia（Node 24.15+（24 系）/26+・CLI コア JS のみ 600,000 bytes 未満をビルドで強制）"]
         CLI["veridia CLI (--json)<br>check / prove / evaluate-loop / review / decide / emit / impact"]
         SOLVER["Z3 短命隔離プロセス<br>OS native → workspace WASM → 検証済みキャッシュ"]
         SQLITE[".veridia/index.sqlite (gitignore)<br>node:sqlite 派生検索キャッシュ (WAL + busy_timeout)"]
@@ -472,7 +472,7 @@ veridia/
 │  ├─ codex/
 │  └─ antigravity/
 ├─ pnpm-workspace.yaml
-└─ package.json                         # pnpm@10.8.0, Node >=22.13.0 (dev: Node 24), Vitest, @mizchi/mutator, esbuild
+└─ package.json                         # pnpm@12.31.0, Node ^24.15.0 || >=26.0.0 (dev: Node 24), Vitest, @mizchi/mutator, esbuild
 ```
 
 ### 7.2 単一 CLI コマンド体系（全コマンド `--json` 構造化出力対応）

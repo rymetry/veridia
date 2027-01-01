@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { lockedSolverArchives, readSolverArchives } from '../../../tooling/solver-archives.ts';
 import {
   extractPinnedTarball,
@@ -38,6 +41,21 @@ test('pins the complete locked dependency tree and the bytes in each npm archive
   expect(PINNED_STAGE3_TREE_SHA256).toBe(expected.digest('hex'));
   expect(treeSha256(files)).toBe(PINNED_STAGE3_TREE_SHA256);
 }, 200_000);
+
+test.each(['first', 'last'])('rejects a lockfile whose %s document has a syntax error', async (position) => {
+  const text = await readFile(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8');
+  const line = /^lockfileVersion: .*\r?\n/gm;
+  const starts = [...text.matchAll(line)];
+  expect(starts).toHaveLength(2);
+  const { index, 0: duplicate } = starts[position === 'first' ? 0 : 1]!;
+  const directory = await mkdtemp(join(tmpdir(), 'lockfile-'));
+  onTestFinished(() => rm(directory, { recursive: true }));
+  const file = join(directory, 'pnpm-lock.yaml');
+  await writeFile(file, text);
+  await expect(lockedSolverArchives(file)).resolves.toStrictEqual(PINNED_SOLVER_ARCHIVES);
+  await writeFile(file, text.slice(0, index) + duplicate + text.slice(index));
+  await expect(lockedSolverArchives(file)).rejects.toMatchObject({ code: 'DUPLICATE_KEY' });
+});
 
 function header(path: string, type = '0', size: number | string = 0, prefix = ''): Buffer {
   const block = Buffer.alloc(512);

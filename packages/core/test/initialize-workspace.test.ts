@@ -721,7 +721,7 @@ test('a temporary file that a killed process leaves does not show up, and the ne
   await put(root, { 'qa/features/a.yaml': 'old a' });
   git(root, 'add', '-A');
   const script = fileURLToPath(new URL('./kill-before-rename.ts', import.meta.url));
-  const child = spawnSync(process.execPath, ['--experimental-strip-types', script, root], {
+  const child = spawnSync(process.execPath, [script, root], {
     env: gitEnvironment(),
     encoding: 'utf8',
   });
