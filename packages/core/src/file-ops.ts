@@ -78,6 +78,13 @@ export function pointsToFile(path: string) {
   return unless(['ENOENT'], false, async () => (await stat(path)).isFile());
 }
 
+export function entryIdentity(path: string) {
+  return unless<string | undefined>(['ENOENT'], undefined, async () => {
+    const { dev, ino } = await lstat(path, { bigint: true });
+    return dev + ':' + ino;
+  });
+}
+
 export const nodeFileOps: FileOps = {
   resolve: (path) => realpath(path),
   leadsTo: (place, path) =>

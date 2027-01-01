@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import paths, { basename, dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
-import { nodeFileOps, pointsToFile, type Attributes, type FileOps } from './file-ops.ts';
+import { entryIdentity, nodeFileOps, pointsToFile, type Attributes, type FileOps } from './file-ops.ts';
 import { outsideCodeScope, STANDARD_DIRECTORIES, TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
 import { interrupted, OperationError } from './operation-error.ts';
@@ -533,9 +533,20 @@ export async function inspectWorkspaceSolverPaths(
   });
 }
 
+export async function isWorkspaceDirectory(root: string, path: string, cwd: string) {
+  let current = root;
+  for (const part of path.split('/')) {
+    current = join(current, part);
+    if (await nodeFileOps.kind(current) !== 'directory') return false;
+  }
+  return nodeFileOps.leadsTo(await nodeFileOps.resolve(cwd), current);
+}
+
+type TrackedName = { path: string; directory: boolean };
+
 export async function readCodeFiles(
   cwd: string, matches: (path: string, prefix: boolean) => boolean,
-  tracked: ReadonlyMap<string, { path: string; directory: boolean }>,
+  tracked: ReadonlyMap<string, TrackedName>,
   ignored: (path: string) => Promise<boolean | undefined>,
   key: (path: string) => string = path => path,
   spelling: (path: string) => string | Promise<string | undefined> = path => path,
@@ -547,43 +558,45 @@ export async function readCodeFiles(
   for (const directory of directories) {
     const folder = join(root, directory.disk);
     const names = new Set(await nodeFileOps.names(folder));
-    // Git が別名を未追跡としても、旧名で同じ実体を更新できる場合がある。
-    // 追跡名で開ける実体だけを確認し、実際の削除や別々のファイルと区別する。
-    for (const { path, directory: prefix } of children.get(directory.canonical) ?? []) {
-      const base = posix.basename(path);
-      if (names.has(base)) continue;
-      const actual = await nodeFileOps.actualName(join(folder, base));
-      if (!actual) continue;
-      const other = await spelling(directory.disk + actual);
-      if (!other) return;
-      const addition = directory.canonical + posix.basename(other);
-      if (tracked.get(key(other))?.path !== path && (matches(path, prefix) || matches(addition, prefix))) return;
+    const exact = new Map<string, TrackedName>();
+    const aliases = new Map<string, TrackedName[]>();
+    for (const entry of children.get(directory.canonical) ?? []) {
+      const base = posix.basename(entry.path);
+      if (names.has(base)) exact.set(base, entry);
+      else {
+        const id = await entryIdentity(join(folder, base));
+        if (id) aliases.set(id, [...(aliases.get(id) ?? []), entry]);
+      }
     }
     for (const name of names) {
       const disk = directory.disk + name;
       if (name.toLowerCase() === '.git') continue;
-      // 同じ実体の別表記だけを除く。大小文字を区別する場所の QA/ はコードになり得る。
-      if (!directory.disk) {
-        const lower = name.toLowerCase();
-        if (outsideCodeScope(lower + '/') &&
-            (name === lower || await nodeFileOps.actualName(join(root, lower)) === name)) continue;
-      }
+      const absolute = join(root, disk);
       const gitPath = await spelling(disk);
       if (!gitPath) return;
       const indexed = tracked.get(key(gitPath));
       const addition = directory.canonical + posix.basename(gitPath);
+      const id = aliases.size && await entryIdentity(absolute);
+      const originals = [exact.get(name), ...(id ? aliases.get(id) ?? [] : [])];
+      for (const entry of originals) {
+        if (entry && entry !== indexed && (matches(entry.path, entry.directory) || matches(addition, entry.directory))) return;
+      }
       if (!matches(indexed?.path ?? addition, true) && !matches(addition, true)) continue;
-      const absolute = join(root, disk);
       const kind = await nodeFileOps.kind(absolute);
+      if (!directory.disk && kind === 'directory') {
+        const lower = name.toLowerCase();
+        if (outsideCodeScope(lower + '/') &&
+            (name === lower || await entryIdentity(join(root, lower)) === await entryIdentity(absolute))) continue;
+      }
       const recorded = indexed?.directory === (kind === 'directory');
       const path = recorded ? indexed.path : addition;
-      if (!matches(path, true)) continue;
-      if (kind === 'file' && !matches(path, false)) continue;
       if (!recorded) {
         const skip = await ignored(gitPath);
         if (skip === undefined) return;
         if (skip) continue;
       }
+      if (kind === 'other' && indexed?.directory && originals.includes(indexed) && matches(indexed.path, true)) return;
+      if (!matches(path, kind !== 'file')) continue;
       if (kind === 'directory') {
         if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
         directories.push({ disk: disk + '/', canonical: path + '/' });

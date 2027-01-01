@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { dirname, relative } from 'node:path';
 import { isValidId, normalizeId, parsePlan } from '@veridia/schema';
-import { openIndexReader, readCodeFiles } from './artifact-store.ts';
+import { isWorkspaceDirectory, openIndexReader, readCodeFiles } from './artifact-store.ts';
 import { decisionHistory, featureInputs } from './decision-history.ts';
 import type { GateSnapshot } from './gate-decisions.ts';
 import { categoryOf, type SourceFile } from './gate-inputs.ts';
@@ -44,6 +44,7 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
     if (!entries) return 'unknown';
     const matches = [];
     for (const entry of entries) {
+      if (depth === parents.length && entry.type !== 'tree') continue;
       if (key(entry.name) === key(name) ||
           (depth < parents.length && entry.type === 'tree' &&
             await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
@@ -77,7 +78,7 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
 }
 
 type PathKey = (path: string) => string;
-type Tracked = { path: string; tag: string; mode: string; fullPath: string; unmerged: boolean };
+type Tracked = { path: string; tag: string; gitlink: boolean; fullPath: string; unmerged: boolean; alias: boolean };
 type Index = { prefix: string; entries: Tracked[]; key: PathKey; spelling(path: string): Promise<string | undefined> };
 
 async function locate(cwd: string, git: Git) {
@@ -89,8 +90,7 @@ async function locate(cwd: string, git: Git) {
   if (location?.code !== 0) return;
   const [inside, root, prefix, end] = location.output.toString().split('\n');
   if (inside !== 'true' || !root || (marker && relative(dirname(marker), root)) || end !== '') return;
-  const top = '../'.repeat(prefix!.split('/').length - 1);
-  return { prefix: prefix!, isWorkspace: (path: string) => reader.isWorkspace(top + path) };
+  return { prefix: prefix!, isWorkspace: (path: string) => isWorkspaceDirectory(root, path, cwd) };
 }
 
 async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<Index | undefined> {
@@ -120,22 +120,25 @@ async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<
   const rows = result.output.toString().split('\0');
   if (rows.pop() !== '') return;
   const entries = new Map<string, Tracked>();
-  const siblings = new Set<string>();
+  const siblings = new Map<string, boolean>();
   for (const row of rows) {
     const [metadata, ...parts] = row.split('\t');
     const fullPath = parts.join('\t');
     const [tag, mode, , stage] = metadata!.split(' ');
     if (!tag || !mode || !fullPath) return;
-    if (!key(fullPath).startsWith(key(prefix))) {
-      const parts = fullPath.split('/');
-      if (parts.length <= depth) return;
-      siblings.add(parts.slice(0, depth).join('/'));
-      continue;
+    const partsOfPath = fullPath.split('/');
+    if (partsOfPath.length <= depth) return;
+    const alias = !key(fullPath).startsWith(key(prefix));
+    if (alias) {
+      const other = partsOfPath.slice(0, depth).join('/');
+      if (!siblings.has(other)) siblings.set(other, await isWorkspace(other));
+      if (!siblings.get(other)) continue;
     }
-    const unmerged = stage !== '0' || tag === 'M';
-    entries.set(fullPath, { tag, mode, fullPath, path: fullPath.slice(prefix.length), unmerged });
+    const prior = entries.get(fullPath);
+    const unmerged = stage !== '0' || tag === 'M' || !!prior;
+    const gitlink = mode === '160000' || !!prior?.gitlink;
+    entries.set(fullPath, { tag, gitlink, fullPath, path: partsOfPath.slice(depth).join('/'), unmerged, alias });
   }
-  for (const other of siblings) if (await isWorkspace(other)) return;
   return { prefix, entries: [...entries.values()], key, spelling };
 }
 
@@ -199,9 +202,11 @@ async function storedBytes(git: Git, { disk: path, bytes }: SourceFile & { disk:
   // 同名ディレクトリの旧ファイルは、新しい通常ファイルの改行判定に使わない。
   const exact = rows.filter(row => row.slice(row.indexOf('\t') + 1) === fullPath);
   if (!exact.length) return lf;
-  const [stage, index, attr] = exact[0]!.split('\t')[0]!.split(' ');
+  const [stage, index, ...attributes] = exact[0]!.split('\t')[0]!.split(' ');
   if (stage !== '0' || exact.length !== 1) return;
-  if (attr !== '' && attr !== 'text=auto') return lf;
+  const attr = attributes.join(' ');
+  if (['text', 'text eol=lf', 'text eol=crlf'].includes(attr)) return lf;
+  if (!['', 'text=auto', 'text=auto eol=lf', 'text=auto eol=crlf'].includes(attr)) return;
   return index === 'crlf' || index === 'mixed' ? bytes : lf;
 }
 
@@ -212,18 +217,16 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
   const fullPaths = new Map<string, string>();
   const required = new Set<string>();
   if (index) {
-    for (const { tag, mode, path, fullPath, unmerged } of index.entries) {
+    for (const { tag, gitlink, path, fullPath, unmerged, alias } of index.entries) {
       if (outsideCodeScope(path)) continue;
-      if (unmerged && matches(path, false)) return 'unavailable';
-      if (mode === '160000' && matches(path, true)) return 'unavailable';
+      if ((unmerged || alias) && matches(path, false)) return 'unavailable';
+      if (gitlink && matches(path, true)) return 'unavailable';
       if (tag !== 'H' && matches(path, false)) required.add(path);
       fullPaths.set(path, fullPath);
       // 大小文字だけが違うディレクトリでも、子を調べる前に Git の表記で照合する。
       let name = path;
       while (name) {
-        const spelling = await index.spelling(name);
-        if (!spelling) return 'unavailable';
-        const key = index.key(spelling);
+        const key = index.key(name);
         const prior = names.get(key);
         if (prior && prior.path !== name && (matches(prior.path, true) || matches(name, true))) return 'unavailable';
         names.set(key, { path: name, directory: name !== path });
