@@ -591,8 +591,6 @@ describe('parseYamlBytes: rejections', () => {
     const probe = spawnSync(
       process.execPath,
       [
-        '--disable-warning=ExperimentalWarning',
-        '--experimental-strip-types',
         '--input-type=module',
         '-e',
         `import { parseYamlBytes } from ${JSON.stringify(parserEntry)};

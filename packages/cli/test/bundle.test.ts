@@ -13,10 +13,7 @@ import { emptyWorkspace, parseLine, repository, snapshot } from './streams.ts';
 
 // ビルド済みの CLI を、別のプロセスとして起動する。先に pnpm build が必要。
 const bundle = fileURLToPath(new URL('../dist/veridia.mjs', import.meta.url));
-const direct = [
-  '--experimental-strip-types',
-  fileURLToPath(new URL('./run-directly.ts', import.meta.url)),
-];
+const direct = fileURLToPath(new URL('./run-directly.ts', import.meta.url));
 const { PATH, SystemRoot } = process.env;
 const env = { PATH, SystemRoot };
 const start = (cwd: string, ...argv: string[]) =>
@@ -398,22 +395,11 @@ test.each(['check', 'status'])('the bundle creates and refreshes the index with 
   }
 });
 
-test('the bundle suppresses only the SQLite warning while creating an index', async () => {
+test('the bundle creates an index without printing a warning', async () => {
   const cwd = await emptyWorkspace();
   await mkdir(join(cwd, 'qa'));
-  const bundleUrl = new URL('../dist/veridia.mjs', import.meta.url).href;
-  const result = spawnSync(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
-      `process.argv = [process.execPath, 'veridia', 'status', '--json'];
-       await import(${JSON.stringify(bundleUrl)});
-       process.emitWarning('another experimental feature', 'ExperimentalWarning');`,
-    ],
-    { cwd, env, encoding: 'utf8' },
-  );
-  expect(result.status).toBe(0);
+  const result = start(cwd, 'status', '--json');
+  expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
   expect(parseLine(result.stdout)).toEqual({
     ok: true,
     command: 'status',
@@ -430,9 +416,6 @@ test('the bundle suppresses only the SQLite warning while creating an index', as
   expect((await readFile(join(cwd, '.veridia/index.sqlite'))).subarray(0, 16)).toEqual(
     Buffer.from('SQLite format 3\0'),
   );
-  expect(result.stderr.match(/ExperimentalWarning: .+/g)).toEqual([
-    'ExperimentalWarning: another experimental feature',
-  ]);
 });
 
 test('the bundle reports a locked index as a failure and releases its handles', async () => {
@@ -599,16 +582,11 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
   expect(parseLine(isolated.stdout)).toEqual(expectedValidOutput);
 
   // ソース実行の runCli と公開 checkWorkspace API でも LOG_STREAM / LOG_TOKENS による標準出力露出が起きない。
-  // Node 22.13.0 では --experimental-strip-types が ExperimentalWarning を stderr へ出すため、テスト用子プロセスのみ抑制する。
-  const directRun = spawnSync(
-    process.execPath,
-    ['--disable-warning=ExperimentalWarning', ...direct, 'check', '--json'],
-    {
-      cwd: validCwd,
-      env: debugEnv,
-      encoding: 'utf8',
-    },
-  );
+  const directRun = spawnSync(process.execPath, [direct, 'check', '--json'], {
+    cwd: validCwd,
+    env: debugEnv,
+    encoding: 'utf8',
+  });
   expect({ status: directRun.status, stderr: directRun.stderr }).toEqual({ status: 0, stderr: '' });
   expect(parseLine(directRun.stdout)).toEqual(expectedValidOutput);
 
@@ -616,8 +594,6 @@ test('the bundle runs check --json on valid and failing workspaces', async () =>
   const apiProbe = spawnSync(
     process.execPath,
     [
-      '--disable-warning=ExperimentalWarning',
-      '--experimental-strip-types',
       '--input-type=module',
       '-e',
       `import { checkWorkspace, openArtifactReader } from ${JSON.stringify(coreEntry)}; const r = await checkWorkspace(await openArtifactReader(process.cwd())); if (r.diagnostics.length !== 0) process.exit(1);`,
@@ -709,8 +685,8 @@ test.skipIf(process.platform === 'win32')(
 test.skipIf(process.platform === 'win32').each([
   ['the bundle, stdout', [bundle], 'printf %01000d 0; "$@" init --json', '>'],
   ['the bundle, stderr', [bundle], 'printf %01000d 0 >&2; "$@" unknown', '2>'],
-  ['runCli, stdout', direct, 'printf %01000d 0; "$@" init --json', '>'],
-  ['runCli, stderr', direct, 'printf %01000d 0 >&2; "$@" unknown', '2>'],
+  ['runCli, stdout', [direct], 'printf %01000d 0; "$@" init --json', '>'],
+  ['runCli, stderr', [direct], 'printf %01000d 0 >&2; "$@" unknown', '2>'],
 ])(
   'a report of which only a part fits into the file is a failure: %s',
   async (_, program, commands, redirection) => {
