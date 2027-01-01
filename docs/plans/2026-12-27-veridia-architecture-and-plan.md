@@ -472,7 +472,7 @@ veridia/
 │  ├─ codex/
 │  └─ antigravity/
 ├─ pnpm-workspace.yaml
-└─ package.json                         # pnpm@12.31.0, Node >=24.15.0 (dev: Node 24), Vitest, @mizchi/mutator, esbuild
+└─ package.json                         # pnpm@12.31.0, Node ^24.15.0 || >=26.0.0 (dev: Node 24), Vitest, @mizchi/mutator, esbuild
 ```
 
 ### 7.2 単一 CLI コマンド体系（全コマンド `--json` 構造化出力対応）

@@ -32,7 +32,7 @@ jobs:
       # Dependabot の更新 PR では自動で写し直される。手元で直すときは --check を外して実行する。
       - run: bash .github/scripts/sync-skills.sh --check
 
-  # 24.15.0 は、利用者の環境として保証する最も古い Node。node:sqlite が実験的機能でなくなった版。
+  # 24.15.0 は、利用者の環境として保証する最も古い Node。node:sqlite が実験的機能でなくなった最初の 24 系の版。
   test:
     strategy:
       fail-fast: false
