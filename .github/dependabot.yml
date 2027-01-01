@@ -4,6 +4,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  # 別名(npm:)で入れた TypeScript の2つは更新されないので、手動で上げる。型検査は @typescript/native(7)、
+  # typescript を読み込む ESLint などは 6 を使う。typescript-eslint が 7 だけで動くようになったら、1つにまとめる。
   # @mizchi/mutator の更新では、.agents/skills/ の写しが更新 PR の中で自動で直る(マージは手動)。
   - package-ecosystem: npm
     directory: /
