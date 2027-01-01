@@ -8,8 +8,9 @@ import {
   type TailoringProfile,
 } from '@veridia/schema';
 import type { ArtifactReader, FileSnapshot } from './artifact-store.ts';
-import { PROJECT_FILE, type ArtifactDirectory } from './layout.ts';
-import { managedPath } from './managed-path.ts';
+import type { GateDecisionValidity } from './gate-issue.ts';
+import { compareCodeUnit, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
+import { managedPath, managedPathKey } from './managed-path.ts';
 import { OperationError } from './operation-error.ts';
 import {
   extractDuplicateWarning,
@@ -54,8 +55,6 @@ export type RecordedDecisionCounts = {
   readonly rejected: number;
 };
 
-export type GateDecisionValidity = 'none' | 'unverified' | 'valid' | 'stale' | 'invalid';
-
 export type GateStatus = {
   readonly recorded: RecordedDecisionCounts;
   readonly validity: GateDecisionValidity;
@@ -94,26 +93,6 @@ export type WorkspaceScan = {
   readonly walkDiagnostics: readonly Diagnostic[];
   readonly duplicateWarnings: readonly WorkspaceWarning[];
 };
-
-type DirectorySpec = {
-  readonly category: Exclude<keyof FileCounts, 'project'>;
-  readonly directory: ArtifactDirectory;
-  readonly pattern: RegExp;
-};
-
-// カテゴリの順序は識別子が重複したときに優先する定義を決める。
-const TIER1_DIRECTORIES: readonly DirectorySpec[] = [
-  { category: 'features', directory: 'qa/features', pattern: /\.yaml$/ },
-  { category: 'exploratory', directory: 'qa/exploratory', pattern: /\.md$/ },
-  { category: 'questions', directory: 'qa/questions', pattern: /^Q-.*\.yaml$/ },
-  { category: 'incompleteness', directory: 'qa/incompleteness', pattern: /^INC-.*\.yaml$/ },
-  { category: 'decisions', directory: 'qa/decisions', pattern: /^GATE.*\.yaml$/ },
-  { category: 'defects', directory: 'qa/defects', pattern: /^BUG-.*\.yaml$/ },
-];
-
-function compareCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 function lineOrder({ line }: Diagnostic): number {
   return line ?? -1;
@@ -217,8 +196,7 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
         continue;
       }
 
-      // mutator-disable-next-line MethodExpression: 管理パスは ASCII のため、大文字にそろえても重複判定は変わらない。
-      const lower = file.toLowerCase();
+      const lower = managedPathKey(file);
       const previous = lastByLower.get(lower);
       lastByLower.set(lower, file);
       if (previous !== undefined) {

@@ -2,13 +2,20 @@ import * as z from 'zod/mini';
 import { isIsoTimestampWithTimezone, isNonBlankString } from './identifiers.ts';
 import { SCHEMA_VERSION, type Parsed, type SchemaProblem } from './problems.ts';
 import {
+  addCustomProblem,
   idSchema,
+  isoTimestampSchema,
+  isPlainArray,
+  isPlainRecord,
+  issuesToProblems,
   nonBlankStringSchema,
   omitUndefinedProperties,
   optionalArrayRefSchema,
   parseWithVersionedSchema,
   requiredScalarRefSchema,
+  sha256Schema,
   strictPlainArray,
+  strictPlainObject,
 } from './zod-helpers.ts';
 
 export const QUESTION_SCOPES = ['plan', 'design'] as const;
@@ -43,18 +50,55 @@ export interface OpenQuestionRecord extends QuestionRecordBase {
   readonly status: 'open';
 }
 
-export interface AnsweredQuestionRecord extends QuestionRecordBase {
-  readonly status: 'answered';
+interface AnswerFields {
   readonly answer: string;
   readonly rationale: string;
   readonly decidedBy: string;
   readonly answeredAt: string;
+  readonly operationId?: string;
+}
+
+export interface AnswerHistoryEntry extends AnswerFields {
+  readonly answerHash: string;
+}
+
+export interface AnsweredQuestionRecord extends QuestionRecordBase, AnswerFields {
+  readonly status: 'answered';
+  readonly history?: readonly AnswerHistoryEntry[];
 }
 
 export type QuestionRecord = OpenQuestionRecord | AnsweredQuestionRecord;
 
 const ANSWER_TEXT_FIELDS = ['answer', 'rationale', 'decidedBy'] as const;
-const ALL_ANSWER_FIELDS = [...ANSWER_TEXT_FIELDS, 'answeredAt'] as const;
+const ALL_ANSWER_FIELDS = [...ANSWER_TEXT_FIELDS, 'answeredAt', 'operationId', 'history'] as const;
+
+const operationIdSchema = z.exactOptional(nonBlankStringSchema());
+const historySchema = strictPlainArray(
+  strictPlainObject({
+    answer: nonBlankStringSchema(),
+    rationale: nonBlankStringSchema(),
+    decidedBy: nonBlankStringSchema(),
+    answeredAt: isoTimestampSchema(),
+    operationId: operationIdSchema,
+    answerHash: sha256Schema(),
+  }),
+).check(
+  z.superRefine<readonly unknown[]>((history, ctx) => {
+    for (const [index, entry] of history.entries()) {
+      if (index > 0 && isPlainRecord(entry) && !Object.hasOwn(entry, 'operationId')) {
+        addCustomProblem(ctx, 'invalid_value', '操作 ID を省略できるのは先頭の旧回答だけです', [
+          index, 'operationId',
+        ]);
+      }
+    }
+  }, { when: ({ value }) => isPlainArray(value) }),
+);
+
+// 未回答時は項目の存在だけを診断する。未知キーは questionBaseSchema で拒否する。
+const answerMetadataSchema = z.object({
+  operationId: operationIdSchema,
+  history: z.exactOptional(historySchema),
+});
 
 const questionBaseSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
@@ -71,6 +115,8 @@ const questionBaseSchema = z.strictObject({
   rationale: z.optional(z.unknown()),
   decidedBy: z.optional(z.unknown()),
   answeredAt: z.optional(z.unknown()),
+  operationId: z.optional(z.unknown()),
+  history: z.optional(z.unknown()),
 });
 
 function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly SchemaProblem[] {
@@ -78,7 +124,10 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
 
   if (record.status === 'open') {
     for (const field of ALL_ANSWER_FIELDS) {
-      if (record[field] !== undefined) {
+      const present = field === 'operationId' || field === 'history'
+        ? Object.hasOwn(record, field)
+        : record[field] !== undefined;
+      if (present) {
         problems.push({
           code: 'invalid_value',
           pointer: `/${field}`,
@@ -89,7 +138,18 @@ function checkAnswerFields(record: Readonly<Record<string, unknown>>): readonly 
     return problems;
   }
 
+  const metadata = answerMetadataSchema.safeParse(record);
+  if (!metadata.success) {
+    for (const problem of issuesToProblems(metadata.error.issues)) problems.push(problem);
+  }
   if (record.status === 'answered') {
+    if (isPlainArray(record.history) && !Object.hasOwn(record, 'operationId')) {
+      problems.push({
+        code: 'invalid_value',
+        pointer: '/operationId',
+        message: '回答履歴がある場合は現在の回答の操作 ID が必要です',
+      });
+    }
     for (const field of ANSWER_TEXT_FIELDS) {
       const value = record[field];
       if (typeof value !== 'string' || !isNonBlankString(value)) {
@@ -165,13 +225,15 @@ export function parseQuestion(raw: unknown): Parsed<QuestionRecord> {
 
   return {
     ok: true,
-    value: {
+    value: omitUndefinedProperties({
       ...base,
-      status: 'answered',
+      status: 'answered' as const,
       answer: data.answer as string,
       rationale: data.rationale as string,
       decidedBy: data.decidedBy as string,
       answeredAt: data.answeredAt as string,
-    },
+      operationId: data.operationId as string | undefined,
+      history: data.history as readonly AnswerHistoryEntry[] | undefined,
+    }),
   };
 }

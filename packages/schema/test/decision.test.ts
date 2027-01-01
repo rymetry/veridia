@@ -4,9 +4,11 @@ import {
   DECISION_OUTCOMES,
   GATE_KINDS,
   parseDecision,
+  parseDecisionAudit,
   SCHEMA_VERSION,
   type DecisionRecord,
   type GateKind,
+  type WatchBaseline,
 } from '../src/index.ts';
 
 const VALID_SHA256 = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
@@ -127,6 +129,262 @@ describe('parseDecision', () => {
   test('accepts full gate2 approved record with all optional sections', () => {
     const input = validGate2Approved();
     expect(parseDecision(input)).toEqual({ ok: true, value: input });
+  });
+
+  test('preserves the policy evidence needed to validate a historical transition', () => {
+    const policyReview = {
+      previousDecisionId: 'GATE1-previous',
+      additionalDecisionIds: ['GATE12-prior'],
+      reason: '料金体系の改定',
+      lostGuarantee: '旧料金の一意性',
+      alternativeVerification: '旧契約を手作業で照合する',
+      mappings: [{ from: { modelId: 'MODEL-bill', functionId: 'legacy' }, to: [] }],
+    };
+    const record = {
+      schemaVersion: 1, id: 'GATE1-next', gate: 'gate1', feature: 'FEAT-bill',
+      outcome: 'approved', decidedBy: '担当者', decidedAt: '2027-01-15T00:00Z',
+      inputHashes: {}, formalTargets: [], policyReview,
+    };
+    expect(parseDecision(record)).toStrictEqual({ ok: true, value: record });
+    expect(parseDecision({
+      ...record, policyReview: { ...policyReview, reason: '', extra: true },
+    })).toMatchObject({
+      ok: false,
+      problems: [
+        { code: 'invalid_value', pointer: '/policyReview/reason' },
+        { code: 'unknown_key', pointer: '/policyReview/extra' },
+      ],
+    });
+  });
+
+  test.each([null, false, 'audit', 42, new Date(0)])('rejects non-record audit input %j', (value) => {
+    expect(parseDecisionAudit(value)).toStrictEqual({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '', message: 'オブジェクトである必要があります' }],
+    });
+  });
+
+  test('validates reconfirmed watch decisions and the recovered nonempty range', () => {
+    const baseline = {
+      previousPaths: ['lib/**'], currentPaths: ['src/**'], method: 'raw', digest: VALID_SHA256,
+      reconfirmedDecisionIds: ['GATE2-a', 'GATE12-b'],
+    };
+    const record = { ...validGate2Approved(), baseline };
+    expect(parseDecision(record)).toStrictEqual({ ok: true, value: record });
+    const one = { ...record, baseline: { ...baseline, reconfirmedDecisionIds: ['GATE12-b'] } };
+    expect(parseDecision(one)).toStrictEqual({ ok: true, value: one });
+    const check = (fields: object) => parseDecision({ ...record, baseline: { ...baseline, ...fields } });
+    expect(check({ previousPaths: [] })).toStrictEqual({
+      ok: false, problems: [{
+        code: 'traceability_bypass', pointer: '/baseline/previousPaths',
+        message: '再確認する旧監視パスが 1 件以上必要です',
+      }],
+    });
+    expect(check({ previousPaths: [], digest: 42 })).toMatchObject({
+      ok: false,
+      problems: [
+        { code: 'invalid_value', pointer: '/baseline/digest' },
+        { code: 'traceability_bypass', pointer: '/baseline/previousPaths' },
+      ],
+    });
+    expect(check({ previousPaths: '' })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/baseline/previousPaths' }],
+    });
+    expect(check({ previousPaths: [], reconfirmedDecisionIds: 'GATE2-a' })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/baseline/reconfirmedDecisionIds' }],
+    });
+    expect(check({ reconfirmedDecisionIds: [] })).toStrictEqual({
+      ok: false, problems: [{
+        code: 'traceability_bypass', pointer: '/baseline/reconfirmedDecisionIds',
+        message: '必須の参照一覧（GATE2- または GATE12-）は 1 件以上必要です',
+      }],
+    });
+    expect(check({ reconfirmedDecisionIds: ['GATE1-x', 42, ''] })).toMatchObject({
+      ok: false,
+      problems: [
+        {
+          code: 'traceability_bypass', pointer: '/baseline/reconfirmedDecisionIds/0',
+          message: 'GATE2- または GATE12- で始まる識別子が必要です',
+        },
+        { code: 'invalid_value', pointer: '/baseline/reconfirmedDecisionIds/1' },
+        { code: 'invalid_value', pointer: '/baseline/reconfirmedDecisionIds/2' },
+      ],
+    });
+  });
+
+  test('reports an invalid proof as a diagnostic without throwing', () => {
+    const input = { ...validGate2Approved(), proof: { status: 'valid', digest: 'not-a-digest' } };
+    expect(() => parseDecision(input)).not.toThrow();
+    expect(parseDecision({ ...input, proof: 'valid' })).toMatchObject({
+      ok: false, problems: [{ code: 'invalid_value', pointer: '/proof', message: 'オブジェクトである必要があります' }],
+    });
+    expect(parseDecision(input)).toEqual({
+      ok: false, problems: [{
+        code: 'invalid_value', pointer: '/proof/digest', message: 'SHA-256（小文字16進64桁）が必要です',
+      }],
+    });
+  });
+
+  test('preserves the complete review baseline and proof identity', () => {
+    const baseline: WatchBaseline = {
+      previousPaths: ['apps/**', 'lib/**'],
+      currentPaths: ['apps/cart/**'],
+      method: 'git',
+      digest: VALID_SHA256,
+    };
+    const input = {
+      ...validGate2Approved(),
+      baseline,
+      proof: { status: 'valid', digest: 'a'.repeat(64) },
+    };
+    expect(parseDecision(input)).toStrictEqual({ ok: true, value: input });
+    const first = { ...input, baseline: { ...baseline, previousPaths: [], method: 'raw' } };
+    expect(parseDecision(first)).toStrictEqual({ ok: true, value: first });
+  });
+
+  test.each([
+    [{ previousPaths: undefined }, '/previousPaths'],
+    [{ previousPaths: ['  '] }, '/previousPaths/0'],
+    [{ currentPaths: undefined }, '/currentPaths'],
+    [{ currentPaths: [] }, '/currentPaths'],
+    [{ currentPaths: [''] }, '/currentPaths/0'],
+    [{ method: 'unknown' }, '/method'],
+    [{ digest: VALID_SHA256.toUpperCase() }, '/digest'],
+    [{ digest: 'sha256:deadbeef' }, '/digest'],
+  ] as const)('rejects malformed watch baseline %o', (override, path) => {
+    const baseline = {
+      previousPaths: [],
+      currentPaths: ['src/**'],
+      method: 'git',
+      digest: VALID_SHA256,
+      ...override,
+    };
+    expect(parseDecision({ ...validGate2Approved(), baseline })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'invalid_value', pointer: `/baseline${path}`, message: expect.stringMatching(/\S/) }],
+    });
+  });
+
+  test.each([
+    [{ previousPaths: [] }, ['/currentPaths', '/method']],
+    [{ currentPaths: ['src/**'] }, ['/previousPaths', '/method']],
+    [{ method: 'raw' }, ['/previousPaths', '/currentPaths']],
+    [{ reconfirmedDecisionIds: ['GATE2-prior'] }, ['/previousPaths', '/currentPaths', '/method']],
+  ] as const)('never accepts partial watch metadata as a legacy digest %o', (fields, paths) => {
+    expect(parseDecision({ ...validGate2Approved(), baseline: { digest: VALID_SHA256, ...fields } })).toMatchObject({
+      ok: false,
+      problems: paths.map((path) => ({ code: 'invalid_value', pointer: `/baseline${path}` })),
+    });
+  });
+
+  test('requires a digest and forbids a commit on a watch baseline', () => {
+    const paths = { previousPaths: [], currentPaths: ['src/**'], method: 'raw' };
+    expect(parseDecision({
+      ...validGate2Approved(), baseline: { ...paths, currentPaths: [], digest: VALID_SHA256 },
+    })).toMatchObject({
+      ok: false, problems: [{
+        code: 'invalid_value', pointer: '/baseline/currentPaths', message: '現在の監視パスが 1 件以上必要です',
+      }],
+    });
+    expect(parseDecision({ ...validGate2Approved(), baseline: paths })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'invalid_value', pointer: '/baseline/digest' }],
+    });
+    expect(parseDecision({
+      ...validGate2Approved(),
+      baseline: { ...paths, digest: VALID_SHA256, commit: 'legacy' },
+    })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'unknown_key', pointer: '/baseline/commit' }],
+    });
+  });
+
+  test.each(['not_required', 'disconnected', 'incomplete'])('preserves a %s proof without a digest', (status) => {
+    const input = { ...validGate2Approved(), proof: { status } };
+    expect(parseDecision(input)).toStrictEqual({ ok: true, value: input });
+    expect(parseDecision({ ...input, proof: { status, digest: VALID_SHA256 } })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'unknown_key', pointer: '/proof/digest' }],
+    });
+  });
+
+  test.each([
+    [{ status: 'valid' }, '/proof/digest'],
+    [{ status: 'valid', digest: VALID_SHA256.toUpperCase() }, '/proof/digest'],
+    [{ status: 'stale' }, '/proof/status'],
+    [new (class Proof { status = 'incomplete'; })(), '/proof'],
+    [undefined, '/proof'],
+  ] as const)('rejects an invalid proof %o', (proof, pointer) => {
+    expect(parseDecision({ ...validGate2Approved(), proof })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'invalid_value', pointer, message: expect.stringMatching(/\S/) }],
+    });
+  });
+
+  test('retains approved policies and rejects missing or duplicate policies', () => {
+    const target = { modelId: 'MODEL-cart', functionId: 'total', requirements: ['REQ-cart'] };
+    const approved = { ...target, policy: 'required' } as const;
+    const input: DecisionRecord = {
+      schemaVersion: SCHEMA_VERSION,
+      gate: 'gate1',
+      id: 'GATE1-cart',
+      feature: 'FEAT-cart',
+      decidedBy: 'qa',
+      decidedAt: '2027-01-16T10:00:00+09:00',
+      outcome: 'approved',
+      inputHashes: {},
+      formalTargets: [approved, { ...target, functionId: 'tax', policy: 'diagnostic' }],
+    };
+    expect(parseDecision(input)).toStrictEqual({ ok: true, value: input });
+    expect(parseDecision({ ...input, formalTargets: [target] })).toMatchObject({
+      ok: false,
+      problems: [{ code: 'invalid_value', pointer: '/formalTargets/0/policy' }],
+    });
+    expect(parseDecision({ ...input, formalTargets: [approved, approved] })).toMatchObject({
+      ok: false,
+      problems: [{
+        code: 'duplicate_id', pointer: '/formalTargets/1', message: expect.stringMatching(/モデル.*対象関数.*重複/),
+      }],
+    });
+  });
+
+  test('keeps the verified audit hashes independent of later edits', () => {
+    const inputHashes = { 'qa/cart.yaml': VALID_SHA256 };
+    const parsed = parseDecisionAudit({ ...validGate2Approved().audit, inputHashes });
+    inputHashes['qa/cart.yaml'] = 'invalid';
+    expect(parsed).toMatchObject({ ok: true, value: { inputHashes: { 'qa/cart.yaml': VALID_SHA256 } } });
+  });
+
+  test('reads both audit formats alone and within a decision without dropping evidence', () => {
+    const original = validGate2Approved().audit!;
+    const extended = {
+      ...original,
+      independentExpectations: ['送料は割引前の金額で決める'],
+      rationale: ['仕様第1版', '規約第2項'],
+      discrepancies: [],
+      unverified: ['クーポン併用時'],
+    };
+    for (const audit of [original, extended, { ...extended, rationale: ['規約第3項'] }]) {
+      expect(parseDecisionAudit(audit)).toStrictEqual({ ok: true, value: audit });
+      const input = { ...validGate2Approved(), audit };
+      expect(parseDecision(input)).toStrictEqual({ ok: true, value: input });
+    }
+  });
+
+  test.each([
+    [{ extra: 1 }, 'unknown_key', '/extra'],
+    [{ role: 'owner' }, 'invalid_value', '/role'],
+    [{ independentExpectations: [' '] }, 'invalid_value', '/independentExpectations/0'],
+    [{ rationale: ['A', ''] }, 'invalid_value', '/rationale/1'],
+    [{ discrepancies: [0] }, 'invalid_value', '/discrepancies/0'],
+    [{ unverified: 'pending' }, 'invalid_value', '/unverified'],
+    [{ rationale: undefined }, 'invalid_value', '/rationale'],
+  ] as const)('rejects invalid audit fields in both contexts %o', (override, code, pointer) => {
+    const audit = { ...validGate2Approved().audit, ...override };
+    expect(parseDecisionAudit(audit)).toMatchObject({ ok: false, problems: [{ code, pointer }] });
+    expect(parseDecision({ ...validGate2Approved(), audit })).toMatchObject({
+      ok: false,
+      problems: [{ code, pointer: `/audit${pointer}` }],
+    });
   });
 
   test('enforces prerequisiteDecisionId reference priority on approved gate2', () => {

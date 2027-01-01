@@ -21,6 +21,11 @@ const NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 /** Windows で作れない名前。片方の OS で作った成果物が、もう片方で取り出せなくなるのを防ぐ。 */
 const UNPORTABLE_NAME = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)|\.$/i;
 
+export function managedPathKey(path: string): string {
+  // mutator-disable-next-line MethodExpression: 管理パスは ASCII のため、大文字にそろえても重複判定は変わらない。
+  return path.toLowerCase();
+}
+
 /** 成果物のファイルなら、その置き場所。 */
 export function directoryOf(path: string): ArtifactDirectory | undefined {
   return ARTIFACT_DIRECTORIES.find((directory) => {

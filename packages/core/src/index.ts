@@ -16,7 +16,6 @@ export {
   type FeatureDecisionsStatus,
   type FeatureStatus,
   type FileCounts,
-  type GateDecisionValidity,
   type GateStatus,
   type IndexedArtifactHash,
   type ProjectFileStatus,
@@ -46,3 +45,39 @@ export { managedPath, type ManagedPath } from './managed-path.ts';
 export { OperationError, type ErrorCode, type ErrorDetails } from './operation-error.ts';
 export { prepareSolver } from './prepare-solver.ts';
 export type { SetupSolverReport } from '@veridia/formal';
+export {
+  answerHash,
+  checkAnswerHistory,
+  projectInputHashes,
+  selectGateInputs,
+  type AnswerVersion,
+  type GateInputs,
+  type SelectedGateInputs,
+  type SourceFile,
+} from './gate-inputs.ts';
+export {
+  reviewWatchPaths,
+  type Approval,
+  type MonitoringResult,
+  type WatchEnvironment,
+  type WatchReview,
+  type WatchSnapshot,
+  type WatchScope,
+} from './watch-paths.ts';
+export {
+  evaluateGateCandidate,
+  evaluateGateDecisions,
+  reviewGate,
+  type GateDecisions,
+  type GateReview,
+  type GateResult,
+  type GateSnapshot,
+} from './gate-decisions.ts';
+export {
+  evaluateGatePlan,
+  type GatePlanEvaluation,
+  type GatePlanInput,
+  type GatePlanSnapshot,
+} from './gate-plan.ts';
+export { GATE_ISSUE_CODES, type GateDecisionValidity, type GateIssueCode, type GateIssue } from './gate-issue.ts';
+export { extractFeatureIds, type FeatureDefinition, type FeatureIds, type FeatureInputs } from './requirement-lifecycle.ts';

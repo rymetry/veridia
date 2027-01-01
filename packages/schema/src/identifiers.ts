@@ -76,37 +76,47 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
 }
 
-export function isIsoDate(value: string): boolean {
+function dateParts(value: string) {
+  if (typeof value !== 'string') return null;
   const match = ISO_DATE.exec(value);
-  if (!match) return false;
-  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  if (!match) return null;
+  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3])) ? match : null;
 }
 
-export function isIsoTimestampWithTimezone(value: string): boolean {
+function timestampParts(value: string) {
+  if (typeof value !== 'string') return null;
   const match = ISO_TIMESTAMP.exec(value);
-  if (!match) return false;
+  if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59) {
-    return false;
+    return null;
   }
   if (match[6] !== undefined && !(Number(match[6]) <= 59)) {
-    return false;
+    return null;
   }
   if (match[8] !== undefined) {
     const offsetHour = Number(match[9]);
     const offsetMinute = match[10] === undefined ? 0 : Number(match[10]);
     if (!(offsetHour <= 23 && offsetMinute <= 59)) {
-      return false;
+      return null;
     }
     if (match[8] === '-' && offsetHour === 0 && offsetMinute === 0) {
-      return false;
+      return null;
     }
   }
-  return true;
+  return match;
+}
+
+export function isIsoDate(value: string): boolean {
+  return dateParts(value) !== null;
+}
+
+export function isIsoTimestampWithTimezone(value: string): boolean {
+  return timestampParts(value) !== null;
 }
 
 export function isRevisitAt(value: string): boolean {
@@ -114,12 +124,28 @@ export function isRevisitAt(value: string): boolean {
 }
 
 export function isRevisitAtDue(revisitAt: string, nowMs: number): boolean {
-  if (typeof revisitAt !== 'string' || !isRevisitAt(revisitAt)) {
-    throw new RangeError('再評価期限が正しくありません。');
-  }
+  const parts = dateParts(revisitAt) ?? timestampParts(revisitAt);
+  if (!parts) throw new RangeError('再評価期限が正しくありません。');
   if (!Number.isSafeInteger(nowMs)) throw new RangeError('基準時刻が正しくありません。');
 
-  const parts = ISO_TIMESTAMP.exec(revisitAt) ?? ISO_DATE.exec(revisitAt)!;
+  const { epochMs, remainder } = instant(parts);
+  return /[1-9]/.test(remainder) ? nowMs > epochMs : nowMs >= epochMs;
+}
+
+export function compareTimestamps(left: string, right: string): number {
+  const leftParts = timestampParts(left);
+  const rightParts = timestampParts(right);
+  if (!leftParts || !rightParts) throw new RangeError('日時が正しくありません。');
+  const a = instant(leftParts);
+  const b = instant(rightParts);
+  if (a.epochMs !== b.epochMs) return a.epochMs - b.epochMs;
+  const length = Math.max(a.remainder.length, b.remainder.length);
+  const x = a.remainder.padEnd(length, '0');
+  const y = b.remainder.padEnd(length, '0');
+  return Number(x > y) - Number(x < y);
+}
+
+function instant(parts: RegExpExecArray) {
   const [
     , year, month, day, hour = 0, minute = 0, second = 0, fraction = '',
     sign, offsetHour = 0, offsetMinute = 0,
@@ -131,7 +157,7 @@ export function isRevisitAtDue(revisitAt: string, nowMs: number): boolean {
   date.setUTCHours(Number(hour), Number(minute), Number(second), milliseconds);
   const offsetMs = (Number(offsetHour) * 60 + Number(offsetMinute)) * 60_000;
   const epochMs = date.getTime() - (sign === '-' ? -offsetMs : offsetMs);
-  return /[1-9]/.test(fraction.slice(3)) ? nowMs > epochMs : nowMs >= epochMs;
+  return { epochMs, remainder: fraction.slice(3) };
 }
 
 export function isSha256Hex(value: string): boolean {
