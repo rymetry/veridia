@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { expect, test } from 'vitest';
 import { reviewWatchPaths, type WatchEnvironment } from '../src/index.ts';
 import { file, hash } from './gate-fixtures.ts';
@@ -32,6 +33,23 @@ test.each([
   expect(check).not.toThrow();
   expect(check()).toStrictEqual({ ok: false, reason });
   expect(reviewWatchPaths(input, currentPaths, [], saved)).toStrictEqual({ ok: false, reason });
+});
+
+test('compares byte arrays from different realms by their contents', () => {
+  const path = 'src/new.ts';
+  const bytes: Uint8Array = runInNewContext('new Uint8Array([97])');
+  const expected = reviewWatchPaths({ ...watch, files: [file(path, 'a')] }, currentPaths);
+  expect(expected).toMatchObject({ ok: true, matches: [path] });
+  expect(reviewWatchPaths({ ...watch, files: [{ path, bytes }] }, currentPaths)).toStrictEqual(expected);
+});
+
+test('refuses other views and objects with just a byte array tag', () => {
+  for (const value of [new Uint16Array([97]), { [Symbol.toStringTag]: 'Uint8Array' }]) {
+    const source = { path: 'src/new.ts', bytes: value as unknown as Uint8Array };
+    const check = () => reviewWatchPaths({ ...watch, files: [source] }, currentPaths);
+    expect(check).not.toThrow();
+    expect(check()).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  }
 });
 
 test('refuses malformed and sparse watch histories instead of assuming an initial scope', () => {

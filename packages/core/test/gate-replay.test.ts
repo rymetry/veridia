@@ -116,6 +116,12 @@ test.each(['questions', 'incompleteness'] as const)('reports conflicting %s spel
       const record = parsed({ ...approval(input, 'gate1', 1), [kind]: [ref] });
       expect(both(input, record).issues).toStrictEqual(expected);
     }
+    for (const refs of [[id, a.value.id], [a.value.id, id]]) {
+      const record = parsed({ ...approval(input, 'gate1', 1), [kind]: refs });
+      const check = () => both(input, record);
+      expect(check).not.toThrow();
+      expect(check().issues).toStrictEqual([...expected, { code: 'duplicate_id', id: a.value.id }]);
+    }
   }
 });
 
