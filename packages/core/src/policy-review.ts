@@ -15,7 +15,7 @@ export interface PolicyHistory {
   readonly previousPlans: readonly DecisionRecord[];
   readonly resolvePlan: (id: string) => DecisionRecord | GateIssue;
   readonly unknown: ReadonlySet<string>;
-  readonly lastReview?: PolicyReview;
+  readonly lastApplied?: DecisionRecord;
 }
 
 export function emptyPolicyHistory(resolvePlan: PolicyHistory['resolvePlan']): PolicyHistory {
@@ -33,7 +33,7 @@ export function advancePolicy(
     } else if (!blocked && !issues.length) {
       return {
         applied: true,
-        policies: { ...emptyPolicyHistory(history.resolvePlan), previousPlans: approvals, lastReview: record.policyReview },
+        policies: { ...emptyPolicyHistory(history.resolvePlan), previousPlans: approvals, lastApplied: record },
       };
     }
   }
@@ -69,11 +69,12 @@ function assignments(plans: readonly DecisionRecord[]) {
 
 export function assessPolicy(
   plan: PolicyPlan,
-  { previousPlans, resolvePlan, unknown, lastReview }: PolicyHistory,
+  { previousPlans, resolvePlan, unknown, lastApplied }: PolicyHistory,
 ) {
   const review = plan.policyReview;
+  const lastReview = lastApplied?.policyReview;
   const after = new Map(plan.formalTargets?.map((target) => [targetId(target), target]));
-  const known = new Set<string>();
+  const hasTargets = previousPlans.some(decision => decision.formalTargets?.length);
   const affected = new Set<string>();
   const requiredMappings = new Set<string>();
   const comparisonPlans = new Set<DecisionRecord>();
@@ -81,7 +82,6 @@ export function assessPolicy(
     if (unknown.has(decision.id)) affected.add(decision.id);
     for (const old of decision.formalTargets ?? []) {
       const key = targetId(old);
-      known.add(key);
       const current = after.get(key);
       const lostScope = !current || old.requirements.some((id) => !current.requirements.includes(id));
       if (lostScope) requiredMappings.add(key);
@@ -108,12 +108,24 @@ export function assessPolicy(
       }
       if (!canReusePriorMappings) comparisonPlans.add(decision);
       for (const target of decision.formalTargets ?? []) referencedTargets.add(targetId(target));
-      if (known.size || !review.mappings.length) outstanding.delete(id);
+      if (hasTargets || !review.mappings.length) outstanding.delete(id);
     }
   }
   for (const id of outstanding) issues.push({ code: 'policy_review_required', id });
   if (review) {
-    const sources = affected.size ? known : referencedTargets;
+    const comparisons = [...comparisonPlans].map(decision => assignments([decision]));
+    const sources = affected.size ? new Set<string>() : referencedTargets;
+    if (affected.size) {
+      // 不成立の決裁が保護する対象を、そのまま再試行の移転元にはできない。
+      // 適用済み、変更元、明示した参照先の各時点で既知の配分を使う。
+      const compared = new Set([...comparisonPlans].map(decision => decision.id));
+      for (const round of decisionRounds(previousPlans)) {
+        if (!round.some(d => d === lastApplied || compared.has(d.id))) continue;
+        const before = assignments(round);
+        comparisons.push(before);
+        for (const id of before.keys()) sources.add(id);
+      }
+    }
     const mappings = new Map<string, Set<string>>();
     const invalid = new Set<string>();
     for (const { from, to } of review.mappings) {
@@ -129,12 +141,7 @@ export function assessPolicy(
     if (!outstanding.size) {
       for (const id of requiredMappings) if (!mappings.has(id)) invalid.add(id);
     }
-    // 変更元と参照先は個別に照合する。未参照の対応元には同刻の既知の配分を使い、
-    // 後から加わった不成立の決裁で移転先の不足を隠さない。
-    const comparisons = [...comparisonPlans].map(decision => [decision]);
-    if (affected.size) comparisons.push(...decisionRounds(previousPlans));
-    for (const source of comparisons) {
-      const before = assignments(source);
+    for (const before of comparisons) {
       for (const [id, requirements] of before) {
         const destinations = mappings.get(id);
         if (!destinations) continue;

@@ -163,7 +163,7 @@ function evaluate(snapshot: PreparedGate, nowMs: number, records: ReturnType<typ
     const plan = prerequisite(gate1);
     const linked = decision.gate === 'gate1+2'
       ? records.gate1 === records.gate2
-      : plan && decision.prerequisiteDecisionId === plan.id && compareTimestamps(plan.decidedAt, decision.decidedAt) <= 0;
+      : plan && decision.prerequisiteDecisionId === plan.id;
     if (!linked) {
       const stale: GateResult = { ...gate2, validity: 'stale', issues: [...gate2.issues, { code: 'prerequisite_changed' }] };
       return { gate1, gate2: stale };
