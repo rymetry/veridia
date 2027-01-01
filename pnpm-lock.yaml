@@ -191,10 +191,10 @@ importers:
     devDependencies:
       '@mizchi/mutator':
         specifier: 0.5.15
-        version: 0.5.15(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))
+        version: 0.5.15(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))
       '@types/node':
-        specifier: 24.19.5
-        version: 24.19.5
+        specifier: 26.6.12
+        version: 26.6.12
       '@typescript/native':
         specifier: npm:typescript@7.1.2
         version: typescript@7.1.2
@@ -215,7 +215,7 @@ importers:
         version: 8.79.0(@typescript/typescript6@6.0.2)(eslint@10.17.0(supports-color@7.2.0))(supports-color@7.2.0)(typescript@7.1.2)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
+        version: 5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
       z3-solver:
         specifier: 4.15.4
         version: 4.15.4
@@ -793,8 +793,8 @@ packages:
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
 
-  '@types/node@24.19.5':
-    resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
+  '@types/node@26.6.12':
+    resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
   '@typescript-eslint/eslint-plugin@8.79.0':
     resolution: {integrity: sha512-2O31tb2mQsq50qNgGxE46m1lMtnhDVqjSaf/t68LEbBaoE7Mroc9t41NP2C5O01clGxhDSWgF9ieKQrG/Jzq0g==}
@@ -1603,8 +1603,8 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
-  undici-types@7.24.6:
-    resolution: {integrity: sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==}
+  undici-types@8.9.0:
+    resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
@@ -1905,12 +1905,12 @@ snapshots:
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator-playwright@0.5.15(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))':
+  '@mizchi/mutator-playwright@0.5.15(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))':
     dependencies:
       '@mizchi/mutator-core': 0.5.15
       '@mizchi/test-impact': 0.5.15
     optionalDependencies:
-      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
+      vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
 
   '@mizchi/mutator-typecheck@0.5.15':
     dependencies:
@@ -1918,22 +1918,22 @@ snapshots:
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator-vitest@0.5.15(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))':
+  '@mizchi/mutator-vitest@0.5.15(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))':
     dependencies:
       '@mizchi/mutator-core': 0.5.15
     optionalDependencies:
-      vitest: 5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
+      vitest: 5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator@0.5.15(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))':
+  '@mizchi/mutator@0.5.15(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))':
     dependencies:
       '@mizchi/mutator-bun': 0.5.15
       '@mizchi/mutator-core': 0.5.15
       '@mizchi/mutator-jest': 0.5.15
-      '@mizchi/mutator-playwright': 0.5.15(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
+      '@mizchi/mutator-playwright': 0.5.15(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
       '@mizchi/mutator-typecheck': 0.5.15
-      '@mizchi/mutator-vitest': 0.5.15(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))
+      '@mizchi/mutator-vitest': 0.5.15(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))))
       '@mizchi/test-impact': 0.5.15
       chokidar: 6.0.0
       get-tsconfig: 4.14.3
@@ -2073,9 +2073,9 @@ snapshots:
 
   '@types/json-schema@7.0.15': {}
 
-  '@types/node@24.19.5':
+  '@types/node@26.6.12':
     dependencies:
-      undici-types: 7.24.6
+      undici-types: 8.9.0
 
   '@typescript-eslint/eslint-plugin@8.79.0(@typescript-eslint/parser@8.79.0(@typescript/typescript6@6.0.2)(eslint@10.17.0(supports-color@7.2.0))(supports-color@7.2.0)(typescript@7.1.2))(@typescript/typescript6@6.0.2)(eslint@10.17.0(supports-color@7.2.0))(supports-color@7.2.0)(typescript@7.1.2)':
     dependencies:
@@ -2247,14 +2247,14 @@ snapshots:
     dependencies:
       '@typescript/old': typescript@6.0.3
 
-  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))':
+  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.3
     optionalDependencies:
-      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
+      vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
 
   '@vitest/spy@5.1.2': {}
 
@@ -2866,13 +2866,13 @@ snapshots:
       '@typescript/typescript-win32-arm64': 7.1.2
       '@typescript/typescript-win32-x64': 7.1.2
 
-  undici-types@7.24.6: {}
+  undici-types@8.9.0: {}
 
   uri-js@4.4.1:
     dependencies:
       punycode: 2.3.1
 
-  vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)):
+  vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -2880,16 +2880,16 @@ snapshots:
       rolldown: 1.6.0
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
       esbuild: 0.28.2
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
       yaml: 2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)
 
-  vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))):
+  vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
+      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -2900,10 +2900,10 @@ snapshots:
       tinybench: 6.2.6
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
+      vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee))
       why-is-node-running: 3.2.1
     optionalDependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
     transitivePeerDependencies:
       - msw
 
