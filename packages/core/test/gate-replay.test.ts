@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { parseDecision, type DecisionRecord, type WatchBaseline } from '@veridia/schema';
 import { evaluateGateCandidate, evaluateGateDecisions, evaluateGatePlan, reviewGate, type GateSnapshot } from '../src/index.ts';
 import { allFiles, approval, both, downgrade, reviewedPaths, watched, withFeature } from './gate-approval-fixtures.ts';
-import { file, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
+import { file, hash, now, plan, question, snapshot, waiver } from './gate-fixtures.ts';
 
 function source<T>(path: string, value: T) {
   return { ...file(path, JSON.stringify(value)), value };
@@ -197,6 +197,35 @@ function retry(input: GateSnapshot, item: DecisionRecord, expected: typeof requi
   expect(result.validity).toBe(expected.length ? 'stale' : 'valid');
   return next;
 }
+
+function unsupportedProjectVersion(record: DecisionRecord) {
+  return parsed({ ...record, inputHashes: { ...record.inputHashes, 'qa/project.yaml#schemaVersion': hash('2') } });
+}
+
+test('keeps the prior policy and scope when a combined approval records an impossible project version', () => {
+  const invalid = unsupportedProjectVersion(second);
+  const result = both(narrowed, invalid);
+  expect(result.validity).toBe('stale');
+  expect(result.issues).toStrictEqual([{ code: 'inputs_changed' }]);
+  expect(reviewedPaths(retry(narrowed, invalid, required)).matches).toStrictEqual(allFiles);
+});
+
+test('rejects the same impossible project version on both individual gates', () => {
+  const plan = approval(narrowed, 'gate1', 2);
+  const design = approval({ ...narrowed, decisions: [first, plan] }, 'gate2', 3);
+  const scope = (before: DecisionRecord, after: DecisionRecord) =>
+    reviewedPaths({ ...narrowed, decisions: [first, before, after] }, 'gate2').matches;
+  expect(scope(plan, design)).toStrictEqual(['src/a.ts']);
+  const invalid = unsupportedProjectVersion(plan);
+  expect(scope(invalid, unsupportedProjectVersion(design))).toStrictEqual(allFiles);
+  retry(narrowed, invalid, required);
+});
+
+test('retains an applied policy and scope after a legitimate project settings change', () => {
+  const updated = { ...narrowed, project: { ...narrowed.project, commonAssumptions: ['海外も対象'] } };
+  expect(both(updated, second).issues).toStrictEqual([{ code: 'inputs_changed' }]);
+  expect(reviewedPaths(retry(updated, second, [])).matches).toStrictEqual(['src/a.ts']);
+});
 
 test('keeps a recovered undeclared charter decisive when a declared charter changes', () => {
   const out = charter('SES-out');
