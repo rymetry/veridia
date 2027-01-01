@@ -227,32 +227,83 @@ test('retains an applied policy and scope after a legitimate project settings ch
   expect(reviewedPaths(retry(updated, second, [])).matches).toStrictEqual(['src/a.ts']);
 });
 
-test('checks a design mapping against the recorded targets without accepting an invalid prerequisite', () => {
-  const from = { modelId: 'MODEL-order', functionId: 'total' };
-  const to = { ...from, functionId: 'sum' };
-  const policyReview = { ...downgrade, mappings: [{ from, to: [to] }] };
-  const renamed = withFeature(narrowed, {
-    formalTargets: [{ ...to, requirements: ['REQ-a'], policy: 'required' }],
-    formalModel: { functions: { sum: { requirements: ['REQ-a'] } } },
-    policyReview,
+const total = { modelId: 'MODEL-order', functionId: 'total' };
+const sum = { ...total, functionId: 'sum' };
+const tax = { ...total, functionId: 'tax' };
+const transferIssues = [{ code: 'policy_mapping_invalid', id: 'MODEL-order/total' }];
+
+function transfer(to: (typeof total)[]) {
+  return { ...downgrade, mappings: [{ from: total, to }] };
+}
+
+function approvedTransfer(to: (typeof total)[]) {
+  const input = withFeature(narrowed, {
+    formalTargets: to.map(target => ({ ...target, requirements: ['REQ-a'], policy: 'required' })),
+    formalModel: { functions: Object.fromEntries(to.map(t => [t.functionId, { requirements: ['REQ-a'] }])) },
+    policyReview: transfer(to),
   });
-  const plan = approval(renamed, 'gate1', 2);
-  const planned = { ...renamed, decisions: [first, plan] };
+  const plan = approval(input, 'gate1', 2);
+  expect(both(input, plan).validity).toBe('valid');
+  return { ...input, decisions: [first, plan] as const };
+}
+
+const transfers = [
+  { kind: 'rename', targets: [sum], incomplete: transfer([]) },
+  { kind: 'split', targets: [sum, tax], incomplete: transfer([sum]) },
+];
+
+test.each(transfers)('rejects an incomplete $kind in a design at or after plan approval', ({ targets, incomplete }) => {
+  const planned = approvedTransfer(targets);
+  for (const time of [2, 3]) {
+    const design = approval(planned, 'gate2', time);
+    const { policyReview, ...omitted } = design;
+    expect(policyReview).toStrictEqual(transfer(targets));
+    for (const record of [design, parsed(omitted)]) {
+      expect(both(planned, record).validity).toBe('valid');
+    }
+    const wrong = parsed({ ...design, policyReview: incomplete });
+    const result = both(planned, wrong);
+    expect(result.issues).toStrictEqual(transferIssues);
+    expect(result.validity).toBe('stale');
+    const next = { ...planned, decisions: [...planned.decisions, wrong] };
+    expect(reviewedPaths(next, 'gate2').matches).toStrictEqual(allFiles);
+    const candidate = approval(next, 'gate2', 4);
+    const files = narrowed.watch.files.map(f => f.path === 'src/b.ts' ? edited(f) : f);
+    const changed = { ...next, watch: { ...next.watch, files } };
+    expect(both(changed, candidate).monitoring).toStrictEqual({ comparison: 'drift', definition: 'unchanged' });
+  }
+});
+
+test.each(transfers)('rejects an incomplete $kind on an otherwise unchanged plan', ({ targets, incomplete }) => {
+  const next = withFeature(approvedTransfer(targets), { policyReview: incomplete });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    expect(evaluateGatePlan({ ...next, gate, nowMs: now }).issues).toStrictEqual(transferIssues);
+    expect(reviewGate(next, now, gate).issues).toStrictEqual(transferIssues);
+    const result = both(next, approval(next, gate, 3));
+    expect(result.issues).toStrictEqual(transferIssues);
+    expect(result.validity).toBe('stale');
+  }
+});
+
+test('checks a design mapping against the recorded targets without accepting an invalid prerequisite', () => {
+  const planned = approvedTransfer([sum]);
+  const plan = planned.decisions[1];
   const design = approval(planned, 'gate2', 3);
   expect(both(planned, design).validity).toBe('valid');
-  const invalid = { ...renamed, decisions: [first, unsupportedProjectVersion(plan)] };
+  const invalid = { ...planned, decisions: [first, unsupportedProjectVersion(plan)] };
   const result = both(invalid, design);
   expect(result.validity).toBe('stale');
   expect(result.issues).toStrictEqual([{ code: 'prerequisite_changed' }]);
   expect(reviewedPaths({ ...invalid, decisions: [...invalid.decisions, design] }, 'gate2').matches).toStrictEqual(allFiles);
-  const wrong = parsed({ ...design, policyReview: { ...downgrade, mappings: [{ from, to: [from] }] } });
+  const wrong = parsed({ ...design, policyReview: transfer([total]) });
   expect(both(invalid, wrong).issues).toStrictEqual([
     { code: 'policy_mapping_invalid', id: 'MODEL-order/total' }, { code: 'prerequisite_changed' },
   ]);
   const missing = parsed({ ...design, prerequisiteDecisionId: 'GATE1-missing' });
-  const unresolved = both(invalid, missing).issues;
-  expect(unresolved).toContainEqual({ code: 'undefined_reference', id: 'GATE1-missing' });
-  expect(unresolved).toContainEqual({ code: 'policy_review_required', id: plan.id });
+  expect(both(invalid, missing).issues).toStrictEqual([
+    { code: 'policy_review_required', id: plan.id }, ...transferIssues,
+    { code: 'undefined_reference', id: 'GATE1-missing' }, { code: 'prerequisite_changed' },
+  ]);
 });
 
 test('keeps a recovered undeclared charter decisive when a declared charter changes', () => {

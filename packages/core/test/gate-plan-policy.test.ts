@@ -298,6 +298,21 @@ describe('policy review against the previous plan approval', () => {
       .toStrictEqual([invalid]);
   });
 
+  test('checks each cited scope for a declared transfer but preserves an actual deletion', () => {
+    const other = { ...target, ...tax };
+    const expanded = { ...decision('gate1', 2), formalTargets: [target, other] };
+    const removal = { ...policyReview, previousDecisionId: expanded.id, mappings: [{ from: key, to: [] }] };
+    const accepted = { ...decision('gate1', 3), formalTargets: [other], policyReview: removal };
+    const history = [...decisionHistory, expanded, accepted];
+    expect(assess(history, { ...removal, reason: '再評価' }, [other])).toStrictEqual([]);
+    const cited = { ...removal, additionalDecisionIds: [approval.id] };
+    expect(assess(history, cited, [other])).toStrictEqual([invalid]);
+    expect(assess(history, { ...policyReview, additionalDecisionIds: [expanded.id], mappings: removal.mappings }, [other]))
+      .toStrictEqual([invalid]);
+    expect(assess(history, { ...cited, mappings: [{ from: key, to: [tax] }] }, [other])).toStrictEqual([]);
+    expect(assess(history, { ...cited, mappings: [] }, [other])).toStrictEqual([]);
+  });
+
   test('carries forward only an identical accepted review whose extra mapping came from a tied approval', () => {
     const other = { ...target, ...tax };
     const peer = { ...decision('gate1', 1), formalTargets: [other] };
