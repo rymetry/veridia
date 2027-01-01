@@ -65,7 +65,10 @@ test.each(['gate2', 'gate1+2'] as const)('does not infer an empty design or proo
     [questionPath]: JSON.stringify(question),
     [waiverPath]: JSON.stringify({ ...waiver, scope: 'design' }),
   });
-  const result = await review(gate, Date.parse(waiver.revisitAt));
+  const request = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate, featureId: plan.featureId });
+  expect(request.snapshot).toBeUndefined();
+  expect(request).toMatchObject({ partial: { plan: formal.plan } });
+  const result = calculateReview(request, Date.parse(waiver.revisitAt));
   expect(result.diagnostics).toMatchObject([{ pointer: '/defeaters', path: featurePath }]);
   expect(result.plan).toStrictEqual(formal.plan);
   expect(result.questions).toStrictEqual([{ ...question, path: questionPath, answerHash: answerHash(question) }]);
@@ -192,6 +195,9 @@ test('a pure plan reassessment checks both document sets and the audit from the 
   const invalid = { ...joint, audit: { ...audit(joint.inputHashes), iterationCount: -1 } };
   const result = calculateReview({ ...request, snapshot: { ...complete, decisions: [invalid] } }, now);
   expect(result.previous?.gate1).toMatchObject({ validity: 'stale', issues: [{ code: 'audit_invalid' }] });
+  const unknown = { ...joint, inputHashes: { ...joint.inputHashes, 'unknown.yaml': hash('旧版') } };
+  expect(calculateReview({ ...request, snapshot: { ...complete, decisions: [unknown] } }, now).previous?.gate1)
+    .toMatchObject({ validity: 'stale', issues: [{ code: 'inputs_changed' }] });
 });
 
 test.each([questionPath, waiverPath])('confirms a change of owner or scope at %s without an explicit decision reference', async path => {

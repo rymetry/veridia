@@ -678,19 +678,80 @@ test('keeps Git’s spelling of a compatibility ideograph before and after stagi
   expect((await review(cwd, env)).watch).toStrictEqual(after.watch);
 });
 
-test('keeps a new non-ASCII spelling that Git treats as untracked despite ignorecase', async () => {
+test.each(['src/ö.ts', 'src/Ö.ts', 'src/*.ts'])('checks both Git names of an aliased file for %s', async pattern => {
   const path = 'src/ö.ts';
-  const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature([path]), 'src/Ö.ts': 'one' });
+  const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature([pattern]), 'src/Ö.ts': 'one' });
   init();
   git('config', 'core.ignorecase', 'true');
   commit();
   await rename(join(cwd, 'src/Ö.ts'), join(cwd, 'src/tmp'));
   await rename(join(cwd, 'src/tmp'), join(cwd, path));
   expect(git('ls-files', '--others', '-z', '--', 'src').toString()).toBe(path + '\0');
+  const alias = existsSync(join(cwd, 'src/Ö.ts'));
+  if (pattern === 'src/*.ts') await put(cwd, { '.gitignore': path + '\n' });
+  const ambiguous = await review(cwd, env);
+  if (alias) {
+    expect(ambiguous.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(ambiguous).not.toHaveProperty('reviewHash');
+  } else {
+    expect(ambiguous.watch).toMatchObject({ matches: pattern === path ? [path] : [] });
+    issued(ambiguous);
+  }
+  git('rm', '--cached', '--', 'src/Ö.ts');
+  git('add', '-f', '--', path);
+  await put(cwd, { [featurePath]: feature([path]) });
   const before = await review(cwd, env);
   expect(before.watch).toMatchObject({ matches: [path] });
   await put(cwd, { [path]: 'edited' });
   expect(issued(await review(cwd, env))).not.toBe(issued(before));
+});
+
+test('an alias outside the watched paths does not block a review or mask a nested qa directory', async () => {
+  const { cwd, env, git, init, commit } = await workspace({
+    [featurePath]: feature(['src/qa/**', 'src/.veridia/**']),
+    'src/Ö.ts': 'one', 'src/qa/a.ts': 'code', 'src/.veridia/b.ts': 'more',
+  });
+  init();
+  git('config', 'core.ignorecase', 'true');
+  commit();
+  await rename(join(cwd, 'src/Ö.ts'), join(cwd, 'src/tmp'));
+  await rename(join(cwd, 'src/tmp'), join(cwd, 'src/ö.ts'));
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ matches: ['src/.veridia/b.ts', 'src/qa/a.ts'] });
+  issued(result);
+});
+
+test('does not lose the old scope across an aliased workspace rename', async () => {
+  const { cwd, env, git, root } = await workspace({
+    [featurePath]: feature(['src/old.ts']), 'src/old.ts': 'before',
+  }, 'repo/Ö/app');
+  const repo = join(root, 'repo');
+  git('init', '-q', '--template=', repo);
+  const parent = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=test',
+    '-c', 'user.email=test@example.invalid', ...args], { env });
+  parent('config', 'core.ignorecase', 'true');
+  parent('add', '--all');
+  parent('commit', '-qm', 'initial');
+  await rename(join(repo, 'Ö'), join(repo, 'tmp'));
+  await rename(join(repo, 'tmp'), join(repo, 'ö'));
+  const app = join(repo, 'ö/app');
+  const alias = existsSync(cwd);
+  await put(app, { [featurePath]: feature(['src/new.ts']) });
+  const unresolved = await review(app, env);
+  if (alias) {
+    expect(unresolved).not.toHaveProperty('reviewHash');
+    expect(unresolved.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  } else {
+    expect(unresolved.watch).toMatchObject({ ok: true, matches: [] });
+    issued(unresolved);
+  }
+  parent('rm', '-r', '--cached', '--', 'Ö');
+  parent('add', '--', 'ö');
+  const staged = await review(app, env);
+  const old = alias ? ['src/old.ts'] : [];
+  expect(staged.watch).toMatchObject({ ok: true, baseline: { previousPaths: old }, matches: old });
+  await put(app, { 'src/old.ts': 'changed' });
+  expect(issued(await review(app, env)) !== issued(staged)).toBe(alias);
 });
 
 test('matches a case-only rename against the tracked name before applying a literal glob', async () => {

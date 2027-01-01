@@ -202,10 +202,10 @@ test('leaves multiple index stages unresolved and keeps code out of an unknown e
   expect(uncertain.commands.flat()).not.toContain('check-attr');
 });
 
-test.each([['false', ':(top,literal)'], ['true', ':(top,literal,icase)']])(
-  'uses the configured path comparison for an index lookup (%s)', async (value, magic) => {
+test.each(['false', 'true'])(
+  'checks sibling prefixes before narrowing the index to the workspace (%s)', async value => {
     const { commands, result } = await probe({
-      '--stage': [0, 'H 100644 ' + id + ' 0\tApp/' + path + '\0'],
+      '--stage': [0, 'H 100644 ' + id + ' 0\tApp/' + path + '\0S 100644 ' + id + ' 0\tOther/src/skip.ts\0'],
       'ls-files': [0, '0 lf \tApp/' + path + '\0'],
       HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], 'core.ignorecase': [0, value + '\n'],
     });
@@ -213,7 +213,7 @@ test.each([['false', ':(top,literal)'], ['true', ':(top,literal,icase)']])(
     expect(commands.find(args => args.includes('core.ignorecase'))?.slice(-3)).toStrictEqual([
       'config', '--type=bool', 'core.ignorecase',
     ]);
-    expect(commands.find(args => args.includes('--stage'))?.at(-1)).toBe(magic + 'App/');
+    expect(commands.find(args => args.includes('--stage'))?.at(-1)).toBe(':(top,glob)*/**');
     expect(commands.findLast(args => args.includes('ls-files'))?.at(-1)).toBe(':(top,literal)App/' + path);
   },
 );
@@ -250,7 +250,7 @@ test.each<[string, Record<string, Answer>]>([
   }],
   ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }],
   ['index failure', { '--stage': [128, ''] }],
-  ['wrong prefix', { HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'] }],
+  ['wrong depth', { HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'] }],
   ['missing mode', { '--stage': [0, 'H\t' + path + '\0'] }],
   ['missing tag', { '--stage': [0, ' 100644 ' + id + ' 0\t' + path + '\0'] }],
   ['missing path', { '--stage': [0, 'H 100644 ' + id + ' 0\t\0'] }],
@@ -361,11 +361,16 @@ test('reports that the QA checkout cannot be verified if Git cannot read its ind
 
 test('preserves embedded tabs and distinguishes absent metadata from a zero-length checkout', async () => {
   const sparse = 'S 100644 ' + id + ' 0\tsrc/not\tpresent.ts\0';
-  const files = { 'qa/features/order.yaml': featureText.replace('src/**', 'src/*.ts') };
+  const files = { 'qa/features/order.yaml': featureText.replace('src/**', 'src/notpresent.ts') };
   const { result } = await probe({ HEAD: [1, ''], '--stage': [0, sparse] }, false, files);
-  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
-  expect(result).not.toHaveProperty('reviewHash');
-  const cut = await probe({ HEAD: [1, ''], '--stage': [0, sparse.replace('\tpresent.ts', '')] }, false, files);
+  expect(result.watch).toMatchObject({ ok: true, matches: [] });
+  const joined = await probe({ HEAD: [1, ''], '--stage': [0, sparse.replace('\tpresent.ts', 'present.ts')] }, false, files);
+  expect(joined.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  const extension = { 'qa/features/order.yaml': featureText.replace('src/**', 'src/*.ts') };
+  const complete = await probe({ HEAD: [1, ''], '--stage': [0, sparse] }, false, extension);
+  expect(complete.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(complete.result).not.toHaveProperty('reviewHash');
+  const cut = await probe({ HEAD: [1, ''], '--stage': [0, sparse.replace('\tpresent.ts', '')] }, false, extension);
   expect(cut.result.watch).toMatchObject({ ok: true, matches: [] });
 });
 

@@ -122,9 +122,12 @@ test('keeps code and design questions out of Gate 1 and rejects incomplete plan 
   const request = { cwd, env: {}, gate: 'gate1', featureId: plan.featureId } as const;
   const input = await readReviewInput(reader, request);
   expect(input.snapshot?.watch).toStrictEqual({ environment: { kind: 'unknown' }, files: 'unavailable' });
+  expect(input).toMatchObject({ unparsedPaths: [] });
   expect(calculateReview(input, now).questions).toStrictEqual([answer]);
   await put(cwd, { [questionPath]: JSON.stringify({ ...question, answer: '' }) });
-  const failed = calculateReview(await readReviewInput(reader, request), now);
+  const invalid = await readReviewInput(reader, request);
+  expect(invalid).toMatchObject({ unparsedPaths: [questionPath] });
+  const failed = calculateReview(invalid, now);
   expect(failed.diagnostics).toMatchObject([{ path: questionPath, pointer: '/answer', line: 1 }]);
   expect(failed).not.toHaveProperty('reviewHash');
 });
