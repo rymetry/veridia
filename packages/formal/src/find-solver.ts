@@ -1,4 +1,5 @@
 import { resolveSolver, type SolverConfig } from './resolve-solver.ts';
+import { releaseOf } from './smt-protocol.ts';
 import { PINNED_Z3_SOLVER_VERSION } from './solver-archives.ts';
 import type { SolverCandidateInfo } from './types.ts';
 
@@ -26,8 +27,7 @@ export async function findSolver<T extends RunResult>(
   if (!found.ok || found.solver?.source !== 'path') return found;
   const answer = await run(found.solver);
   const { stage, source, location, version } = answer.solver;
-  // 版の後ろにビルド情報が付くことがある。
-  const release = version === null ? null : /^\d+\.\d+\.\d+/.exec(version)?.[0] ?? JSON.stringify(version);
+  const release = version === null ? null : releaseOf(version) ?? JSON.stringify(version);
   if (release === null || release === PINNED_Z3_SOLVER_VERSION) return { ...found, answer };
 
   const next = await resolveSolver(cwd, { ...config, directories: [] });
