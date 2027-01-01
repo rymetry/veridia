@@ -266,3 +266,43 @@ test.each([
     else expect.soft(result, phase).toStrictEqual(before);
   }
 });
+
+test('uses the watched Git name after renaming both hard links', async () => {
+  const { root, review, watch } = await workspace();
+  await watch(keep);
+  await link(join(root, keep), join(root, 'src/Straße.ts'));
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'linked sources');
+  const aliased = existsSync(join(root, 'src/Straẞe.ts'));
+  for (const [from, to] of [['Straße.ts', 'Straẞe.ts'], ['keep.ts', 'Keep.ts']] as const) {
+    await rename(join(root, 'src', from), join(root, 'temp'));
+    await rename(join(root, 'temp'), join(root, 'src', to));
+  }
+  for (const phase of ['unstaged', 'staged', 'committed']) {
+    if (phase === 'staged') git(root, 'add', '--all');
+    if (phase === 'committed') git(root, 'commit', '--allow-empty', '-qm', phase);
+    const result = await review();
+    if (aliased) unavailable(result);
+    else available(result);
+  }
+});
+
+test('counts only non-ignored or tracked candidates of an unrelated hard link', async () => {
+  const { root, review, watch } = await workspace();
+  git(root, 'config', 'core.ignorecase', 'false');
+  await watch('src/*.ts');
+  await put(root, { 'src/Other.txt': 'linked', '.gitignore': '/src/ignored.ts\n' });
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'other source');
+  const aliased = existsSync(join(root, 'src/other.txt'));
+  await rename(join(root, 'src/Other.txt'), join(root, 'temp'));
+  await rename(join(root, 'temp'), join(root, 'src/other.txt'));
+  const before = await review();
+  available(before);
+  await link(join(root, 'src/other.txt'), join(root, 'src/ignored.ts'));
+  expect.soft(await review()).toStrictEqual(before);
+  git(root, 'add', '-f', '--', 'src/ignored.ts');
+  const tracked = await review();
+  if (aliased) unavailable(tracked);
+  else available(tracked, ['src/ignored.ts', keep]);
+});
