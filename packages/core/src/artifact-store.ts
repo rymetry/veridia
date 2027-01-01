@@ -535,15 +535,31 @@ export async function inspectWorkspaceSolverPaths(
 
 export async function readCodeFiles(
   cwd: string, matches: (path: string, prefix: boolean) => boolean,
-  tracked: (path: string) => { path: string; directory: boolean } | undefined,
+  tracked: ReadonlyMap<string, { path: string; directory: boolean }>,
   ignored: (path: string) => Promise<boolean | undefined>,
+  key: (path: string) => string = path => path,
   spelling: (path: string) => string | Promise<string | undefined> = path => path,
 ) {
   const root = await nodeFileOps.resolve(cwd);
   const files = [];
   const directories = [{ disk: '', canonical: '' }];
+  const children = Map.groupBy(tracked.values(), ({ path }) => path.slice(0, path.lastIndexOf('/') + 1));
   for (const directory of directories) {
-    for (const name of await nodeFileOps.names(join(root, directory.disk))) {
+    const folder = join(root, directory.disk);
+    const names = new Set(await nodeFileOps.names(folder));
+    // Git が別名を未追跡としても、旧名で同じ実体を更新できる場合がある。
+    // 追跡名で開ける実体だけを確認し、実際の削除や別々のファイルと区別する。
+    for (const { path } of children.get(directory.canonical) ?? []) {
+      const base = posix.basename(path);
+      if (names.has(base)) continue;
+      const actual = await nodeFileOps.actualName(join(folder, base));
+      if (!actual) continue;
+      const other = await spelling(directory.disk + actual);
+      if (!other) return;
+      const addition = directory.canonical + posix.basename(other);
+      if (tracked.get(key(other))?.path !== path && (matches(path, true) || matches(addition, true))) return;
+    }
+    for (const name of names) {
       const disk = directory.disk + name;
       if (name.toLowerCase() === '.git') continue;
       // 同じ実体の別表記だけを除く。大小文字を区別する場所の QA/ はコードになり得る。
@@ -554,7 +570,7 @@ export async function readCodeFiles(
       }
       const gitPath = await spelling(disk);
       if (!gitPath) return;
-      const indexed = tracked(gitPath);
+      const indexed = tracked.get(key(gitPath));
       const addition = directory.canonical + posix.basename(gitPath);
       if (!matches(indexed?.path ?? addition, true) && !matches(addition, true)) continue;
       const absolute = join(root, disk);

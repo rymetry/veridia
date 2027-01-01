@@ -32,14 +32,23 @@ async function treeEntries(git: Git, tree: string) {
   return entries;
 }
 
-async function fromHead(git: Git, head: string, prefix: string, featureId: string, key: PathKey): Promise<PreviousPaths> {
+type Workspace = { prefix: string; isWorkspace(path: string): Promise<boolean> };
+
+async function fromHead(git: Git, head: string, workspace: Workspace, featureId: string, key: PathKey): Promise<PreviousPaths> {
   const { directory, pattern } = TIER1_DIRECTORIES[0];
   let tree = head;
   // Git のパス指定は大文字小文字だけの改名を追わない。各階層で旧名を特定してから子を読む。
-  for (const name of (prefix + directory).split('/')) {
+  const parents = workspace.prefix.split('/').slice(0, -1);
+  for (const [depth, name] of [...parents, ...directory.split('/')].entries()) {
     const entries = await treeEntries(git, tree);
     if (!entries) return 'unknown';
-    const matches = entries.filter(entry => key(entry.name) === key(name));
+    const matches = [];
+    for (const entry of entries) {
+      if (key(entry.name) === key(name) ||
+          (depth < parents.length && await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
+        matches.push(entry);
+      }
+    }
     const [match] = matches;
     if (!match) return 'new';
     if (matches.length > 1 || match.type !== 'tree') return 'unknown';
@@ -79,10 +88,11 @@ async function locate(cwd: string, git: Git) {
   if (location?.code !== 0) return;
   const [inside, root, prefix, end] = location.output.toString().split('\n');
   if (inside !== 'true' || !root || (marker && relative(dirname(marker), root)) || end !== '') return;
-  return { prefix: prefix! };
+  const top = '../'.repeat(prefix!.split('/').length - 1);
+  return { prefix: prefix!, isWorkspace: (path: string) => reader.isWorkspace(top + path) };
 }
 
-async function readIndex(git: Git, prefix: string): Promise<Index | undefined> {
+async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<Index | undefined> {
   async function enabled(name: string) {
     const config = await git(['config', '--type=bool', name]);
     if (config?.code === 1) return false;
@@ -101,24 +111,34 @@ async function readIndex(git: Git, prefix: string): Promise<Index | undefined> {
   }
   // Git の icase は Ö と ö など、ASCII 外の大小文字を同一視しない。
   const key = (path: string) => fold ? path.replace(/[A-Z]/g, letter => letter.toLowerCase()) : path;
-  const magic = fold ? ':(top,literal,icase)' : ':(top,literal)';
-  const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', magic + prefix]);
+  // listRecorded と同じく同じ深さの候補から選ぶ。Git の icase では拾えない別名を見落とさない。
+  const depth = prefix.split('/').length - 1;
+  const pattern = depth ? ':(top,glob)' + '*/'.repeat(depth) + '**' : ':(top,literal)';
+  const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', pattern]);
   if (result?.code !== 0) return;
   const rows = result.output.toString().split('\0');
   if (rows.pop() !== '') return;
   const entries = new Map<string, Tracked>();
+  const siblings = new Set<string>();
   for (const row of rows) {
     const [metadata, ...parts] = row.split('\t');
     const fullPath = parts.join('\t');
     const [tag, mode, , stage] = metadata!.split(' ');
-    if (!tag || !mode || !fullPath || !key(fullPath).startsWith(key(prefix))) return;
+    if (!tag || !mode || !fullPath) return;
+    if (!key(fullPath).startsWith(key(prefix))) {
+      const parts = fullPath.split('/');
+      if (parts.length <= depth) return;
+      siblings.add(parts.slice(0, depth).join('/'));
+      continue;
+    }
     const unmerged = stage !== '0' || tag === 'M';
     entries.set(fullPath, { tag, mode, fullPath, path: fullPath.slice(prefix.length), unmerged });
   }
+  for (const other of siblings) if (await isWorkspace(other)) return;
   return { prefix, entries: [...entries.values()], key, spelling };
 }
 
-async function environment(git: Git, prefix: string, featureId: string, confirmed: boolean, key: PathKey): Promise<WatchEnvironment> {
+async function environment(git: Git, workspace: Workspace, featureId: string, confirmed: boolean, key: PathKey): Promise<WatchEnvironment> {
   const unknown = { kind: 'unknown' } as const;
   const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (head?.code === 1) {
@@ -131,7 +151,7 @@ async function environment(git: Git, prefix: string, featureId: string, confirme
   }
   const id = head?.output.toString().trimEnd();
   if (head?.code !== 0 || !id || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) return unknown;
-  const previousPaths = confirmed ? 'unknown' : await fromHead(git, id, prefix, featureId, key);
+  const previousPaths = confirmed ? 'unknown' : await fromHead(git, id, workspace, featureId, key);
   return { kind: 'git', source: 'HEAD', previousPaths };
 }
 
@@ -216,7 +236,7 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
     if (answer?.code === 0) return true;
     if (answer?.code === 1) return false;
   }
-  const files = await readCodeFiles(cwd, matches, disk => index && names.get(index.key(disk)), ignored, index?.spelling);
+  const files = await readCodeFiles(cwd, matches, names, ignored, index?.key, index?.spelling);
   if (!files) return 'unavailable';
   for (const { path } of files) required.delete(path);
   if (required.size) return 'unavailable';
@@ -246,7 +266,7 @@ export async function readReviewWorkspace(
     if (!result?.stderr?.length) return result;
   };
   const location = await locate(cwd, git).catch(() => undefined);
-  const index = location && location !== 'non_git' ? await readIndex(git, location.prefix) : undefined;
+  const index = location && location !== 'non_git' ? await readIndex(git, location) : undefined;
   if (index) {
     const present = new Set(files.map(file => file.path));
     for (const { tag, path, unmerged } of index.entries) {
@@ -269,7 +289,7 @@ export async function readReviewWorkspace(
     const { featureId, watchPaths } = input.feature.plan;
     const confirmed = prior.watch !== 'unrecoverable' && prior.watch.confirmed;
     const place = location === 'non_git' ? { kind: 'non_git' } as const
-      : await environment(git, location.prefix, featureId, confirmed, index?.key ?? (name => name)).catch(() => unknown);
+      : await environment(git, location, featureId, confirmed, index?.key ?? (name => name)).catch(() => unknown);
     const watch: WatchSnapshot = { environment: place, files: 'unavailable' };
     const scope = previousScope(watch, prior.watch);
     if (place.kind === 'unknown' || (location !== 'non_git' && !index)) return { watch };

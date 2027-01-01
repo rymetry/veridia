@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput } from '../src/index.ts';
+import { nodeFileOps } from '../src/file-ops.ts';
 import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
 import { workspaceWith } from './workspace.ts';
@@ -305,6 +306,11 @@ test('checks sparse files only in the requested scope and never uses a QA entry 
 });
 
 test('keeps distinct tracked spellings separate when core.ignorecase is off', async () => {
+  // 大小文字を区別する環境で旧名だけが削除された状態を再現する。
+  const actualName = nodeFileOps.actualName;
+  const lookup = vi.spyOn(nodeFileOps, 'actualName').mockImplementation(async name =>
+    name.endsWith('NEW.ts') ? undefined : actualName(name));
+  onTestFinished(() => { lookup.mockRestore(); });
   const entries = ['src/NEW.ts', path].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
   const { result, commands } = await probe({ '--stage': [0, entries], 'core.ignorecase': [0, 'false\n'] });
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
@@ -315,6 +321,19 @@ test('keeps distinct tracked spellings separate when core.ignorecase is off', as
     'ls-files', '--full-name', '-z', '--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)', '--', ':(top,literal)' + path,
   ]);
   expect(commands.flat()).not.toContain('check-ignore');
+});
+
+test('does not guess the Git name of a differently spelled tracked file', async () => {
+  const actualName = nodeFileOps.actualName;
+  const lookup = vi.spyOn(nodeFileOps, 'actualName').mockImplementation(async name =>
+    name.endsWith('café.ts') ? 'cafe\u0301.ts' : actualName(name));
+  onTestFinished(() => { lookup.mockRestore(); });
+  const { result, commands } = await probe({
+    '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/café.ts\0'],
+    'core.precomposeunicode': [0, 'true\n'], 'check-attr': [128, ''],
+  }, false, { 'src/note.md': 'note' });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(commands.flat()).not.toContain('hash-object');
 });
 
 test('asks Git to check the literal disk path for each untracked component', async () => {

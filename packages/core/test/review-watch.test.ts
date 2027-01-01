@@ -713,12 +713,37 @@ test('an alias outside the watched paths does not block a review or mask a neste
   });
   init();
   git('config', 'core.ignorecase', 'true');
+  await symlink(join(cwd, 'src/qa/a.ts'), join(cwd, 'src/qa/notes.md'), 'file');
+  await put(cwd, { [featurePath]: feature(['src/qa/*.ts', 'src/.veridia/**']) });
   commit();
   await rename(join(cwd, 'src/Ö.ts'), join(cwd, 'src/tmp'));
   await rename(join(cwd, 'src/tmp'), join(cwd, 'src/ö.ts'));
   const result = await review(cwd, env);
   expect(result.watch).toMatchObject({ matches: ['src/.veridia/b.ts', 'src/qa/a.ts'] });
   issued(result);
+});
+
+test('checks directory aliases above a literal watched file on either side of a rename', async () => {
+  const { cwd, env, git, init, commit } = await workspace({
+    [featurePath]: feature(['lib/**']), 'Ö/f.ts': 'one',
+  });
+  init();
+  git('config', 'core.ignorecase', 'true');
+  commit();
+  await rename(join(cwd, 'Ö'), join(cwd, 'tmp'));
+  await rename(join(cwd, 'tmp'), join(cwd, 'ö'));
+  const alias = existsSync(join(cwd, 'Ö'));
+  for (const path of ['Ö/f.ts', 'ö/f.ts']) {
+    await put(cwd, { [featurePath]: feature([path]) });
+    const result = await review(cwd, env);
+    if (alias) {
+      expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+      expect(result).not.toHaveProperty('reviewHash');
+    } else {
+      expect(result.watch).toMatchObject({ matches: path === 'ö/f.ts' ? [path] : [] });
+      issued(result);
+    }
+  }
 });
 
 test('does not lose the old scope across an aliased workspace rename', async () => {
