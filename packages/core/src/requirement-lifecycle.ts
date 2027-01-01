@@ -191,7 +191,7 @@ export function checkFeatureReferences(
 
 export function decisionReferenceChecker(
   { plan, design, questions, incompleteness, charters }: FeatureInputs,
-  drafts: readonly Pick<QuestionRecord, 'id' | 'feature'>[] = [], unidentified: ReadonlySet<string> = new Set(),
+  drafts: readonly Pick<QuestionRecord, 'id' | 'feature'>[] = [], categoriesWithUnknownOwners: ReadonlySet<string> = new Set(),
 ) {
   // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
   const foreignSessions = new Map<string, string | null>();
@@ -234,8 +234,7 @@ export function decisionReferenceChecker(
         else if (owner === null) {
           issues.push({ code: 'duplicate_id', id });
           if (kind !== 'defeater') duplicateDocuments.add(key);
-        // 所属も読めない資料が残っていれば、参照先が削除されたとは限らない。
-        } else if (owner ? owner.id !== id : !unidentified.has(field)) issues.push({ code: 'undefined_reference', id });
+        } else if (owner ? owner.id !== id : !categoriesWithUnknownOwners.has(field)) issues.push({ code: 'undefined_reference', id });
         else if (owner && owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
       }
     }

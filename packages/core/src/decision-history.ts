@@ -205,9 +205,9 @@ export function decisionHistory(
 ) {
   const { featureId } = input.plan;
   const { index, resolvePlan } = decisionIndex(records, featureId);
-  const unidentified = new Set(sources?.unparsed?.filter(item => !item.ownerFeatureId).map(item => item.category));
+  const categoriesWithUnknownOwners = new Set(sources?.unparsed?.filter(item => !item.ownerFeatureId).map(item => item.category));
   const { references, duplicates: artifactDuplicates, foreignSessions } =
-    decisionReferenceChecker(input, sources?.draftReferences, unidentified);
+    decisionReferenceChecker(input, sources?.draftReferences, categoriesWithUnknownOwners);
   const consistent = historicalEvidence(input, sources);
   const related = records.filter((record) => record.feature === featureId);
   let gate1: Slot | undefined;

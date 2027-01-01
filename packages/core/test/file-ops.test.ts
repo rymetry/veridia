@@ -149,7 +149,7 @@ describe.skipIf(onWindows)('permissions', () => {
 
 test('recognizes a file through a link and propagates link resolution errors', async ({ skip }) => {
   const root = await workspaceWith({ file: 'contents' });
-  // Windows では、開発者モードか権限がないとファイルへのリンクを作れない。ほかの失敗は見逃さない。
+  // Windows では、開発者モードか権限がないとファイルへのリンクを作れない。
   const failure: unknown = await symlink(join(root, 'file'), join(root, 'alias'), 'file').catch((error: unknown) => error);
   skip(onWindows && failure instanceof Error && 'code' in failure && failure.code === 'EPERM', 'ファイルへのリンクを作る権限がない');
   expect(failure).toBeUndefined();

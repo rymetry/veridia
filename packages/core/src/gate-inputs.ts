@@ -30,7 +30,7 @@ export function filePaths() {
   };
 }
 
-/** 検証済みの資料としては使わず、前回との比較に使える事実だけを残す。 */
+/** 承認の可否と前回の決裁を判定するため、正本として確定できなかった資料の既知の情報を残す。 */
 export interface UnparsedSource {
   /** ディレクトリを指す場合は、配下をすべて含む。 */
   readonly path: string;
@@ -41,14 +41,13 @@ export interface UnparsedSource {
   readonly scope: 'plan' | 'design' | null;
 }
 
-/** path がディレクトリなら、配下の target も含む。 */
 export function covers(path: string, target: string) {
   return (target + '/').startsWith(path + '/');
 }
 
 /** 同じ読み取りから得た生バイトとスキーマ検証済みのプレーンオブジェクト。判定中に値が変わる getter 等は対象外。 */
 export interface GateInputs {
-  /** 設計の編集中に識別できる参照先。履歴の所属確認だけに使い、回答や受容の根拠にはしない。 */
+  /** 検証に失敗した資料でも識別できる参照先。履歴の所属確認だけに使い、回答や受容の根拠にはしない。 */
   readonly draftReferences?: readonly { readonly id: string; readonly feature: string }[];
   readonly unparsed?: readonly UnparsedSource[];
   readonly project: ProjectConfig;

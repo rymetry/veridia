@@ -39,7 +39,6 @@ function review(input: GateSnapshot, gate: GateKind, unparsed: readonly Unread[]
   return calculateReview({ featureId: plan.featureId, gate, diagnostics: [], snapshot: { ...input, unparsed } }, at);
 }
 
-/** 実際の読取経路で作った決裁を、設計レビューで確認する。 */
 async function workspace(files: Files = {}, repository = true) {
   const cwd = await emptyWorkspace();
   onTestFinished(() => rm(cwd, { recursive: true, force: true }));
@@ -247,7 +246,6 @@ test('limits unread sources to the gates and the feature they can affect', () =>
   for (const source of [
     missing('qa/project.yaml', 'project'), missing('qa/features', 'features'), missing(featurePath, 'features'),
     missing('qa/questions', 'questions'), missing(waiverPath, 'incompleteness'), missing('qa/decisions', 'decisions'),
-    // 所属を読めなければ、読めた scope だけで対象外とは判断しない。
     { ...missing(questionPath, 'questions'), scope: 'design' as const },
   ]) {
     unknown(review(approved, 'gate2', [source]));
@@ -273,14 +271,12 @@ test('treats unread records as neither deleted nor undefined references', () => 
     const unread = [missing('qa/questions', 'questions'), missing(waiverPath, 'incompleteness')];
     for (const requested of ['gate1', 'gate1+2'] as const) {
       expect(review(without, requested, unread).previous?.gate1).toMatchObject(unverified);
-      // 片方を読み取れた範囲で確認できた削除は、もう片方が未読でも変わらない。
       expect(review(without, requested, unread.slice(0, 1)).previous?.gate1).toMatchObject({
         validity: 'stale', issues: [{ code: 'inputs_changed' }, { code: 'undefined_reference', id: waiver.id }],
       });
     }
     const edited = [source(questionPath, { ...question, answer: '変更後の回答' })];
     expect(review({ ...without, questions: edited }, 'gate1', unread).previous?.gate1).toMatchObject(changed);
-    // 同じ名前で始まるだけの場所は、記録したファイルの内容を含まない。
     expect(review(without, 'gate1', [missing('qa/questions/Q-answer', 'questions'), unread[1]!]).previous?.gate1)
       .toMatchObject(changed);
     const rejected = { ...record, outcome: 'rejected' as const };
@@ -334,7 +330,6 @@ test('requires a readable waiver, charter and defeater acceptance before declari
   ] as const) {
     const plans = gate === 'gate2' ? [approval(input, 'gate1', 1)] : [];
     const saved = approval({ ...input, decisions: plans }, gate, 2);
-    // 監査の内容はこの検査の対象外なので、記録時と同じ入力を確認した監査を添える。
     const records = [...plans, { ...saved, audit: audit(saved.inputHashes) }];
     const which = gate === 'gate1' ? 'gate1' : 'gate2';
     const validity = (unparsed: Unread[], full: boolean) =>
@@ -397,7 +392,6 @@ test('distinguishes an unread prerequisite from one superseded by a later plan d
   expect(previous(second, at(2))?.gate2).toMatchObject(superseded);
   expect(previous(second, at(3))?.gate2).toMatchObject(superseded);
   expect(previous(second, rejection('gate1', 3))?.gate2).toMatchObject(superseded);
-  // 前提が残っていれば、その前後の計画決裁との関係は読めた記録から確定する。
   expect(previous(first, second, at(3))?.gate2).toMatchObject(superseded);
   expect(review({ ...snapshot, decisions: [second] }, 'gate2').previous?.gate2).toMatchObject({
     validity: 'stale', issues: [{ code: 'undefined_reference', id: 'GATE1-1' }, { code: 'prerequisite_changed' }],
@@ -429,13 +423,11 @@ test('withholds a policy regression until every decision it depends on has been 
 
   const full = { ...answered, decisions: [initial, lowered, latest] };
   expect(inspect(full, [])).toMatchObject({ validity: 'valid', issues: [] });
-  // 過去の決裁が参照した質問を読めなくても、その決裁が不成立だったとは推測しない。
   expect(inspect({ ...full, questions: [] }, [missing(questionPath, 'questions')])).toMatchObject(unverified);
 
   const partial = { ...answered, decisions: [initial, latest] };
   expect(inspect(partial, [])?.validity).toBe('stale');
   expect(inspect(partial, [missing('qa/decisions/GATE1-2.yaml', 'decisions')])).toMatchObject(unverified);
-  // 決裁をすべて読めていれば、質問が未読でも参照先の欠落は確定する。
   expect(inspect({ ...partial, questions: [] }, [missing(questionPath, 'questions')])).toMatchObject({
     validity: 'stale', issues: expect.arrayContaining([{ code: 'undefined_reference', id: 'GATE1-2' }]),
   });

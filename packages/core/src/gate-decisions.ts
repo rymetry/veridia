@@ -53,7 +53,6 @@ function readGate(input: GateSnapshot) {
 
 type PreparedGate = ReturnType<typeof readGate>;
 
-/** 対象に関係し得る未読の正本。別の機能や、この計画に含まれない資料と読めたものは除く。 */
 export function unreadSources({ feature, unparsed = [] }: GateInputs, gate: GateKind) {
   return unparsed.filter(({ path, category, ownerFeatureId, scope }) => {
     if (ownerFeatureId && ownerFeatureId !== feature.plan.featureId) return false;
@@ -64,8 +63,7 @@ export function unreadSources({ feature, unparsed = [] }: GateInputs, gate: Gate
 
 type Category = UnparsedSource['category'];
 
-/** 資料がないことを根拠にした理由なら、それを読めば打ち消し得る分類を返す。 */
-function resolvedBy({ code, id }: GateIssue): Category | undefined {
+function possibleResolutionSource({ code, id }: GateIssue): Category | undefined {
   if (code === 'policy_review_required' || code === 'policy_mapping_invalid') return 'decisions';
   if (code === 'light_brief_waiver_missing' || code === 'defeater_unresolved') return 'incompleteness';
   if (code !== 'undefined_reference') return;
@@ -168,26 +166,25 @@ export function compareDecisionInputs(
   snapshot: GateSnapshot, gate: GateKind, current: SelectedGateInputs['inputHashes'], decision: DecisionRecord,
 ) {
   const partial = gate === 'gate1' && decision.gate === 'gate1+2';
-  const observed = { ...current };
+  const inputsAssumingUnreadUnchanged = { ...current };
   let complete = !partial;
   for (const { path, sha256, category, ownerFeatureId, scope } of unreadSources(snapshot, gate)) {
     complete = false;
     if (category === 'decisions') continue;
     if (sha256 === undefined) {
-      // 内容が記録時と同じかもしれない資料を、削除や変更とは扱わない。
       for (const [key, digest] of Object.entries(decision.inputHashes)) {
-        if (covers(path, key) && !Object.hasOwn(observed, key)) observed[key] = digest;
+        if (covers(path, key) && !Object.hasOwn(inputsAssumingUnreadUnchanged, key)) inputsAssumingUnreadUnchanged[key] = digest;
       }
       continue;
     }
     const knownAddition = ownerFeatureId && (gate !== 'gate1' || scope === 'plan');
     if (Object.hasOwn(decision.inputHashes, path) || knownAddition) {
-      observed[path] = sha256;
+      inputsAssumingUnreadUnchanged[path] = sha256;
     }
   }
   const changed = partial
-    ? combinedPlanInputsChanged(snapshot, observed, decision.inputHashes)
-    : canonicalJson(decision.inputHashes) !== canonicalJson(observed);
+    ? combinedPlanInputsChanged(snapshot, inputsAssumingUnreadUnchanged, decision.inputHashes)
+    : canonicalJson(decision.inputHashes) !== canonicalJson(inputsAssumingUnreadUnchanged);
   return changed ? 'changed' : complete ? 'match' : 'unverified';
 }
 
@@ -201,7 +198,7 @@ function latest(
   const partial = scope === 'plan' && decision.gate === 'gate1+2';
   const gate = partial ? 'gate1' : decision.gate;
   const unread = unreadCategories(snapshot, gate);
-  const confirmed = (issues: GateIssue[]) => issues.filter(issue => !unread.has(resolvedBy(issue)));
+  const confirmed = (issues: GateIssue[]) => issues.filter(issue => !unread.has(possibleResolutionSource(issue)));
   if (decision.outcome === 'rejected') {
     const issues = confirmed(withReferences([{ code: 'rejected' }, ...prior.duplicates], slot));
     return { validity: 'invalid', decision, issues };
@@ -240,7 +237,6 @@ function prerequisite(plan: GateResult): DecisionRecord | undefined {
   return plan.validity === 'valid' && plan.decision?.gate === 'gate1' ? plan.decision : undefined;
 }
 
-/** 設計承認の前提が未読の決裁にあり、読めた計画決裁より新しい可能性が残るか。 */
 function prerequisiteUnread(snapshot: PreparedGate, plan: Slot | undefined, design: DecisionRecord) {
   return decisionsUnread(snapshot) &&
     !snapshot.decisions.some(({ id }) => id === design.prerequisiteDecisionId) &&
@@ -298,7 +294,6 @@ export function evaluateGateCandidate(
   return candidate.gate === 'gate1' ? result.gate1 : result.gate2;
 }
 
-/** 設計を読めない入力から、計画と決裁履歴だけで確定する結果を返す。design と watch は判定に使わない。 */
 export function reviewPlan(input: GateSnapshot, nowMs: number, gate: GateKind) {
   checkGateTime(nowMs);
   const snapshot = readGate(input);

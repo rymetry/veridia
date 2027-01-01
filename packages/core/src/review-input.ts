@@ -20,8 +20,7 @@ export interface ReviewRequest {
   readonly gate: GateKind;
 }
 
-/** 一覧と Git の診断は、正本として確定できないファイルかディレクトリを指す。 */
-function unreadAt({ path }: Diagnostic) {
+function unreadSourcesAt({ path }: Diagnostic) {
   const sources: UnparsedSource[] = [];
   for (const { category, directory } of [{ category: 'project', directory: PROJECT_FILE }, ...TIER1_DIRECTORIES] as const) {
     const inside = covers(directory, path);
@@ -61,7 +60,7 @@ export async function readReviewInput(
   let designUnread = false;
   const docs: (FileFacts & { ownerLine: number })[] = [];
   const draftReferences: { id: string; feature: string }[] = [];
-  const unparsed = diagnostics.flatMap(unreadAt);
+  const unparsed = diagnostics.flatMap(unreadSourcesAt);
 
   for (const input of files) {
     const { path, category, bytes, sha256 } = input;
@@ -92,7 +91,6 @@ export async function readReviewInput(
       if (parsed.ok) return parsed.value;
       remember(owner, scope);
       if (scoped && owner === featureId) {
-        // 内容が不正でも、ID を読めれば決裁の参照先が削除されたとは扱わない。
         for (const { id } of facts.definitions) draftReferences.push({ id, feature: owner });
         if (planOnly && scope === 'design') return;
       }

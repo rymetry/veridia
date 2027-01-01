@@ -148,7 +148,7 @@ test('stops at an unrelated sibling before examining its inaccessible descendant
   const docs = join(root, 'docs');
   await chmod(docs, 0);
   try {
-    // Windows と root では chmod 0 でも読める。それ以外では、読めない状態を作れたことを確かめる。
+    // Windows と root では chmod 0 でも読める。
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       await expect(lstat(join(docs, 'sub'))).rejects.toMatchObject({ code: 'EACCES' });
     }

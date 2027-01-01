@@ -15,7 +15,6 @@ export function feature(...watchPaths: string[]): string {
   return JSON.stringify({ ...JSON.parse(featureText), watchPaths });
 }
 
-/** root にリポジトリを作り、path をワークスペースにする。 */
 export async function repository(files: Files = {}, path = '.', config: Readonly<Record<string, string>> = {}) {
   const home = await emptyWorkspace();
   onTestFinished(() => rm(home, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }));
@@ -41,13 +40,11 @@ export async function repository(files: Files = {}, path = '.', config: Readonly
   return { home, root, cwd, env, git, commit, read, review };
 }
 
-/** 大小文字だけの改名にも使う。 */
 export async function move(root: string, from: string, to: string) {
   await rename(join(root, from), join(root, 'moving'));
   await rename(join(root, 'moving'), join(root, to));
 }
 
-/** 名前の大小文字を区別しないファイルシステムか。 */
 export const foldsCase = (root: string) => existsSync(join(root, 'QA'));
 
 export function issued(result: ReviewResult, matches?: readonly string[]) {
@@ -62,7 +59,6 @@ export function refused(result: ReviewResult, reason: string) {
   expect(result).not.toHaveProperty('reviewHash');
 }
 
-/** 監視結果が、Git の保存した内容から独立に求めた識別値と一致するか。 */
 export function expectStored(result: ReviewResult, paths: readonly string[], stored: Readonly<Record<string, Uint8Array>>) {
   expect(result.watch).toStrictEqual(reviewWatchPaths({
     environment: { kind: 'git', source: 'HEAD', previousPaths: paths },

@@ -540,19 +540,18 @@ export async function isWorkspaceDirectory(root: string, path: string, prefix: s
     const expected = join(current, parents[depth]!);
     current = join(current, name);
     // 実ワークスペースの祖先と異なる時点で、兄弟の子やリンク先を開かない。
-    const id = await entryIdentity(current);
-    if (!id || id !== await entryIdentity(expected)) return false;
+    if (!await isSameEntry(current, expected)) return false;
   }
   return true;
 }
 
-/** リンクをたどらずに種類を調べる。 */
 export function entryKind(path: string) {
   return nodeFileOps.kind(path);
 }
 
 export async function isSameEntry(one: string, other: string) {
-  return await entryIdentity(one) === await entryIdentity(other);
+  const id = await entryIdentity(one);
+  return !!id && id === await entryIdentity(other);
 }
 
 export type TrackedName = { path: string; directory: boolean };
@@ -570,9 +569,8 @@ async function namesByIdentity(folder: string, entries: Iterable<CodeEntry>) {
   return Map.groupBy(names, ({ id }) => id);
 }
 
-type LocatedName = { child: TrackedName; same: boolean; entries: CodeEntry[] };
+type LocatedName = { child: TrackedName; sameGitName: boolean; entries: CodeEntry[] };
 
-/** 追跡名ごとに同じ実体の項目を返す。same は、Git も同じ名前とみなす項目が見つかったか。 */
 async function locateNames(
   folder: string, entries: ReadonlyMap<string, CodeEntry>, children: readonly TrackedName[],
   matches: (path: string, prefix: boolean) => boolean, key: (path: string) => string,
@@ -584,11 +582,10 @@ async function locateNames(
     const sameName = (entry: CodeEntry) => key(posix.basename(entry.gitPath)) === key(base);
     const direct = entries.get(base);
     if (direct && sameName(direct)) {
-      located.push({ child, same: true, entries: [direct] });
+      located.push({ child, sameGitName: true, entries: [direct] });
       continue;
     }
     const id = await entryIdentity(join(folder, base));
-    // 取り出せない名前の監視対象を、削除されたものとして扱わない。
     if (id === null && matches(child.path, child.directory)) return;
     if (!id) continue;
     siblings ??= await namesByIdentity(folder, entries.values());
@@ -596,8 +593,8 @@ async function locateNames(
     if (!candidates) return;
     // 同じ inode を持つハードリンクは、Git が元の追跡名と同一視する表記で区別する。
     const originals = candidates.filter(sameName);
-    const same = originals.length > 0;
-    located.push({ child, same, entries: same ? originals : candidates });
+    const sameGitName = originals.length > 0;
+    located.push({ child, sameGitName, entries: sameGitName ? originals : candidates });
   }
   return located;
 }
@@ -606,10 +603,9 @@ function byParent(names: Iterable<TrackedName>) {
   return Map.groupBy(names, ({ path }) => path.slice(0, path.lastIndexOf('/') + 1));
 }
 
-/** former は、改名前の親の下で追跡されている名前。実体の照合だけに使い、収集したファイルの名前には使わない。 */
 export async function readCodeFiles(
   cwd: string, matches: (path: string, prefix: boolean) => boolean,
-  tracked: ReadonlyMap<string, TrackedName>, former: Iterable<TrackedName>,
+  tracked: ReadonlyMap<string, TrackedName>, trackedUnderAliases: Iterable<TrackedName>,
   ignored: (path: string) => Promise<boolean | undefined>,
   key: (path: string) => string = path => path,
   spelling: (path: string) => string | Promise<string | undefined> = path => path,
@@ -618,7 +614,7 @@ export async function readCodeFiles(
   const files = [];
   const directories = [{ disk: '', canonical: '', former: [''] }];
   const children = byParent(tracked.values());
-  const formerChildren = byParent(former);
+  const formerChildren = byParent(trackedUnderAliases);
   for (const directory of directories) {
     const folder = join(root, directory.disk);
     const entries = new Map<string, CodeEntry>();
@@ -635,10 +631,10 @@ export async function readCodeFiles(
     if (!current || !previous) return;
     const originals = new Set<CodeEntry>();
     const conflicts = new Set<CodeEntry>();
-    for (const { child, same, entries } of current) {
-      if (!same && matches(child.path, child.directory)) return;
+    for (const { child, sameGitName, entries } of current) {
+      if (!sameGitName && matches(child.path, child.directory)) return;
       // 候補側の監視範囲は通常の収集と同じ追跡名・除外規則で判定する。
-      for (const entry of entries) (same ? originals : conflicts).add(entry);
+      for (const entry of entries) (sameGitName ? originals : conflicts).add(entry);
     }
     // ディレクトリは両方の名前で追跡できるので、重なりは子で判定する。
     const formerPaths = new Map<CodeEntry, string[]>();

@@ -131,7 +131,6 @@ test.each([['app', 'App'], ['App', 'app'], ['App', 'APP']])(
     entry('/src/a.ts');
     issued(await review('gate1'));
     refused(await review('gate1+2'), 'code_unavailable');
-    // 片方だけになれば、どちらの表記で記録されていても同じ内容として承認できる。
     git('update-index', '--force-remove', path + '/src/a.ts');
     const renamedOnly = await review('gate1+2');
     issued(renamedOnly, ['src/a.ts']);
