@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm, symlink } from 'node:fs/promises';
+import { rm, rmdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import * as fileOps from '../src/file-ops.ts';
@@ -116,6 +116,45 @@ test.each([
   else issued(result, ['src/a.ts']);
 });
 
+test.each([
+  ['.', 'qa', 'QA'], ['.', 'qa/features', 'qa/Features'], ['app', 'qa/features', 'qa/Features'],
+])('keeps the former watch scope in workspace %s when %s was %s in HEAD', async (path, current, former) => {
+  const { cwd, commit, review } = await repository(
+    { ...code, [featurePath]: feature('src/*.ts') }, path, { 'core.ignorecase': 'false' },
+  );
+  await move(cwd, current, former);
+  commit();
+  const same = existsSync(join(cwd, current));
+  await move(cwd, former, current);
+  await put(cwd, { [featurePath]: feature('src/a.ts') });
+  const before = await review('gate1+2');
+  issued(before, same ? ['src/a.ts', 'src/b.ts'] : ['src/a.ts']);
+  expect(before.watch).toMatchObject({ baseline: { previousPaths: same ? ['src/*.ts'] : [] } });
+  await put(cwd, { 'src/b.ts': 'changed' });
+  expect((await review('gate1+2')).reviewHash === before.reviewHash).toBe(!same);
+});
+
+test.each([
+  ['QA', '100644', false, []], ['QA', '120000', false, null], ['QA', '160000', false, null],
+  ['qa/FEATURES', '100644', false, null], ['qa/FEATURES', '120000', false, null], ['qa/FEATURES', '160000', false, null],
+  ['QA', '120000', true, ['src/*.ts']], ['QA', '160000', true, null], ['QA/features/order.yaml', '100644', true, null],
+  ['qa/FEATURES', '100644', true, ['src/*.ts']], ['qa/FEATURES', '120000', true, ['src/*.ts']], ['qa/FEATURES', '160000', true, null],
+] as const)('applies the rules for former entries to %s in HEAD (mode %s, beside the sources: %s)', async (former, mode, beside, paths) => {
+  const { root, cwd, git, review } = await repository({ ...code, [featurePath]: feature('src/*.ts') }, '.', { 'core.ignorecase': 'false' });
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  git('add', 'src', ...(beside ? ['qa'] : []));
+  const oid = git('rev-parse', mode === '160000' ? 'HEAD' : ':src/a.ts').toString().trim();
+  git('update-index', '--add', '--cacheinfo', [mode, oid, former].join());
+  git('commit', '-qm', 'former entry');
+  git('update-index', '--force-remove', former);
+  await put(cwd, { [featurePath]: feature('src/a.ts') });
+  const expected = existsSync(join(root, former)) ? paths : beside ? ['src/*.ts'] : [];
+  const result = await review('gate1+2');
+  if (!expected) return refused(result, 'paths_unknown');
+  issued(result, expected.length ? ['src/a.ts', 'src/b.ts'] : ['src/a.ts']);
+  expect(result.watch).toMatchObject({ baseline: { previousPaths: expected } });
+});
+
 test('does not treat an aliased former submodule as a new workspace', async () => {
   const { root, git, review } = await repository({ ...code, [featurePath]: feature('src/a.ts') }, 'Ö/app');
   git('commit', '-q', '--allow-empty', '-m', 'first');
@@ -131,8 +170,11 @@ test('does not treat an aliased former submodule as a new workspace', async () =
 const collected = ['qa', 'qa/features', 'qa/questions', 'qa/incompleteness', 'qa/decisions'];
 test.each([
   ...collected.map(path => [path, true, true] as const),
-  ['qa/exploratory', false, true], ['qa/defects', false, false], ['qa/generated', false, false],
-  ['qa/questions-old', false, false],
+  ...['qa/project.yaml', featurePath, 'qa/decisions/GATE1-3.yaml', 'qa/decisions/archive'].map(path => [path, true, true] as const),
+  ['qa/exploratory', false, true], ['qa/exploratory/order.md', false, true],
+  ['qa/defects', false, false], ['qa/defects/BUG-a.yaml', false, false],
+  ['qa/generated', false, false], ['qa/generated/briefs', false, false],
+  ['qa/questions-old', false, false], ['qa/questions/.archive', false, false],
 ] as const)('checks an unexpanded submodule at %s against the sources of each gate', async (path, planned, designed) => {
   const { git, review } = await repository(code);
   git('add', 'src');
@@ -180,6 +222,32 @@ test('refuses sources in a submodule whether or not its contents are complete', 
   expect(restored.issues).toMatchObject([{ code: 'open_question', id: 'Q-open' }]);
   await rm(join(root, 'qa/questions/Q-open.yaml'));
   issued(await review('gate1'));
+});
+
+test('does not restore an approval when a submodule of decisions leaves no directory behind', async () => {
+  const { home, root, cwd, git, commit, read, review } = await repository(code);
+  const record = approval((await read('gate1')).snapshot!, 'gate1', 1);
+  await put(cwd, { ['qa/decisions/' + record.id + '.yaml']: JSON.stringify(record) });
+  commit();
+  expect(await review('gate1')).toMatchObject({ previous: { gate1: { validity: 'valid' } }, comparison: { inputs: 'match' } });
+
+  const child = join(home, 'child');
+  await put(child, { 'GATE1-3.yaml': JSON.stringify({ ...decision('gate1', 3), outcome: 'rejected' }) });
+  git('init', '-q', '--template=', child);
+  git('-C', child, 'add', '--all');
+  git('-C', child, 'commit', '-qm', 'rejection');
+  const path = 'qa/decisions/archive';
+  git('submodule', 'add', '-q', child, path);
+  const expanded = await review('gate1');
+  git('submodule', 'deinit', '-f', '--', path);
+  await rmdir(join(root, path));
+  const removed = await review('gate1');
+  expect(removed.diagnostics).toStrictEqual([separate(path)]);
+  for (const result of [expanded, removed]) {
+    expect(result.diagnostics).toContainEqual(separate(path));
+    expect(result).toMatchObject({ previous: { gate1: { validity: 'unverified' } }, comparison: { inputs: 'unavailable' } });
+    expect(result).not.toHaveProperty('reviewHash');
+  }
 });
 
 test.each(['directory', 'file'])('refuses sources below an independent .git %s inside and outside Git', async kind => {

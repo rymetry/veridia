@@ -1,5 +1,5 @@
 import type { DecisionRecord, GateKind } from '@veridia/schema';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import {
@@ -193,10 +193,17 @@ test('separates an omitted recorded answer from a changed or deleted one', async
 });
 
 test.each([
-  questionPath, featurePath, 'qa/project.yaml', 'qa/decisions/GATE1-1.yaml',
-])('does not trust identical content while %s has an unresolved conflict', async path => {
+  ...[questionPath, featurePath, 'qa/project.yaml', 'qa/decisions/GATE1-1.yaml'].map(path => [path, path] as const),
+  [questionPath, 'qa/questions/Q-Answer.yaml'], [featurePath, 'qa/features/Order.yaml'],
+  ['qa/project.yaml', 'qa/Project.yaml'], ['qa/decisions/GATE1-1.yaml', 'qa/decisions/Gate1-1.yaml'],
+] as const)('does not trust identical content of %s while %s has an unresolved conflict', async (current, path) => {
   const { cwd, commit, inspect } = await workspace({ [questionPath]: JSON.stringify(question) });
-  const recorded = await readFile(join(cwd, path));
+  const recorded = await readFile(join(cwd, current));
+  if (path !== current) {
+    git(cwd, 'mv', current, 'moving');
+    git(cwd, 'mv', 'moving', path);
+    git(cwd, 'commit', '-qm', 'rename');
+  }
   git(cwd, 'checkout', '-qb', 'one');
   await put(cwd, { [path]: 'one\n' });
   commit();
@@ -204,11 +211,13 @@ test.each([
   await put(cwd, { [path]: 'two\n' });
   commit();
   expect(() => git(cwd, 'merge', '--no-edit', 'one')).toThrow();
-  await writeFile(join(cwd, path), recorded);
+  await rename(join(cwd, path), join(cwd, current));
+  await writeFile(join(cwd, current), recorded);
   const conflicted = await inspect();
   expect(conflicted.diagnostics).toMatchObject([{ path, message: 'Git の競合が未解決です' }]);
   unknown(conflicted);
-  git(cwd, 'add', '--', path);
+  git(cwd, 'rm', '-q', '--cached', '--', path);
+  git(cwd, 'add', '--', current);
   valid(await inspect());
 });
 
@@ -253,6 +262,16 @@ test('limits unread sources to the gates and the feature they can affect', () =>
   }
 });
 
+test.each([
+  [featurePath, 'qa/features/Order.yaml'], ['qa/features/Order.yaml', featurePath],
+])('does not trust the feature file %s while %s is unread', (path, other) => {
+  const input = { ...snapshot, feature: { ...snapshot.feature, path } };
+  const decisions = [approval(input, 'gate1', 1)];
+  const saved = { ...input, decisions: [...decisions, approval({ ...input, decisions }, 'gate2', 2)] };
+  valid(review(saved, 'gate2', [missing('qa/features/other.yaml', 'features')]));
+  unknown(review(saved, 'gate2', [missing(other, 'features')]));
+});
+
 test('never approves a candidate while a related source is unread', () => {
   const candidate = approval(approved, 'gate2', 4);
   const evaluate = (unparsed: Unread[]) => evaluateGateCandidate({ ...approved, unparsed }, now, candidate);
@@ -277,8 +296,10 @@ test('treats unread records as neither deleted nor undefined references', () => 
     }
     const edited = [source(questionPath, { ...question, answer: '変更後の回答' })];
     expect(review({ ...without, questions: edited }, 'gate1', unread).previous?.gate1).toMatchObject(changed);
-    expect(review(without, 'gate1', [missing('qa/questions/Q-answer', 'questions'), unread[1]!]).previous?.gate1)
-      .toMatchObject(changed);
+    // 大小文字だけの改名も入力の変更なので、別の表記の未読では元の記録が残るとはみなさない。
+    for (const other of ['qa/questions/Q-answer', 'qa/questions/Q-Answer.yaml']) {
+      expect(review(without, 'gate1', [missing(other, 'questions'), unread[1]!]).previous?.gate1).toMatchObject(changed);
+    }
     const rejected = { ...record, outcome: 'rejected' as const };
     expect(review({ ...snapshot, decisions: [rejected] }, 'gate1', unread).previous?.gate1)
       .toMatchObject({ validity: 'invalid', issues: [{ code: 'rejected' }] });
@@ -348,6 +369,7 @@ test('keeps reasons that no unread source can remove', () => {
   const unread = [
     missing('qa/decisions', 'decisions'), missing('qa/questions', 'questions'),
     missing('qa/incompleteness', 'incompleteness'), missing('qa/exploratory', 'exploratory'),
+    missing('qa/Project.yaml', 'project'), missing('qa/features/Order.yaml', 'features'),
   ];
   const inspect = (input: GateSnapshot, at?: number) => review(input, 'gate2', unread, at).previous;
 

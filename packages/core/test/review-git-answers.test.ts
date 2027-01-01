@@ -330,8 +330,12 @@ test('checks sparse files only in the requested scope and never uses a QA entry 
   expect(result).not.toHaveProperty('reviewHash');
 });
 
-test.each([['S', 0, 'Git の追跡対象が未展開です'], ['M', 2, 'Git の競合が未解決です']] as const)(
-  'checks every entry that listing a source directory would report (%s)', async (tag, stage, message) => {
+const otherRepository = '別の Git リポジトリにある正本は確認できません';
+test.each([
+  ['S', '100644', 0, 'Git の追跡対象が未展開です'], ['M', '100644', 2, 'Git の競合が未解決です'],
+  ['H', '160000', 0, otherRepository], ['S', '160000', 0, otherRepository], ['M', '160000', 2, otherRepository],
+] as const)(
+  'checks every entry that listing a source directory would report (%s, mode %s)', async (tag, mode, stage, message) => {
     const listed = {
       'qa/decisions/GATE1-3.yml': 'qa/decisions/GATE1-3.yml', 'qa/features/old.txt': 'qa/features/old.txt',
       'qa/questions/nested/Q-a.yaml': 'qa/questions/nested', 'qa/exploratory/aux.md': 'qa/exploratory/aux.md',
@@ -341,7 +345,7 @@ test.each([['S', 0, 'Git の追跡対象が未展開です'], ['M', 2, 'Git の�
       'qa/decisions/.gitkeep', 'qa/decisions/.old/GATE1-3.yaml', 'qa/decisions-old/GATE1-3.yml', 'qa/defects/BUG-a.yml',
       'qa/generated/briefs/a.txt', 'qa/notes.yml', 'qa/project.yml', 'qa/project.yaml.bak',
     ];
-    const rows = [...Object.keys(listed), ...ignored].map(name => tag + ' 100644 ' + id + ' ' + stage + '\t' + name + '\0');
+    const rows = [...Object.keys(listed), ...ignored].map(name => [tag, mode, id, stage].join(' ') + '\t' + name + '\0');
     const { result } = await probe({ '--stage': [0, rows.join('') + answers['--stage']![1]] });
     expect(result.diagnostics).toStrictEqual(Object.values(listed).map(name =>
       ({ code: 'unexpected_file', path: name, pointer: '', line: null, message })));
@@ -480,6 +484,10 @@ test.each(['H 100644 ' + id + ' 2', 'M 100644 ' + id + ' 0'])('rejects conflict 
 });
 
 test('uses exact managed names for case-sensitive HEAD trees', async () => {
+  const identity = fileOps.entryIdentity;
+  const lookup = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async name =>
+    name.endsWith('QA') ? undefined : identity(name));
+  onTestFinished(() => { lookup.mockRestore(); });
   const other = entry('QA', '040000 tree', 'c'.repeat(64));
   const both = await probe({ 'ls-tree': [0, other + entry('qa', '040000 tree', qa)] });
   expect(both.result.watch).toMatchObject({ ok: true, baseline: { previousPaths: plan.watchPaths } });
