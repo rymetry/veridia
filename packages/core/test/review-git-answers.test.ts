@@ -212,7 +212,7 @@ test('leaves multiple index stages unresolved and keeps code out of an unknown e
 });
 
 test.each(['false', 'true'])(
-  'checks sibling prefixes before narrowing the index to the workspace (%s)', async value => {
+  'reads the whole index before narrowing the line-ending lookup to one file (%s)', async value => {
     const { commands, result } = await probe({
       '--stage': [0, 'H 100644 ' + id + ' 0\tApp/' + path + '\0S 100644 ' + id + ' 0\tOther/src/skip.ts\0'],
       'ls-files': [0, '0 lf \tApp/' + path + '\0'],
@@ -222,7 +222,7 @@ test.each(['false', 'true'])(
     expect(commands.find(args => args.includes('core.ignorecase'))?.slice(-3)).toStrictEqual([
       'config', '--type=bool', 'core.ignorecase',
     ]);
-    expect(commands.find(args => args.includes('--stage'))?.at(-1)).toBe(':(top,glob)*/**');
+    expect(commands.find(args => args.includes('--stage'))?.at(-1)).toBe(':(top,literal)');
     expect(commands.findLast(args => args.includes('ls-files'))?.at(-1)).toBe(':(top,literal)App/' + path);
   },
 );
@@ -273,7 +273,10 @@ test.each<[string, Record<string, Answer>]>([
   }],
   ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }],
   ['index failure', { '--stage': [128, ''] }],
-  ['wrong depth', { HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'] }],
+  ['submodule above the workspace', {
+    HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'], 'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'H 160000 ' + id + ' 0\tapp\0'],
+  }],
   ['missing mode', { '--stage': [0, 'H\t' + path + '\0'] }],
   ['missing tag', { '--stage': [0, ' 100644 ' + id + ' 0\t' + path + '\0'] }],
   ['missing path', { '--stage': [0, 'H 100644 ' + id + ' 0\t\0'] }],
@@ -326,6 +329,25 @@ test('checks sparse files only in the requested scope and never uses a QA entry 
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
   expect(result).not.toHaveProperty('reviewHash');
 });
+
+test.each([['S', 0, 'Git の追跡対象が未展開です'], ['M', 2, 'Git の競合が未解決です']] as const)(
+  'checks every entry that listing a source directory would report (%s)', async (tag, stage, message) => {
+    const listed = {
+      'qa/decisions/GATE1-3.yml': 'qa/decisions/GATE1-3.yml', 'qa/features/old.txt': 'qa/features/old.txt',
+      'qa/questions/nested/Q-a.yaml': 'qa/questions/nested', 'qa/exploratory/aux.md': 'qa/exploratory/aux.md',
+      'qa/Project.yaml': 'qa/Project.yaml',
+    };
+    const ignored = [
+      'qa/decisions/.gitkeep', 'qa/decisions/.old/GATE1-3.yaml', 'qa/decisions-old/GATE1-3.yml', 'qa/defects/BUG-a.yml',
+      'qa/generated/briefs/a.txt', 'qa/notes.yml', 'qa/project.yml', 'qa/project.yaml.bak',
+    ];
+    const rows = [...Object.keys(listed), ...ignored].map(name => tag + ' 100644 ' + id + ' ' + stage + '\t' + name + '\0');
+    const { result } = await probe({ '--stage': [0, rows.join('') + answers['--stage']![1]] });
+    expect(result.diagnostics).toStrictEqual(Object.values(listed).map(name =>
+      ({ code: 'unexpected_file', path: name, pointer: '', line: null, message })));
+    expect(result).not.toHaveProperty('reviewHash');
+  },
+);
 
 test('keeps distinct tracked spellings separate when core.ignorecase is off', async () => {
   // 大小文字を区別する環境で旧名だけが削除された状態を再現する。

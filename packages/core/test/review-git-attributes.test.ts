@@ -24,7 +24,6 @@ test.each([
   const actual = nested ? code : 'Src/a.ts';
   await put(cwd, { [actual]: 'v2\r\n' });
 
-  // 属性が残っていれば、どちらの表記でも同じ変換になる。
   const kept = await review('gate1+2', cwd);
   if (attribute === 'text') {
     issued(kept, [code]);
@@ -52,6 +51,79 @@ test.each(['b.ts', '*.md'])('checks a file added after the directory rename agai
   // Git は追加したファイルを元のディレクトリ名で記録する。
   if (pattern === 'b.ts') refused(result, 'code_unavailable');
   else issued(result, ['src/b.ts']);
+});
+
+const added = 'src/sub/b.ts';
+
+test.each(['App/.gitattributes', 'App/src/.gitattributes', 'App/src/sub/.gitattributes'])(
+  'checks an addition against attributes recorded at %s before the workspace was renamed', async recorded => {
+    const { root, git, commit, review } = await repository({ [featurePath]: feature(added), 'src/sub/a.ts': 'v1\n' }, 'App');
+    await put(root, { [recorded]: 'b.ts filter=upper\n' });
+    commit();
+    git('config', 'filter.upper.clean', 'tee ran | tr a-z A-Z');
+    await move(root, 'App', 'app');
+    await rm(join(root, recorded.replace('App', 'app')));
+    const cwd = join(root, 'app');
+    await put(cwd, { [added]: 'v2\n' });
+    refused(await review('gate1+2', cwd), 'code_unavailable');
+    issued(await review('gate1', cwd));
+    expect(existsSync(join(root, 'ran'))).toBe(false);
+    if (!existsSync(join(root, 'App'))) return;
+    // Git はどちらの表記で追加しても元の名前で記録するが、適用する属性は変わる。
+    for (const [parent, stored] of [['app/', 'v2\n'], ['App/', 'V2\n']] as const) {
+      git('add', '--', parent + added);
+      expect(git('show', ':App/' + added).toString()).toBe(stored);
+      git('update-index', '--force-remove', 'App/' + added);
+    }
+  },
+);
+
+test.each([
+  ['kept', 'App/src/.gitattributes', 'b.ts text\n', 'v2\n'],
+  ['removed', 'App/src/.gitattributes', '*.md filter=upper\n', 'v2\r\n'],
+  ['removed', 'App/src/other/.gitattributes', 'b.ts filter=upper\n', 'v2\r\n'],
+  ['removed', 'App-old/src/sub/.gitattributes', 'b.ts filter=upper\n', 'v2\r\n'],
+] as const)('accepts an addition to a renamed workspace with %s attributes at %s (%j)', async (state, recorded, text, stored) => {
+  const { root, commit, review } = await repository({ [featurePath]: feature(added), 'src/sub/a.ts': 'v1\n' }, 'App');
+  await put(root, { [recorded]: text });
+  commit();
+  await move(root, 'App', 'app');
+  if (state === 'removed') await rm(join(root, recorded.replace('App/', 'app/')));
+  const cwd = join(root, 'app');
+  await put(cwd, { [added]: 'v2\r\n' });
+  const result = await review('gate1+2', cwd);
+  expectStored(result, [added], { [added]: Buffer.from(stored) });
+});
+
+test.each([
+  ['Packages/.gitattributes', true], ['Packages/other/.gitattributes', false], ['Packages/App-old/.gitattributes', false],
+])('checks an untracked workspace against attributes of its renamed parent only (%s)', async (recorded, related) => {
+  const { root, git, review } = await repository({ [featurePath]: feature(added), [added]: 'v2\r\n' }, 'Packages/app');
+  await put(root, { [recorded]: 'b.ts text\n' });
+  git('add', '--', recorded);
+  git('commit', '-qm', 'attributes');
+  await move(root, 'Packages', 'packages');
+  await rm(join(root, recorded.replace('Packages', 'packages')));
+  const result = await review('gate1+2', join(root, 'packages/app'));
+  if (related) refused(result, 'code_unavailable');
+  else issued(result, [added]);
+});
+
+test.each(['PACKAGES', 'packages/APP/src'])('checks an addition against attributes of the colliding parent %s', async parent => {
+  const { root, git, commit, review } = await repository({ [featurePath]: feature(added), 'src/sub/a.ts': 'v1\n' }, 'packages/app');
+  await put(root, { attributes: '*.ts text\n' });
+  commit();
+  await put(root, { ['packages/app/' + added]: 'v2\r\n' });
+  const oid = git('rev-parse', ':attributes').toString().trim();
+  const entry = (name: string) => git('update-index', '--add', '--cacheinfo', ['100644', oid, parent + '/' + name].join());
+  entry('readme');
+  issued(await review('gate1+2'), [added]);
+  entry('.gitattributes');
+  refused(await review('gate1+2'), 'code_unavailable');
+  // 追跡済みのファイルには、記録された名前の属性だけが適用される。
+  await rm(join(root, 'packages/app', added));
+  await put(root, { ['packages/app/' + featurePath]: feature('src/sub/a.ts') });
+  issued(await review('gate1+2'), ['src/sub/a.ts']);
 });
 
 test('finds omitted attributes of a renamed directory in a sparse checkout', async () => {
