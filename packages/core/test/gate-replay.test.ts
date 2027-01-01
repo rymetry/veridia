@@ -289,15 +289,18 @@ test.each(transfers)('rejects an incomplete $kind on an otherwise unchanged plan
   }
 });
 
-test('checks a retained function declared alongside a rename at both decision times', () => {
+test.each(['single', 'tied'])('checks a retained function alongside a rename after %s approval', kind => {
   const fee = { ...total, functionId: 'fee' };
-  const original = approval(withTargets(watched(['src/**'], 'required'), [total, fee]), 'gate1+2', 1);
-  const input = { ...withTargets(narrowed, [sum, fee], transfer([sum])), decisions: [original] };
+  const wide = watched(['src/**'], 'required');
+  const peer = approval(withTargets(wide, [fee]), 'gate1', 1);
+  const decisions = kind === 'tied' ? [first, peer] : [approval(withTargets(wide, [total, fee]), 'gate1+2', 1)];
+  const rename = kind === 'tied' ? { ...transfer([sum, fee]), additionalDecisionIds: [peer.id] } : transfer([sum]);
+  const input = { ...withTargets(narrowed, [sum, fee], rename), decisions };
   const plan = approval(input, 'gate1', 2);
   expect(both(input, plan).validity).toBe('valid');
-  const planned = { ...input, decisions: [original, plan] };
+  const planned = { ...input, decisions: [...decisions, plan] };
   for (const [to, complete] of [[[], false], [[sum], false], [[fee], false], [[fee, sum], true]] as const) {
-    const policyReview = { ...downgrade, mappings: [{ from: total, to: [sum] }, { from: fee, to }] };
+    const policyReview = { ...rename, mappings: [...rename.mappings, { from: fee, to }] };
     const changed = withFeature(input, { policyReview });
     const issues = complete ? [] : [{ code: 'policy_mapping_invalid', id: 'MODEL-order/fee' }];
     for (const gate of ['gate1', 'gate1+2'] as const) {

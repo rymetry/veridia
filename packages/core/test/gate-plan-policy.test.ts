@@ -294,6 +294,11 @@ describe('policy review against the previous plan approval', () => {
     expect(assess(history, { ...review, previousDecisionId: accepted.id }, renamed)).toStrictEqual([invalid]);
     expect(assess(history, { ...review, mappings: [{ from: key, to: [tax] }] }, renamed)).toStrictEqual([invalid]);
     expect(assess(history, { ...review, mappings: [mapping, mapping] }, renamed)).toStrictEqual([invalid]);
+    const missing = { ...review, previousDecisionId: 'GATE1-missing' };
+    const unresolved = [{ code: 'undefined_reference', id: missing.previousDecisionId }, required];
+    expect(assess(decisionHistory, missing, renamed)).toStrictEqual(unresolved);
+    expect(assess(decisionHistory, { ...missing, mappings: [{ from: key, to: [] }] }, renamed))
+      .toStrictEqual([...unresolved, invalid]);
     expect(assess(history, { ...review, additionalDecisionIds: [accepted.id] }, [{ ...diagnostic, ...priced }]))
       .toStrictEqual([invalid]);
   });
@@ -313,10 +318,16 @@ describe('policy review against the previous plan approval', () => {
     expect(assess(history, { ...policyReview, additionalDecisionIds: [expanded.id], mappings: removal.mappings }, [other]))
       .toStrictEqual([invalid]);
     expect(assess(history, { ...cited, mappings: [{ from: key, to: [tax] }] }, [other])).toStrictEqual([]);
-    expect(assess(history, { ...cited, mappings: [] }, [other])).toStrictEqual([]);
-    const approved = [...decisionHistory, expanded, { ...accepted, policyReview: cited }];
-    expect(assess(approved, cited, [other])).toStrictEqual([]);
-    expect(assess(approved, { ...cited, reason: '再評価' }, [other])).toStrictEqual([invalid]);
+    const noMappings = () => assess(history, { ...cited, mappings: [] }, [other]);
+    expect(noMappings).not.toThrow();
+    expect(noMappings()).toStrictEqual([]);
+    expect(assess([...decisionHistory, expanded], cited, [other])).toStrictEqual([invalid]);
+    const incomplete = [...decisionHistory, expanded, { ...accepted, policyReview: cited }];
+    expect(assess(incomplete, cited, [other])).toStrictEqual([invalid]);
+    expect(assess(incomplete, { ...cited, reason: '再評価' }, [other])).toStrictEqual([invalid]);
+    const added = [other, { ...target, ...priced }];
+    expect(assess(history, removal, added)).toStrictEqual([]);
+    expect(assess(history, { ...removal, reason: '再評価' }, added)).toStrictEqual([invalid]);
   });
 
   test('carries forward only an identical accepted review whose extra mapping came from a tied approval', () => {
