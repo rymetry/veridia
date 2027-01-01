@@ -1,5 +1,5 @@
 import {
-  compareTimestamps, type ApprovedTarget, type DecisionRecord, type FeatureDesign,
+  compareTimestamps, type DecisionRecord, type FeatureDesign,
   type FeaturePlan, type FormalTarget, type PolicyReview,
 } from '@veridia/schema';
 import { canonicalJson } from './gate-inputs.ts';
@@ -53,7 +53,7 @@ export function policyDecisionIds(review: PolicyReview) {
   return [review.previousDecisionId, ...(review.additionalDecisionIds ?? [])];
 }
 
-function targetsById<T extends FormalTarget>(targets: readonly T[] | undefined) {
+function targetsById(targets: FeaturePlan['formalTargets']) {
   return new Map(targets?.map((target) => [targetId(target), target]));
 }
 
@@ -65,32 +65,27 @@ export function assessPolicy(
   const after = targetsById(plan.formalTargets);
   const known = new Set<string>();
   const affected = new Set<string>();
-  const transfers: { old: ApprovedTarget; before: Map<string, ApprovedTarget> }[] = [];
+  const requiredMappings = new Set<string>();
+  const comparisonPlans = new Set<DecisionRecord>();
   for (const decision of previousPlans) {
     if (unknown.has(decision.id)) affected.add(decision.id);
-    // 同刻の別の承認に同じ要求があっても、この承認からの移動とは別に検査する。
-    const before = targetsById(decision.formalTargets);
-    for (const [key, old] of before) {
+    for (const old of decision.formalTargets ?? []) {
+      const key = targetId(old);
       known.add(key);
       const current = after.get(key);
-      if (!current || old.requirements.some((id) => !current.requirements.includes(id))
-          || (old.policy === 'required' && current.policy !== 'required')) {
-        affected.add(decision.id);
-      }
+      const lostScope = !current || old.requirements.some((id) => !current.requirements.includes(id));
+      if (lostScope) requiredMappings.add(key);
+      if (lostScope || (old.policy === 'required' && current.policy !== 'required')) affected.add(decision.id);
     }
-    if (affected.has(decision.id)) {
-      for (const old of before.values()) transfers.push({ old, before });
-    }
+    if (affected.has(decision.id)) comparisonPlans.add(decision);
   }
   const issues: GateIssue[] = [];
   const references = new Map<number, GateIssue>();
   const outstanding = new Set(affected);
-  const sources = affected.size ? known : new Set<string>();
   const canReusePriorMappings = !affected.size && review && lastReview && canonicalJson(lastReview) === canonicalJson(review);
+  const referencedTargets = new Set<string>();
   if (review) {
     const through = previousPlans.at(-1);
-    const declared = affected.size || canReusePriorMappings
-      ? undefined : new Set(review.mappings.map(({ from }) => targetId(from)));
     for (const [position, id] of policyDecisionIds(review).entries()) {
       const decision = resolvePlan(id);
       if ('code' in decision) {
@@ -101,18 +96,14 @@ export function assessPolicy(
         references.set(position, { code: 'undefined_reference', id });
         continue;
       }
+      if (!canReusePriorMappings) comparisonPlans.add(decision);
+      for (const target of decision.formalTargets ?? []) referencedTargets.add(targetId(target));
       if (known.size || !review.mappings.length) outstanding.delete(id);
-      if (!declared) continue;
-      const before = targetsById(decision.formalTargets);
-      for (const [key, old] of before) {
-        if (!declared.has(key)) continue;
-        sources.add(key);
-        transfers.push({ old, before });
-      }
     }
   }
   for (const id of outstanding) issues.push({ code: 'policy_review_required', id });
   if (review) {
+    const sources = affected.size ? known : referencedTargets;
     const mappings = new Map<string, Set<string>>();
     const invalid = new Set<string>();
     for (const { from, to } of review.mappings) {
@@ -125,17 +116,20 @@ export function assessPolicy(
         mappings.set(id, destinations);
       }
     }
-    for (const { old, before } of transfers) {
-      const id = targetId(old);
-      const current = after.get(id);
-      const destinations = mappings.get(id);
-      const sameScope = current && old.requirements.every((r) => current.requirements.includes(r));
-      if (!destinations && (sameScope || outstanding.size)) continue;
-      const missingDestination = [...after].some(([key, target]) => !destinations?.has(key) &&
-        target.requirements.some((r) =>
-          old.requirements.includes(r) && !before.get(key)?.requirements.includes(r))
-      );
-      if (!destinations || missingDestination) invalid.add(id);
+    if (!outstanding.size) {
+      for (const id of requiredMappings) if (!mappings.has(id)) invalid.add(id);
+    }
+    // 別の決裁で既に割り当てられた要求でも、各決裁からの移転は独立に検査する。
+    for (const decision of comparisonPlans) {
+      const before = targetsById(decision.formalTargets);
+      for (const [id, old] of before) {
+        const destinations = mappings.get(id);
+        if (!destinations) continue;
+        const missingDestination = [...after].some(([key, target]) => !destinations.has(key) &&
+          target.requirements.some(r => old.requirements.includes(r) && !before.get(key)?.requirements.includes(r))
+        );
+        if (missingDestination) invalid.add(id);
+      }
     }
     for (const id of invalid) issues.push({ code: 'policy_mapping_invalid', id });
   }
