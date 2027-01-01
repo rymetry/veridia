@@ -634,15 +634,15 @@ export async function readCodeFiles(
       }
       if (kind === 'other' && indexed?.directory && originals.recorded.has(entry) && matches(indexed.path, true)) return;
       if (!matches(path, kind !== 'file')) continue;
+      if (kind !== 'file' && kind !== 'directory') {
+        if (!matches(path, false) && await pointsToFile(absolute)) continue;
+        return;
+      }
       if (originals.conflicts.has(entry)) return;
       if (kind === 'directory') {
         if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
         directories.push({ disk: disk + '/', canonical: path + '/' });
         continue;
-      }
-      if (kind !== 'file') {
-        if (!matches(path, false) && await pointsToFile(absolute)) continue;
-        return;
       }
       const bytes = await nodeFileOps.read(absolute);
       if (!bytes) return;
