@@ -1,7 +1,8 @@
 import { isNonBlankString, type DecisionAudit, type DecisionRecord, type GateKind, type ProjectConfig } from '@veridia/schema';
 import {
-  evaluateGateDecisions, evaluatePreviousPlan, reviewGate, type GateResult, type GateReview, type GateSnapshot,
+  compareDecisionInputs, evaluateGateDecisions, evaluatePreviousPlan, reviewGate, type GateResult, type GateReview, type GateSnapshot,
 } from './gate-decisions.ts';
+import { readAudit } from './decision-history.ts';
 import { assessArtifacts } from './gate-conditions.ts';
 import { answerHash, belongsToGate, canonicalJson, sha256, type GateInputs } from './gate-inputs.ts';
 import { checkGateTime } from './gate-plan.ts';
@@ -19,8 +20,6 @@ export type ReviewInput = Request & (
   | {
       readonly snapshot: GateSnapshot;
       readonly previousWatch?: GateSnapshot['watch'];
-      /** 対象機能の資料である可能性が残る、解析できなかった正本。 */
-      readonly unparsedPaths?: readonly string[];
     }
   | {
       readonly snapshot: undefined;
@@ -144,10 +143,10 @@ function guidanceFor({ design, proofRequired }: GateReview, evidence?: ReviewEvi
   return guidance;
 }
 
-function compare({ inputHashes, plan, previousPlans }: GateReview, previous: GateResult) {
+function compare(snapshot: GateSnapshot, gate: GateKind, { inputHashes, plan, previousPlans }: GateReview, previous: GateResult) {
   const inputs = previous.validity === 'none' ? 'none'
     : previous.issues.some(issue => issue.code === 'decision_conflict') ? 'conflict'
-    : canonicalJson([previous.decision?.inputHashes]) === canonicalJson([inputHashes])
+    : previous.decision && compareDecisionInputs(snapshot, gate, inputHashes, previous.decision) === 'match'
       ? 'match' : 'unavailable';
   const current = new Map(plan.formalTargets?.map(target => [targetId(target), target]));
   const policies = previousPlans.map(({ id, formalTargets }) => {
@@ -168,6 +167,7 @@ function compare({ inputHashes, plan, previousPlans }: GateReview, previous: Gat
 export function calculateReview(
   input: ReviewInput, nowMs: number, audit?: DecisionAudit, evidence?: ReviewEvidence,
 ): ReviewResult {
+  checkGateTime(nowMs);
   const { gate, featureId, diagnostics, snapshot } = input;
   const version = 'review-v1' as const;
   const planOnly = gate === 'gate1';
@@ -176,24 +176,25 @@ export function calculateReview(
     const owner = (snapshot?.feature.plan ?? partial?.plan)?.featureId;
     const questions = (input.snapshot ? input.snapshot.questions : input.questions)
       .filter(({ value }) => belongsToGate(value, featureId, planOnly));
+    const summary = readAudit(audit);
     const result = {
-      version, featureId, gate, diagnostics, audit, inputHashes: {}, warnings: [], guidance: [],
+      version, featureId, gate, diagnostics, audit: summary.audit, inputHashes: {}, warnings: [], guidance: [],
       questions: questions.map(presentQuestion),
     };
     if (!partial || owner !== featureId) {
-      return { ...result, issues: owner ? [{ code: 'foreign_reference', id: owner }] : [] };
+      if (owner) summary.issues.unshift({ code: 'foreign_reference', id: owner });
+      return { ...result, issues: summary.issues };
     }
-    checkGateTime(nowMs);
     const incompleteness = partial.incompleteness.filter(({ value }) => belongsToGate(value, featureId, planOnly));
     const { issues } = assessArtifacts({
       questions: questions.map(q => q.value), incompleteness: incompleteness.map(entry => entry.value),
     }, nowMs);
-    return { ...result, plan: partial.plan, incompleteness: incompleteness.map(located), issues };
+    return { ...result, plan: partial.plan, incompleteness: incompleteness.map(located), issues: [...issues, ...summary.issues] };
   }
 
   const review = reviewGate(snapshot, nowMs, gate, audit);
   const previous = planOnly
-    ? { gate1: evaluatePreviousPlan(snapshot, nowMs, input.unparsedPaths) }
+    ? { gate1: evaluatePreviousPlan(snapshot, nowMs) }
     : evaluateGateDecisions({ ...snapshot, watch: input.previousWatch ?? snapshot.watch }, nowMs);
   const { plan, questions, incompleteness, charters, previousPlans, ...assessment } = review;
   const { retired, ...active } = plan;
@@ -209,7 +210,7 @@ export function calculateReview(
     charters: charters.map(located),
     previous,
     previousPlans: previousPlans.map(({ id, formalTargets, policyReview }) => ({ id, formalTargets, policyReview })),
-    comparison: compare(review, 'gate2' in previous ? previous.gate2 : previous.gate1),
+    comparison: compare(snapshot, gate, review, 'gate2' in previous ? previous.gate2 : previous.gate1),
     evidence: presented,
     guidance: guidanceFor(review, presented),
   };

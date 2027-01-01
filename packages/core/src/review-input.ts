@@ -5,6 +5,7 @@ import {
 } from '@veridia/schema';
 import type { ArtifactReader } from './artifact-store.ts';
 import { reviewReferences, scanSources, type Diagnostic, type FileFacts } from './check-workspace.ts';
+import type { UnparsedSource } from './gate-decisions.ts';
 import type { GateInputs } from './gate-inputs.ts';
 import type { Environment } from './git-settings.ts';
 import { OperationError } from './operation-error.ts';
@@ -47,13 +48,18 @@ export async function readReviewInput(
   let feature: GateInputs['feature'] | Pick<GateInputs['feature'], 'plan'> | undefined;
   const docs: (FileFacts & { ownerLine: number })[] = [];
   const draftReferences: { id: string; feature: string }[] = [];
-  const unparsedPaths: string[] = [];
+  const unparsed: UnparsedSource[] = [];
 
   for (const input of files) {
-    const { path, category, bytes } = input;
+    const { path, category, bytes, sha256 } = input;
+    function remember(ownerFeatureId: string | null, scope?: unknown) {
+      if (category === 'questions' || category === 'incompleteness' || category === 'exploratory') {
+        unparsed.push({ path, sha256, category, ownerFeatureId, scope: scope === 'plan' || scope === 'design' ? scope : null });
+      }
+    }
     const yaml = parseArtifact(category, bytes);
     if (!yaml.ok) {
-      unparsedPaths.push(path);
+      remember(null);
       diagnostics.push({ code: 'yaml_syntax', path, pointer: '', line: yaml.line, message: yaml.message });
       continue;
     }
@@ -61,8 +67,8 @@ export async function readReviewInput(
     const facts = documentFacts(input, raw, lines, planOnly);
     const owner = facts.ownerFeatureId;
     const related = !owner || owner === featureId;
-    const designOnly = planOnly && (category === 'questions' || category === 'incompleteness') &&
-      isPlainRecord(raw) && raw.scope === 'design';
+    const scope = isPlainRecord(raw) ? raw.scope : undefined;
+    const designOnly = planOnly && (category === 'questions' || category === 'incompleteness') && scope === 'design';
     docs.push({ ...facts, ownerLine: resolveLine(lines, '/feature') });
 
     function report(problems: readonly SchemaProblem[]) {
@@ -73,7 +79,7 @@ export async function readReviewInput(
 
     function validated<T>(parsed: Parsed<T>) {
       if (parsed.ok) return parsed.value;
-      if (related) unparsedPaths.push(path);
+      remember(owner, scope);
       if (designOnly && owner === featureId) {
         for (const { id } of facts.definitions) draftReferences.push({ id, feature: owner });
         return;
@@ -145,5 +151,5 @@ export async function readReviewInput(
   }
   const sources = { project, feature, questions, incompleteness, charters, decisions, draftReferences };
   const { watch, previousWatch } = await readWatch(sources);
-  return { ...request, snapshot: { ...sources, watch }, previousWatch, unparsedPaths };
+  return { ...request, snapshot: { ...sources, watch, unparsed }, previousWatch };
 }

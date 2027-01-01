@@ -16,11 +16,21 @@ import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDec
 import { policyDecisionIds } from './policy-review.ts';
 import { checkMonitoring, reviewWatch, type MonitoringResult, type WatchSnapshot, type WatchReview } from './watch-paths.ts';
 
+/** 検証済みの資料としては使わず、前回との比較に使える事実だけを残す。 */
+export interface UnparsedSource {
+  readonly path: string;
+  readonly sha256: string;
+  readonly category: 'questions' | 'incompleteness' | 'exploratory';
+  readonly ownerFeatureId: string | null;
+  readonly scope: 'plan' | 'design' | null;
+}
+
 /** 決裁には parseDecision の戻り値を使う。配列の要素を含め、判定中に値が変わらない入力を渡す。 */
 export interface GateSnapshot extends GateInputs {
   readonly decisions: readonly DecisionRecord[];
   readonly watch: WatchSnapshot;
   readonly proof?: ProofIdentity;
+  readonly unparsed?: readonly UnparsedSource[];
 }
 
 export interface GateResult {
@@ -46,9 +56,9 @@ export interface GateReview extends SelectedGateInputs, GatePlanEvaluation {
 }
 
 function readGate(input: GateSnapshot) {
-  const { decisions, watch, proof } = input;
+  const { decisions, watch, proof, unparsed } = input;
   const pathOf = filePaths();
-  return { ...readGateInputs(input, pathOf), decisions, watch, proof, pathOf };
+  return { ...readGateInputs(input, pathOf), decisions, watch, proof, unparsed, pathOf };
 }
 
 type PreparedGate = ReturnType<typeof readGate>;
@@ -116,8 +126,8 @@ function withReferences(
 }
 
 function combinedPlanInputsChanged(
-  snapshot: GateInputs, current: SelectedGateInputs['inputHashes'],
-  previous: DecisionRecord['inputHashes'], unparsedPaths?: readonly string[],
+  snapshot: GateSnapshot, current: SelectedGateInputs['inputHashes'],
+  previous: DecisionRecord['inputHashes'],
 ) {
   // 一括承認は計画だけの版を持たない。未読のチャーターや設計専用の追加はここでは比較しない。
   const { path, bytes } = snapshot.feature;
@@ -129,16 +139,38 @@ function combinedPlanInputsChanged(
   if (!recorded) return true;
   // 過去の入力に限り、所属や scope が変わっても同じパスの生バイトで失効を確定できる。
   const files = new Map([...snapshot.questions, ...snapshot.incompleteness].map(file => [file.path, file.bytes]));
+  const unparsed = new Map(snapshot.unparsed?.map(file => [file.path, file.sha256]));
   for (const [key, digest] of [...recorded.questions, ...recorded.incompleteness]) {
-    const content = files.get(key);
-    if (content ? sha256(content) !== digest : !unparsedPaths?.includes(key)) return true;
+    const bytes = files.get(key);
+    if ((bytes ? sha256(bytes) : unparsed.get(key)) !== digest) return true;
   }
   return false;
 }
 
+export function compareDecisionInputs(
+  snapshot: GateSnapshot, gate: GateKind, current: SelectedGateInputs['inputHashes'], decision: DecisionRecord,
+) {
+  const partial = gate === 'gate1' && decision.gate === 'gate1+2';
+  const observed = { ...current };
+  let complete = !partial;
+  for (const { path, sha256, category, ownerFeatureId, scope } of snapshot.unparsed ?? []) {
+    if (ownerFeatureId && ownerFeatureId !== snapshot.feature.plan.featureId) continue;
+    if (gate === 'gate1' && (category === 'exploratory' || scope === 'design')) continue;
+    complete = false;
+    const knownAddition = ownerFeatureId && (gate !== 'gate1' || scope === 'plan');
+    if (Object.hasOwn(decision.inputHashes, path) || knownAddition) {
+      observed[path] = sha256;
+    }
+  }
+  const changed = partial
+    ? combinedPlanInputsChanged(snapshot, observed, decision.inputHashes)
+    : canonicalJson(decision.inputHashes) !== canonicalJson(observed);
+  return changed ? 'changed' : complete ? 'match' : 'unverified';
+}
+
 function latest(
   snapshot: PreparedGate, nowMs: number, slot: Slot | undefined,
-  scope: 'gate1' | 'gate2' | { readonly unparsedPaths: readonly string[] | undefined }, candidate?: DecisionRecord,
+  scope: 'gate1' | 'gate2' | 'plan', candidate?: DecisionRecord,
 ): GateResult {
   if (!slot) return { validity: 'none', issues: [] };
   if (slot.conflict) return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
@@ -146,14 +178,12 @@ function latest(
   if (decision.outcome === 'rejected') {
     return { validity: 'invalid', decision, issues: withReferences([{ code: 'rejected' }, ...prior.duplicates], slot) };
   }
-  const partial = typeof scope === 'object' && decision.gate === 'gate1+2';
+  const partial = scope === 'plan' && decision.gate === 'gate1+2';
   const gate = partial ? 'gate1' : decision.gate;
   const selected = selectSnapshotInputs(snapshot, gate);
   const { issues: assessed, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
-  const changed = partial
-    ? combinedPlanInputsChanged(snapshot, selected.inputHashes, decision.inputHashes, scope.unparsedPaths)
-    : canonicalJson(decision.inputHashes) !== canonicalJson(selected.inputHashes);
-  if (changed) {
+  const inputs = compareDecisionInputs(snapshot, gate, selected.inputHashes, decision);
+  if (inputs === 'changed') {
     if (audit && !assessed.some(({ code }) => code === 'audit_inputs_changed')) assessed.push({ code: 'audit_inputs_changed' });
     assessed.push({ code: 'inputs_changed' });
   }
@@ -167,7 +197,7 @@ function latest(
       canonicalJson([decision.proof]) !== canonicalJson([proof])) {
     issues.push({ code: 'proof_changed' });
   }
-  const validity = issues.length ? 'stale' : 'valid';
+  const validity = issues.length ? 'stale' : inputs === 'unverified' ? 'unverified' : 'valid';
   if (scope !== 'gate2') return { validity, decision, issues };
   const checked = checkMonitoring(
     snapshot.watch, snapshot.feature.plan.watchPaths, prior.watch, decision, slot.source === candidate, snapshot.pathOf,
@@ -187,10 +217,10 @@ function evaluate(snapshot: PreparedGate, nowMs: number, records: ReturnType<typ
   const gate2 = latest(snapshot, nowMs, records.gate2, 'gate2', candidate);
   const { decision } = gate2;
   if (decision?.outcome === 'approved') {
-    const plan = prerequisite(gate1);
+    const previousPlan = gate1.validity === 'unverified' ? gate1.decision : prerequisite(gate1);
     const linked = decision.gate === 'gate1+2'
       ? records.gate1 === records.gate2
-      : plan && decision.prerequisiteDecisionId === plan.id;
+      : previousPlan && decision.prerequisiteDecisionId === previousPlan.id;
     if (!linked) {
       const stale: GateResult = { ...gate2, validity: 'stale', issues: [...gate2.issues, { code: 'prerequisite_changed' }] };
       return { gate1, gate2: stale };
@@ -205,9 +235,9 @@ export function evaluateGateDecisions(input: GateSnapshot, nowMs: number): GateD
   return evaluate(snapshot, nowMs, history(snapshot));
 }
 
-export function evaluatePreviousPlan(input: GateSnapshot, nowMs: number, unparsedPaths?: readonly string[]) {
+export function evaluatePreviousPlan(input: GateSnapshot, nowMs: number) {
   const snapshot = readGate(input);
-  return latest(snapshot, nowMs, history(snapshot).gate1, { unparsedPaths });
+  return latest(snapshot, nowMs, history(snapshot).gate1, 'plan');
 }
 
 /** 候補も履歴と同様に parseDecision で検証した、判定中に変化しないプレーンオブジェクトを渡す。 */

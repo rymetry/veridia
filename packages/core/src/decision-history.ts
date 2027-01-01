@@ -34,7 +34,7 @@ export type Slot =
       readonly eligible: boolean;
     };
 
-export function readAudit(raw: DecisionAudit | undefined, hashes: DecisionRecord['inputHashes']) {
+export function readAudit(raw: DecisionAudit | undefined, hashes?: DecisionRecord['inputHashes']) {
   const issues: GateIssue[] = [];
   let audit: DecisionAudit | undefined;
   if (raw !== undefined) {
@@ -42,7 +42,7 @@ export function readAudit(raw: DecisionAudit | undefined, hashes: DecisionRecord
     if (!result.ok) issues.push({ code: 'audit_invalid' });
     else {
       audit = result.value;
-      if (canonicalJson(audit.inputHashes) !== canonicalJson(hashes)) issues.push({ code: 'audit_inputs_changed' });
+      if (hashes && canonicalJson(audit.inputHashes) !== canonicalJson(hashes)) issues.push({ code: 'audit_inputs_changed' });
       if (audit.unresolvedFindings.P0 || audit.unresolvedFindings.P1) issues.push({ code: 'audit_findings' });
     }
   }
