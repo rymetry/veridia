@@ -45,7 +45,8 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
     const matches = [];
     for (const entry of entries) {
       if (key(entry.name) === key(name) ||
-          (depth < parents.length && await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
+          (depth < parents.length && entry.type === 'tree' &&
+            await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
         matches.push(entry);
       }
     }

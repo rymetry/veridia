@@ -723,6 +723,38 @@ test('an alias outside the watched paths does not block a review or mask a neste
   issued(result);
 });
 
+test('does not mistake an aliased regular file for a directory under a recursive glob', async () => {
+  const { cwd, env, git, init, commit } = await workspace({
+    [featurePath]: feature(['src/**/*.ts']), 'src/a.ts': 'code', 'src/Ö.md': 'notes',
+  });
+  init();
+  git('config', 'core.ignorecase', 'true');
+  commit();
+  const before = await review(cwd, env);
+  await rename(join(cwd, 'src/Ö.md'), join(cwd, 'tmp'));
+  await rename(join(cwd, 'tmp'), join(cwd, 'src/ö.md'));
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
+  expect(issued(result)).toBe(issued(before));
+});
+
+test('a sibling symlink pointing to the workspace is not its old tree', async () => {
+  const { cwd, env, root, git } = await workspace({
+    [featurePath]: feature(['src/a.ts']), 'src/a.ts': 'before',
+  }, 'app');
+  git('init', '-q', '--template=', root);
+  git('-C', root, 'config', 'core.symlinks', 'true');
+  await symlink('app', join(root, 'shortcut'), 'dir');
+  git('-C', root, 'add', '--all');
+  git('-C', root, 'commit', '-qm', 'initial');
+  expect(git('-C', root, 'ls-tree', 'HEAD', '--', 'shortcut').toString()).toMatch(/^120000 blob /);
+  await put(cwd, { [featurePath]: feature(['src/b.ts']) });
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ ok: true, baseline: { previousPaths: ['src/a.ts'] }, matches: ['src/a.ts'] });
+  await put(cwd, { 'src/a.ts': 'after' });
+  expect(issued(await review(cwd, env))).not.toBe(issued(result));
+});
+
 test('checks directory aliases above a literal watched file on either side of a rename', async () => {
   const { cwd, env, git, init, commit } = await workspace({
     [featurePath]: feature(['lib/**']), 'Ö/f.ts': 'one',

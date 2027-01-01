@@ -65,10 +65,9 @@ test.each(['gate2', 'gate1+2'] as const)('does not infer an empty design or proo
     [questionPath]: JSON.stringify(question),
     [waiverPath]: JSON.stringify({ ...waiver, scope: 'design' }),
   });
-  const request = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate, featureId: plan.featureId });
-  expect(request.snapshot).toBeUndefined();
-  expect(request).toMatchObject({ partial: { plan: formal.plan } });
-  const result = calculateReview(request, Date.parse(waiver.revisitAt));
+  const request = readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate, featureId: plan.featureId });
+  await expect(request).resolves.toMatchObject({ snapshot: undefined, partial: { plan: formal.plan } });
+  const result = calculateReview(await request, Date.parse(waiver.revisitAt));
   expect(result.diagnostics).toMatchObject([{ pointer: '/defeaters', path: featurePath }]);
   expect(result.plan).toStrictEqual(formal.plan);
   expect(result.questions).toStrictEqual([{ ...question, path: questionPath, answerHash: answerHash(question) }]);

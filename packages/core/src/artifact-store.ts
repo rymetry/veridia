@@ -549,7 +549,7 @@ export async function readCodeFiles(
     const names = new Set(await nodeFileOps.names(folder));
     // Git が別名を未追跡としても、旧名で同じ実体を更新できる場合がある。
     // 追跡名で開ける実体だけを確認し、実際の削除や別々のファイルと区別する。
-    for (const { path } of children.get(directory.canonical) ?? []) {
+    for (const { path, directory: prefix } of children.get(directory.canonical) ?? []) {
       const base = posix.basename(path);
       if (names.has(base)) continue;
       const actual = await nodeFileOps.actualName(join(folder, base));
@@ -557,7 +557,7 @@ export async function readCodeFiles(
       const other = await spelling(directory.disk + actual);
       if (!other) return;
       const addition = directory.canonical + posix.basename(other);
-      if (tracked.get(key(other))?.path !== path && (matches(path, true) || matches(addition, true))) return;
+      if (tracked.get(key(other))?.path !== path && (matches(path, prefix) || matches(addition, prefix))) return;
     }
     for (const name of names) {
       const disk = directory.disk + name;
