@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { dirname, join, posix, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { isValidId, normalizeId, parsePlan } from '@veridia/schema';
 import {
   entryKind, isSameEntry, isWorkspaceDirectory, openIndexReader, readCodeFiles, type TrackedName,
 } from './artifact-store.ts';
 import { decisionHistory, featureInputs } from './decision-history.ts';
 import type { GateSnapshot } from './gate-decisions.ts';
-import { categoryOf, type SourceFile } from './gate-inputs.ts';
+import { covers, type SourceFile } from './gate-inputs.ts';
 import { runGitBytes, type Environment } from './git-settings.ts';
 import { ATTRIBUTES_FILE, outsideCodeScope, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 import { isManagedPath } from './managed-path.ts';
@@ -45,12 +45,14 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
     const entries = await treeEntries(git, tree);
     if (!entries) return 'unknown';
     const matches = [];
+    const sameName = (entry: { name: string }) => key(entry.name) === key(name);
+    const resolved = entries.some(entry => entry.type === 'tree' && sameName(entry));
     for (const entry of entries) {
       // 通常ファイルなら旧定義はない。リンクやサブモジュールの先にある定義は、この木からは確認できない。
       if (depth <= parents.length && entry.mode?.startsWith('100')) continue;
-      if (key(entry.name) === key(name) ||
-          (depth < parents.length && entry.type !== 'blob' &&
-            await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
+      // Git が同じ名前とみなすディレクトリがあれば、別の表記のリンクはワークスペースの旧名ではない。
+      if (sameName(entry) || (depth < parents.length && !(resolved && entry.type === 'blob') &&
+          await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
         matches.push(entry);
       }
     }
@@ -82,7 +84,10 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
 
 type PathKey = (path: string) => string;
 type Tracked = { path: string; tag: string; gitlink: boolean; fullPath: string; unmerged: boolean; alias: string };
-type Index = { root: string; prefix: string; entries: Tracked[]; key: PathKey; spelling(path: string): Promise<string | undefined> };
+type Index = {
+  root: string; prefix: string; parents: ReadonlySet<string>; entries: Tracked[];
+  key: PathKey; spelling(path: string): Promise<string | undefined>;
+};
 
 async function locate(cwd: string, git: Git) {
   const reader = await openIndexReader(cwd);
@@ -115,25 +120,27 @@ async function readIndex(git: Git, { root, prefix, isWorkspace }: Workspace): Pr
   }
   // Git の icase は Ö と ö など、ASCII 外の大小文字を同一視しない。
   const key = (path: string) => fold ? path.replace(/[A-Z]/g, letter => letter.toLowerCase()) : path;
-  // listRecorded と同じく同じ深さの候補から選ぶ。Git の icase では拾えない別名を見落とさない。
+  // Git の icase では拾えない別名を見落とさないよう、全体を読んで選ぶ。
   const depth = prefix.split('/').length - 1;
-  const ancestors = ancestorsOf(prefix).slice(1).map(path => ':(top,literal)' + path.slice(0, -1));
-  const pattern = depth ? ':(top,glob)' + '*/'.repeat(depth) + '**' : ':(top,literal)';
-  const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', ...ancestors, pattern]);
+  const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', ':(top,literal)']);
   if (result?.code !== 0) return;
   const rows = result.output.toString().split('\0');
   if (rows.pop() !== '') return;
   const entries = new Map<string, Tracked>();
+  // Git は追加するファイルの親を、大小文字だけが違う追跡中の表記へ置き換えて記録する。
+  const parents = new Set([prefix]);
   for (const row of rows) {
     const [metadata, ...parts] = row.split('\t');
     const fullPath = parts.join('\t');
     const [tag, mode, , stage] = metadata!.split(' ');
     if (!tag || !mode || !fullPath) return;
+    for (const parent of ancestorsOf(fullPath).slice(1, depth + 1)) {
+      if (key(prefix).startsWith(key(parent))) parents.add(parent + prefix.slice(parent.length));
+    }
     const partsOfPath = fullPath.split('/');
     if (partsOfPath.length <= depth) {
       // 祖先が未展開のサブモジュールなら、正本がそろっているかをここから確認できない。
-      if (mode === '160000' && prefix.startsWith(fullPath + '/')) return;
-      if (partsOfPath[0] !== prefix.split('/')[0]) return;
+      if (mode === '160000' && (key(prefix).startsWith(key(fullPath) + '/') || await isWorkspace(fullPath))) return;
       continue;
     }
     const alias = key(fullPath).startsWith(key(prefix)) ? '' : partsOfPath.slice(0, depth).join('/');
@@ -147,7 +154,7 @@ async function readIndex(git: Git, { root, prefix, isWorkspace }: Workspace): Pr
   for (const [other, group] of groups) {
     if (!other || await isWorkspace(other)) selected.push(group);
   }
-  return { root, prefix, entries: selected.flat(), key, spelling };
+  return { root, prefix, parents, entries: selected.flat(), key, spelling };
 }
 
 async function environment(git: Git, workspace: Workspace, featureId: string, confirmed: boolean, key: PathKey): Promise<WatchEnvironment> {
@@ -172,7 +179,6 @@ function blobId(bytes: Uint8Array, oid: string) {
     .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-/** 安全に変換できる属性だけを、比較できる形で返す。 */
 async function convertibleAttributes(git: Git, path: string, source: readonly string[]) {
   // --all なら filter=unspecified も属性名が残る。-filter と filter=unset は同じ出力になる。
   const attrs = await git([...source, 'check-attr', '-z', '--all', '--', path]);
@@ -198,12 +204,12 @@ async function convertibleAttributes(git: Git, path: string, source: readonly st
 }
 
 async function storedBytes(
-  git: Git, { disk: path, bytes }: SourceFile & { disk: string }, tracked: string, fullPath: string, source: readonly string[],
+  git: Git, { disk: path, bytes }: SourceFile & { disk: string }, tracked: readonly string[], fullPath: string, source: readonly string[],
 ) {
-  // Git は属性ファイルの記録をディレクトリ名の大小文字まで区別して探す。表記と取得元のどれで調べても同じ場合だけ変換する。
+  // Git は属性ファイルの記録をディレクトリ名の大小文字まで区別して探す。
   const answers = new Set<string | undefined>();
   for (const origin of source.length ? [[], source] : [source]) {
-    for (const name of new Set([path, tracked])) answers.add(await convertibleAttributes(git, name, origin));
+    for (const name of new Set([path, ...tracked])) answers.add(await convertibleAttributes(git, name, origin));
   }
   if (answers.size !== 1 || answers.has(undefined)) return;
   const converted = await git([...source, 'hash-object', '--', path]);
@@ -229,7 +235,6 @@ async function storedBytes(
   return index === 'crlf' || index === 'mixed' ? bytes : lf;
 }
 
-/** 最上位から順に、path を含むディレクトリ。最上位は空で、ほかは / で終わる。 */
 function ancestorsOf(path: string) {
   return ['', ...Array.from(path.matchAll(/\//g), ({ index }) => path.slice(0, index + 1))];
 }
@@ -281,7 +286,7 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
   const attributes = await git(['ls-files', '--full-name', '-z', '--', ':(top,glob)**/' + ATTRIBUTES_FILE]);
   if (attributes?.code !== 0) return 'unavailable';
   const recorded = new Set(attributes.output.toString().split('\0'));
-  const { root, prefix } = index;
+  const { root, prefix, parents } = index;
   async function omitsAttributes(path: string) {
     for (const directory of ancestorsOf(path)) {
       const name = directory + ATTRIBUTES_FILE;
@@ -293,18 +298,18 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
   const stored = [];
   for (const file of files) {
     const diskPath = prefix + file.disk;
-    const fullPath = fullPaths.get(file.path) ?? prefix + file.path;
-    const bytes = await storedBytes(git, file, fullPath === diskPath ? file.disk : up + fullPath, fullPath,
-      await omitsAttributes(diskPath) ? ['--attr-source=HEAD'] : []);
+    const fullPath = fullPaths.get(file.path);
+    const names = fullPath ? [fullPath] : Array.from(parents, parent => parent + file.path);
+    const bytes = await storedBytes(git, file, names.map(name => name === diskPath ? file.disk : up + name),
+      fullPath ?? prefix + file.path, await omitsAttributes(diskPath) ? ['--attr-source=HEAD'] : []);
     if (!bytes) return 'unavailable';
     stored.push({ path: file.path, bytes });
   }
   return stored;
 }
 
-/** 読めた正本に漏れがあり得る場所と理由。場所は標準の表記で返す。 */
 async function findIncompleteSources(
-  cwd: string, index: Index | undefined, planOnly: boolean, files: readonly SourceFile[],
+  cwd: string, index: Index | undefined, planOnly: boolean, listed: readonly { readonly path: string }[],
 ) {
   const separate = '別の Git リポジトリにある正本は確認できません';
   const problems = new Map<string, string>();
@@ -319,14 +324,17 @@ async function findIncompleteSources(
   if (!index) return problems;
   // Git かファイルシステムが大小文字を区別しなければ、QA/ などの記録も同じ正本を指す。
   const foldsCase = index.key('QA') === 'qa' || await isSameEntry(join(cwd, 'QA'), join(cwd, 'qa'));
-  const present = new Set(files.map(file => file.path));
+  const present = new Set(listed.map(({ path }) => path));
   for (const { tag, path, gitlink, unmerged } of index.entries) {
     const lower = path.toLowerCase();
-    const directory = directories.find(name => name === lower || name === posix.dirname(lower));
+    const directory = directories.find(name => covers(name, lower));
     if (!directory || !(foldsCase || path.startsWith(directory))) continue;
-    const name = directory + path.slice(directory.length);
-    if (name === directory && gitlink) problems.set(name, separate);
-    else if (name === directory || name === PROJECT_FILE || categoryOf(name)) {
+    const child = path.split('/')[directory.split('/').length];
+    const name = child ? directory + '/' + child : directory;
+    // 一覧は直下の隠しファイル以外をすべて正本として調べ、規則に合わない名前も診断する。
+    const inspected = directory === 'qa' ? name.toLowerCase() === PROJECT_FILE : !child?.startsWith('.');
+    if (!child && gitlink) problems.set(name, separate);
+    else if (!child || inspected) {
       if (unmerged) problems.set(name, 'Git の競合が未解決です');
       else if (tag !== 'H' && !present.has(name)) problems.set(name, 'Git の追跡対象が未展開です');
     }
@@ -345,8 +353,10 @@ export async function readReviewWorkspace(
   };
   const location = await locate(cwd, git).catch(() => undefined);
   const index = location && location !== 'non_git' ? await readIndex(git, location).catch(() => undefined) : undefined;
+  // 一覧の診断のうち、実在する項目を指すのは unexpected_file だけ。
+  const listed = [...files, ...diagnostics.filter(({ code }) => code === 'unexpected_file')];
   const problems = index || location === 'non_git'
-    ? await findIncompleteSources(cwd, index, planOnly, files).catch(() => undefined) : undefined;
+    ? await findIncompleteSources(cwd, index, planOnly, listed).catch(() => undefined) : undefined;
   for (const [path, message] of problems ?? [['qa', 'Git の追跡状態を確認できません'] as const]) {
     diagnostics.push({ path, code: 'unexpected_file', pointer: '', line: null, message });
   }
