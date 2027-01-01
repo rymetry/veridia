@@ -118,7 +118,7 @@ function run(
   writeFileSync(join(root, 'calls'), '');
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
-    ['--experimental-strip-types', 'tooling/mutation/run.ts', ...args],
+    ['tooling/mutation/run.ts', ...args],
     // Hook が別のリポジトリを指したままでも、比較先は実行対象のリポジトリで解決する。
     { cwd: root, env: { ...env, GIT_DIR: join(history.root, '.git') }, encoding: 'utf8' },
   );
