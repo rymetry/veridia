@@ -1,9 +1,9 @@
 import { isNonBlankString, type DecisionAudit, type DecisionRecord, type GateKind, type ProjectConfig } from '@veridia/schema';
 import {
-  compareDecisionInputs, evaluateGateDecisions, evaluatePreviousPlan, reviewGate, type GateResult, type GateReview, type GateSnapshot,
+  compareDecisionInputs, evaluateGateDecisions, evaluatePreviousPlan, reviewGate, reviewPlan, unreadSources,
+  type GateResult, type GateReview, type GateSnapshot,
 } from './gate-decisions.ts';
 import { readAudit } from './decision-history.ts';
-import { assessArtifacts } from './gate-conditions.ts';
 import { answerHash, belongsToGate, canonicalJson, sha256, type GateInputs } from './gate-inputs.ts';
 import { checkGateTime } from './gate-plan.ts';
 import { PROJECT_FILE } from './layout.ts';
@@ -21,11 +21,9 @@ export type ReviewInput = Request & (
       readonly snapshot: GateSnapshot;
       readonly previousWatch?: GateSnapshot['watch'];
     }
-  | {
-      readonly snapshot: undefined;
-      readonly questions: GateInputs['questions'];
-      readonly partial?: Pick<GateReview, 'plan' | 'incompleteness'>;
-    }
+  /** 設計だけを読めなかった入力。design と watch は確認できていない。 */
+  | { readonly snapshot: undefined; readonly partial: GateSnapshot }
+  | { readonly snapshot: undefined; readonly partial?: undefined; readonly questions: GateInputs['questions'] }
 );
 
 type RecordedList = readonly string[] | 'not_recorded' | 'unverified';
@@ -77,7 +75,10 @@ export interface ReviewResult extends Request, Selection, Partial<Materials> {
     readonly gate2?: GateResult;
   };
   readonly previousPlans?: readonly Pick<DecisionRecord, 'id' | 'formalTargets' | 'policyReview'>[];
-  readonly comparison?: ReturnType<typeof compare>;
+  readonly comparison?: {
+    readonly inputs: ReturnType<typeof compareInputs>;
+    readonly policies: ReturnType<typeof comparePolicies>;
+  };
   readonly evidence?: ReviewEvidence;
   readonly guidance: readonly ('few_anchors' | 'few_mrs')[];
   readonly reviewHash?: string;
@@ -143,13 +144,20 @@ function guidanceFor({ design, proofRequired }: GateReview, evidence?: ReviewEvi
   return guidance;
 }
 
-function compare(snapshot: GateSnapshot, gate: GateKind, { inputHashes, plan, previousPlans }: GateReview, previous: GateResult) {
-  const inputs = previous.validity === 'none' ? 'none'
-    : previous.issues.some(issue => issue.code === 'decision_conflict') ? 'conflict'
-    : previous.decision && compareDecisionInputs(snapshot, gate, inputHashes, previous.decision) === 'match'
-      ? 'match' : 'unavailable';
+function presentPlan({ id, formalTargets, policyReview }: DecisionRecord) {
+  return { id, formalTargets, policyReview };
+}
+
+function compareInputs(snapshot: GateSnapshot, gate: GateKind, inputHashes: GateReview['inputHashes'], previous: GateResult) {
+  if (previous.validity === 'none') return 'none';
+  if (previous.issues.some(issue => issue.code === 'decision_conflict')) return 'conflict';
+  return previous.decision && compareDecisionInputs(snapshot, gate, inputHashes, previous.decision) === 'match'
+    ? 'match' : 'unavailable';
+}
+
+function comparePolicies({ plan, previousPlans }: Pick<GateReview, 'plan' | 'previousPlans'>) {
   const current = new Map(plan.formalTargets?.map(target => [targetId(target), target]));
-  const policies = previousPlans.map(({ id, formalTargets }) => {
+  return previousPlans.map(({ id, formalTargets }) => {
     if (!formalTargets) return { decisionId: id, changes: 'unavailable' as const };
     const old = new Map(formalTargets.map(target => [targetId(target), target]));
     const changes = [];
@@ -160,7 +168,6 @@ function compare(snapshot: GateSnapshot, gate: GateKind, { inputHashes, plan, pr
     }
     return { decisionId: id, changes };
   });
-  return { inputs, policies } as const;
 }
 
 /** 読み取り時点の入力を再利用する。提示する情報と承認用ハッシュの対象を同一に保つ。 */
@@ -173,8 +180,8 @@ export function calculateReview(
   const planOnly = gate === 'gate1';
   if (!snapshot || snapshot.feature.plan.featureId !== featureId) {
     const partial = input.snapshot ? undefined : input.partial;
-    const owner = (snapshot?.feature.plan ?? partial?.plan)?.featureId;
-    const questions = (input.snapshot ? input.snapshot.questions : input.questions)
+    const owner = (snapshot ?? partial)?.feature.plan.featureId;
+    const questions = (input.snapshot ?? input.partial ?? input).questions
       .filter(({ value }) => belongsToGate(value, featureId, planOnly));
     const summary = readAudit(audit);
     const result = {
@@ -185,11 +192,13 @@ export function calculateReview(
       if (owner) summary.issues.unshift({ code: 'foreign_reference', id: owner });
       return { ...result, issues: summary.issues };
     }
-    const incompleteness = partial.incompleteness.filter(({ value }) => belongsToGate(value, featureId, planOnly));
-    const { issues } = assessArtifacts({
-      questions: questions.map(q => q.value), incompleteness: incompleteness.map(entry => entry.value),
-    }, nowMs);
-    return { ...result, plan: partial.plan, incompleteness: incompleteness.map(located), issues: [...issues, ...summary.issues] };
+    const review = reviewPlan(partial, nowMs, gate);
+    const { plan, issues, warnings, previous, previousPlans } = review;
+    return {
+      ...result, plan, warnings, previous, issues: [...issues, ...summary.issues],
+      incompleteness: review.incompleteness.map(located), previousPlans: previousPlans.map(presentPlan),
+      comparison: { inputs: 'unavailable', policies: comparePolicies(review) },
+    };
   }
 
   const review = reviewGate(snapshot, nowMs, gate, audit);
@@ -209,11 +218,14 @@ export function calculateReview(
     incompleteness: incompleteness.map(located),
     charters: charters.map(located),
     previous,
-    previousPlans: previousPlans.map(({ id, formalTargets, policyReview }) => ({ id, formalTargets, policyReview })),
-    comparison: compare(snapshot, gate, review, 'gate2' in previous ? previous.gate2 : previous.gate1),
+    previousPlans: previousPlans.map(presentPlan),
+    comparison: {
+      inputs: compareInputs(snapshot, gate, review.inputHashes, 'gate2' in previous ? previous.gate2 : previous.gate1),
+      policies: comparePolicies(review),
+    },
     evidence: presented,
     guidance: guidanceFor(review, presented),
   };
-  if (diagnostics.length || review.issues.length) return result;
+  if (diagnostics.length || review.issues.length || unreadSources(snapshot, gate).length) return result;
   return { ...result, reviewHash: sha256(canonicalJson(result)) };
 }

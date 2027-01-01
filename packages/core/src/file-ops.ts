@@ -79,11 +79,13 @@ export function pointsToFile(path: string) {
   return unless(['ENOENT'], false, async () => (await stat(path)).isFile());
 }
 
+/** なければ undefined。長すぎてこの環境では作れない名前は、削除と区別できるよう null。 */
 export function entryIdentity(path: string) {
-  return unless<string | undefined>(['ENOENT'], undefined, async () => {
-    const { dev, ino, mode } = await lstat(path, { bigint: true });
-    return [dev, ino, mode & BigInt(constants.S_IFMT)].join(':');
-  });
+  return unless<string | null | undefined>(['ENAMETOOLONG'], null, () =>
+    unless<string | undefined>(['ENOENT', 'ENOTDIR'], undefined, async () => {
+      const { dev, ino, mode } = await lstat(path, { bigint: true });
+      return [dev, ino, mode & BigInt(constants.S_IFMT)].join(':');
+    }));
 }
 
 export const nodeFileOps: FileOps = {

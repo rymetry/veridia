@@ -30,10 +30,27 @@ export function filePaths() {
   };
 }
 
+/** 検証済みの資料としては使わず、前回との比較に使える事実だけを残す。 */
+export interface UnparsedSource {
+  /** ディレクトリを指す場合は、配下をすべて含む。 */
+  readonly path: string;
+  /** 正本として確定した内容を読めなければ省く。 */
+  readonly sha256?: string;
+  readonly category: 'project' | (typeof TIER1_DIRECTORIES)[number]['category'];
+  readonly ownerFeatureId: string | null;
+  readonly scope: 'plan' | 'design' | null;
+}
+
+/** path がディレクトリなら、配下の target も含む。 */
+export function covers(path: string, target: string) {
+  return (target + '/').startsWith(path + '/');
+}
+
 /** 同じ読み取りから得た生バイトとスキーマ検証済みのプレーンオブジェクト。判定中に値が変わる getter 等は対象外。 */
 export interface GateInputs {
   /** 設計の編集中に識別できる参照先。履歴の所属確認だけに使い、回答や受容の根拠にはしない。 */
   readonly draftReferences?: readonly { readonly id: string; readonly feature: string }[];
+  readonly unparsed?: readonly UnparsedSource[];
   readonly project: ProjectConfig;
   readonly feature: SourceFile & { readonly plan: FeaturePlan; readonly design: FeatureDesign };
   readonly questions: readonly (SourceFile & { readonly value: QuestionRecord })[];
@@ -170,7 +187,9 @@ export function belongsToGate(record: QuestionRecord | IncompletenessRecord, fea
 }
 
 // 同一の読取結果を履歴・パス衝突・ハッシュ・監視の全検査で共有する。
-export function readGateInputs({ feature, project, questions, incompleteness, charters, draftReferences }: GateInputs, pathOf = filePaths()): GateInputs {
+export function readGateInputs(
+  { feature, project, questions, incompleteness, charters, draftReferences, unparsed }: GateInputs, pathOf = filePaths(),
+): GateInputs {
   function readFile<T>(file: SourceFile & { readonly value: T }) {
     return { path: pathOf(file), bytes: file.bytes, value: file.value };
   }
@@ -178,7 +197,7 @@ export function readGateInputs({ feature, project, questions, incompleteness, ch
   const current = { ...plan };
   if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
   return {
-    project, draftReferences, feature: { path: pathOf(feature), bytes, plan: current, design },
+    project, draftReferences, unparsed, feature: { path: pathOf(feature), bytes, plan: current, design },
     questions: questions.map(readFile), incompleteness: incompleteness.map(readFile), charters: charters.map(readFile),
   };
 }

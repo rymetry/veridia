@@ -5,9 +5,9 @@ import {
 } from '@veridia/schema';
 import type { ArtifactReader } from './artifact-store.ts';
 import { reviewReferences, scanSources, type Diagnostic, type FileFacts } from './check-workspace.ts';
-import type { UnparsedSource } from './gate-decisions.ts';
-import type { GateInputs } from './gate-inputs.ts';
+import { covers, type GateInputs, type UnparsedSource } from './gate-inputs.ts';
 import type { Environment } from './git-settings.ts';
+import { PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 import { OperationError } from './operation-error.ts';
 import type { ReviewInput } from './review.ts';
 import { readReviewWorkspace } from './review-watch.ts';
@@ -18,6 +18,18 @@ export interface ReviewRequest {
   readonly env: Environment;
   readonly featureId: string;
   readonly gate: GateKind;
+}
+
+/** 一覧と Git の診断は、正本として確定できないファイルかディレクトリを指す。 */
+function unreadAt({ path }: Diagnostic) {
+  const sources: UnparsedSource[] = [];
+  for (const { category, directory } of [{ category: 'project', directory: PROJECT_FILE }, ...TIER1_DIRECTORIES] as const) {
+    const inside = covers(directory, path);
+    if (inside || covers(path, directory)) {
+      sources.push({ path: inside ? path : directory, category, ownerFeatureId: null, scope: null });
+    }
+  }
+  return sources;
 }
 
 /** 決裁時も排他区間内で正本と監視コードを読み直し、この結果を calculateReview に渡す。 */
@@ -45,17 +57,16 @@ export async function readReviewInput(
   const charters: GateInputs['charters'][number][] = [];
   const decisions: DecisionRecord[] = [];
   let project: GateInputs['project'] | undefined;
-  let feature: GateInputs['feature'] | Pick<GateInputs['feature'], 'plan'> | undefined;
+  let feature: GateInputs['feature'] | undefined;
+  let designUnread = false;
   const docs: (FileFacts & { ownerLine: number })[] = [];
   const draftReferences: { id: string; feature: string }[] = [];
-  const unparsed: UnparsedSource[] = [];
+  const unparsed = diagnostics.flatMap(unreadAt);
 
   for (const input of files) {
     const { path, category, bytes, sha256 } = input;
     function remember(ownerFeatureId: string | null, scope?: unknown) {
-      if (category === 'questions' || category === 'incompleteness' || category === 'exploratory') {
-        unparsed.push({ path, sha256, category, ownerFeatureId, scope: scope === 'plan' || scope === 'design' ? scope : null });
-      }
+      unparsed.push({ path, sha256, category, ownerFeatureId, scope: scope === 'plan' || scope === 'design' ? scope : null });
     }
     const yaml = parseArtifact(category, bytes);
     if (!yaml.ok) {
@@ -67,8 +78,8 @@ export async function readReviewInput(
     const facts = documentFacts(input, raw, lines, planOnly);
     const owner = facts.ownerFeatureId;
     const related = !owner || owner === featureId;
-    const scope = isPlainRecord(raw) ? raw.scope : undefined;
-    const designOnly = planOnly && (category === 'questions' || category === 'incompleteness') && scope === 'design';
+    const scoped = category === 'questions' || category === 'incompleteness';
+    const scope = scoped && isPlainRecord(raw) ? raw.scope : undefined;
     docs.push({ ...facts, ownerLine: resolveLine(lines, '/feature') });
 
     function report(problems: readonly SchemaProblem[]) {
@@ -80,9 +91,10 @@ export async function readReviewInput(
     function validated<T>(parsed: Parsed<T>) {
       if (parsed.ok) return parsed.value;
       remember(owner, scope);
-      if (designOnly && owner === featureId) {
+      if (scoped && owner === featureId) {
+        // 内容が不正でも、ID を読めれば決裁の参照先が削除されたとは扱わない。
         for (const { id } of facts.definitions) draftReferences.push({ id, feature: owner });
-        return;
+        if (planOnly && scope === 'design') return;
       }
       report(parsed.problems);
     }
@@ -99,18 +111,16 @@ export async function readReviewInput(
         }
         const plan = planned.value;
         const parsed = parseDesign(raw);
-        let design;
-        if (planOnly && !parsed.ok) {
-          if (!related) break;
+        if (!parsed.ok && !planOnly) report(parsed.problems);
+        if (!related) break;
+        if (!parsed.ok) {
           // 設計の別項目を編集中でも、決裁の参照先が削除されたとは限らない。
           for (const { id, kind } of documentFacts(input, raw, lines).definitions) {
             if (kind === 'defeater') draftReferences.push({ id, feature: featureId });
           }
-          design = { schemaVersion: plan.schemaVersion };
-        } else {
-          design = validated(parsed);
+          designUnread = !planOnly;
         }
-        if (related) feature = design ? { path, bytes, plan, design } : { plan };
+        feature = { path, bytes, plan, design: parsed.ok ? parsed.value : { schemaVersion: plan.schemaVersion } };
         break;
       }
       case 'questions': {
@@ -146,10 +156,10 @@ export async function readReviewInput(
   }
   const request = { gate, featureId, diagnostics };
   if (!project || !feature) return { ...request, snapshot: undefined, questions };
-  if (!('design' in feature)) {
-    return { ...request, snapshot: undefined, questions, partial: { plan: feature.plan, incompleteness } };
+  const sources = { project, feature, questions, incompleteness, charters, decisions, draftReferences, unparsed };
+  if (designUnread) {
+    return { ...request, snapshot: undefined, partial: { ...sources, watch: { environment: { kind: 'unknown' }, files: 'unavailable' } } };
   }
-  const sources = { project, feature, questions, incompleteness, charters, decisions, draftReferences };
   const { watch, previousWatch } = await readWatch(sources);
-  return { ...request, snapshot: { ...sources, watch, unparsed }, previousWatch };
+  return { ...request, snapshot: { ...sources, watch }, previousWatch };
 }

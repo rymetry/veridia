@@ -6,8 +6,8 @@ import {
   type ProofIdentity,
 } from '@veridia/schema';
 import {
-  canonicalJson, filePaths, readGateInputs, recordedInputs, selectSnapshotInputs, sha256,
-  type GateInputs, type SelectedGateInputs,
+  canonicalJson, covers, filePaths, readGateInputs, recordedInputs, selectSnapshotInputs, sha256,
+  type GateInputs, type SelectedGateInputs, type UnparsedSource,
 } from './gate-inputs.ts';
 import type { GateDecisionValidity, GateIssue } from './gate-issue.ts';
 import { checkGateTime } from './gate-plan.ts';
@@ -16,21 +16,11 @@ import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDec
 import { policyDecisionIds } from './policy-review.ts';
 import { checkMonitoring, reviewWatch, type MonitoringResult, type WatchSnapshot, type WatchReview } from './watch-paths.ts';
 
-/** 検証済みの資料としては使わず、前回との比較に使える事実だけを残す。 */
-export interface UnparsedSource {
-  readonly path: string;
-  readonly sha256: string;
-  readonly category: 'questions' | 'incompleteness' | 'exploratory';
-  readonly ownerFeatureId: string | null;
-  readonly scope: 'plan' | 'design' | null;
-}
-
 /** 決裁には parseDecision の戻り値を使う。配列の要素を含め、判定中に値が変わらない入力を渡す。 */
 export interface GateSnapshot extends GateInputs {
   readonly decisions: readonly DecisionRecord[];
   readonly watch: WatchSnapshot;
   readonly proof?: ProofIdentity;
-  readonly unparsed?: readonly UnparsedSource[];
 }
 
 export interface GateResult {
@@ -56,12 +46,39 @@ export interface GateReview extends SelectedGateInputs, GatePlanEvaluation {
 }
 
 function readGate(input: GateSnapshot) {
-  const { decisions, watch, proof, unparsed } = input;
+  const { decisions, watch, proof } = input;
   const pathOf = filePaths();
-  return { ...readGateInputs(input, pathOf), decisions, watch, proof, unparsed, pathOf };
+  return { ...readGateInputs(input, pathOf), decisions, watch, proof, pathOf };
 }
 
 type PreparedGate = ReturnType<typeof readGate>;
+
+/** 対象に関係し得る未読の正本。別の機能や、この計画に含まれない資料と読めたものは除く。 */
+export function unreadSources({ feature, unparsed = [] }: GateInputs, gate: GateKind) {
+  return unparsed.filter(({ path, category, ownerFeatureId, scope }) => {
+    if (ownerFeatureId && ownerFeatureId !== feature.plan.featureId) return false;
+    if (category === 'features') return covers(path, feature.path);
+    return gate !== 'gate1' || (category !== 'exploratory' && !(ownerFeatureId && scope === 'design'));
+  });
+}
+
+type Category = UnparsedSource['category'];
+
+/** 資料がないことを根拠にした理由なら、それを読めば打ち消し得る分類を返す。 */
+function resolvedBy({ code, id }: GateIssue): Category | undefined {
+  if (code === 'policy_review_required' || code === 'policy_mapping_invalid') return 'decisions';
+  if (code === 'light_brief_waiver_missing' || code === 'defeater_unresolved') return 'incompleteness';
+  if (code !== 'undefined_reference') return;
+  return id?.startsWith('GATE') ? 'decisions' : id?.startsWith('SES-') ? 'exploratory' : undefined;
+}
+
+function unreadCategories(snapshot: GateSnapshot, gate: GateKind) {
+  return new Set<Category | undefined>(unreadSources(snapshot, gate).map(({ category }) => category));
+}
+
+function decisionsUnread(snapshot: GateSnapshot) {
+  return unreadCategories(snapshot, 'gate1').has('decisions');
+}
 
 function history(snapshot: GateSnapshot) {
   return decisionHistory(snapshot.decisions, featureInputs(snapshot), snapshot);
@@ -142,7 +159,7 @@ function combinedPlanInputsChanged(
   const unparsed = new Map(snapshot.unparsed?.map(file => [file.path, file.sha256]));
   for (const [key, digest] of [...recorded.questions, ...recorded.incompleteness]) {
     const bytes = files.get(key);
-    if ((bytes ? sha256(bytes) : unparsed.get(key)) !== digest) return true;
+    if ((bytes ? sha256(bytes) : unparsed.get(key) ?? current[key]) !== digest) return true;
   }
   return false;
 }
@@ -153,10 +170,16 @@ export function compareDecisionInputs(
   const partial = gate === 'gate1' && decision.gate === 'gate1+2';
   const observed = { ...current };
   let complete = !partial;
-  for (const { path, sha256, category, ownerFeatureId, scope } of snapshot.unparsed ?? []) {
-    if (ownerFeatureId && ownerFeatureId !== snapshot.feature.plan.featureId) continue;
-    if (gate === 'gate1' && (category === 'exploratory' || scope === 'design')) continue;
+  for (const { path, sha256, category, ownerFeatureId, scope } of unreadSources(snapshot, gate)) {
     complete = false;
+    if (category === 'decisions') continue;
+    if (sha256 === undefined) {
+      // 内容が記録時と同じかもしれない資料を、削除や変更とは扱わない。
+      for (const [key, digest] of Object.entries(decision.inputHashes)) {
+        if (covers(path, key) && !Object.hasOwn(observed, key)) observed[key] = digest;
+      }
+      continue;
+    }
     const knownAddition = ownerFeatureId && (gate !== 'gate1' || scope === 'plan');
     if (Object.hasOwn(decision.inputHashes, path) || knownAddition) {
       observed[path] = sha256;
@@ -172,14 +195,17 @@ function latest(
   snapshot: PreparedGate, nowMs: number, slot: Slot | undefined,
   scope: 'gate1' | 'gate2' | 'plan', candidate?: DecisionRecord,
 ): GateResult {
-  if (!slot) return { validity: 'none', issues: [] };
+  if (!slot) return { validity: decisionsUnread(snapshot) ? 'unverified' : 'none', issues: [] };
   if (slot.conflict) return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
   const { prior, decision } = slot;
-  if (decision.outcome === 'rejected') {
-    return { validity: 'invalid', decision, issues: withReferences([{ code: 'rejected' }, ...prior.duplicates], slot) };
-  }
   const partial = scope === 'plan' && decision.gate === 'gate1+2';
   const gate = partial ? 'gate1' : decision.gate;
+  const unread = unreadCategories(snapshot, gate);
+  const confirmed = (issues: GateIssue[]) => issues.filter(issue => !unread.has(resolvedBy(issue)));
+  if (decision.outcome === 'rejected') {
+    const issues = confirmed(withReferences([{ code: 'rejected' }, ...prior.duplicates], slot));
+    return { validity: 'invalid', decision, issues };
+  }
   const selected = selectSnapshotInputs(snapshot, gate);
   const { issues: assessed, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
   const inputs = compareDecisionInputs(snapshot, gate, selected.inputHashes, decision);
@@ -188,7 +214,9 @@ function latest(
     assessed.push({ code: 'inputs_changed' });
   }
   const { plan } = snapshot.feature;
-  const issues = withReferences(assessed, slot, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined);
+  const issues = confirmed(
+    withReferences(assessed, slot, gate !== 'gate2' && plan.requirements.length ? plan.policyReview : undefined),
+  );
   if (gate !== 'gate2' && !policyMatches(decision, snapshot.feature.plan)) {
     issues.push({ code: 'policy_snapshot_mismatch' });
   }
@@ -212,6 +240,13 @@ function prerequisite(plan: GateResult): DecisionRecord | undefined {
   return plan.validity === 'valid' && plan.decision?.gate === 'gate1' ? plan.decision : undefined;
 }
 
+/** 設計承認の前提が未読の決裁にあり、読めた計画決裁より新しい可能性が残るか。 */
+function prerequisiteUnread(snapshot: PreparedGate, plan: Slot | undefined, design: DecisionRecord) {
+  return decisionsUnread(snapshot) &&
+    !snapshot.decisions.some(({ id }) => id === design.prerequisiteDecisionId) &&
+    (!plan || compareTimestamps((plan.conflict ? plan : plan.decision).decidedAt, design.decidedAt) < 0);
+}
+
 function evaluate(snapshot: PreparedGate, nowMs: number, records: ReturnType<typeof history>, candidate?: DecisionRecord) {
   const gate1 = latest(snapshot, nowMs, records.gate1, 'gate1');
   const gate2 = latest(snapshot, nowMs, records.gate2, 'gate2', candidate);
@@ -221,7 +256,7 @@ function evaluate(snapshot: PreparedGate, nowMs: number, records: ReturnType<typ
     const linked = decision.gate === 'gate1+2'
       ? records.gate1 === records.gate2
       : previousPlan && decision.prerequisiteDecisionId === previousPlan.id;
-    if (!linked) {
+    if (!linked && !prerequisiteUnread(snapshot, records.gate1, decision)) {
       const stale: GateResult = { ...gate2, validity: 'stale', issues: [...gate2.issues, { code: 'prerequisite_changed' }] };
       return { gate1, gate2: stale };
     }
@@ -261,6 +296,23 @@ export function evaluateGateCandidate(
   }
   const result = evaluate(snapshot, nowMs, records, candidate);
   return candidate.gate === 'gate1' ? result.gate1 : result.gate2;
+}
+
+/** 設計を読めない入力から、計画と決裁履歴だけで確定する結果を返す。design と watch は判定に使わない。 */
+export function reviewPlan(input: GateSnapshot, nowMs: number, gate: GateKind) {
+  checkGateTime(nowMs);
+  const snapshot = readGate(input);
+  const { prior, gate1 } = history(snapshot);
+  const { plan } = snapshot.feature;
+  const { questions, incompleteness } = selectSnapshotInputs(snapshot, gate);
+  const { issues, warnings } = assessGatePlan({
+    plan, design: undefined, gate, at: nowMs, charters: [],
+    questions: questions.map(q => q.value), incompleteness: incompleteness.map(inc => inc.value),
+  }, prior);
+  return {
+    plan, questions, incompleteness, issues, warnings, previousPlans: prior.policies.previousPlans,
+    previous: { gate1: latest(snapshot, nowMs, gate1, 'plan') },
+  };
 }
 
 export function reviewGate(

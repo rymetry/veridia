@@ -546,7 +546,16 @@ export async function isWorkspaceDirectory(root: string, path: string, prefix: s
   return true;
 }
 
-type TrackedName = { path: string; directory: boolean };
+/** リンクをたどらずに種類を調べる。 */
+export function entryKind(path: string) {
+  return nodeFileOps.kind(path);
+}
+
+export async function isSameEntry(one: string, other: string) {
+  return await entryIdentity(one) === await entryIdentity(other);
+}
+
+export type TrackedName = { path: string; directory: boolean };
 
 type CodeEntry = {
   name: string;
@@ -561,48 +570,55 @@ async function namesByIdentity(folder: string, entries: Iterable<CodeEntry>) {
   return Map.groupBy(names, ({ id }) => id);
 }
 
-async function trackedEntries(
-  folder: string, entries: ReadonlyMap<string, CodeEntry>, children: TrackedName[],
-  matches: (path: string, prefix: boolean) => boolean,
+type LocatedName = { child: TrackedName; same: boolean; entries: CodeEntry[] };
+
+/** 追跡名ごとに同じ実体の項目を返す。same は、Git も同じ名前とみなす項目が見つかったか。 */
+async function locateNames(
+  folder: string, entries: ReadonlyMap<string, CodeEntry>, children: readonly TrackedName[],
+  matches: (path: string, prefix: boolean) => boolean, key: (path: string) => string,
 ) {
-  const recorded = new Set<CodeEntry>();
-  const conflicts = new Set<CodeEntry>();
+  const located: LocatedName[] = [];
   let siblings;
   for (const child of children) {
     const base = posix.basename(child.path);
+    const sameName = (entry: CodeEntry) => key(posix.basename(entry.gitPath)) === key(base);
     const direct = entries.get(base);
-    if (direct?.indexed === child) {
-      recorded.add(direct);
+    if (direct && sameName(direct)) {
+      located.push({ child, same: true, entries: [direct] });
       continue;
     }
     const id = await entryIdentity(join(folder, base));
+    // 取り出せない名前の監視対象を、削除されたものとして扱わない。
+    if (id === null && matches(child.path, child.directory)) return;
     if (!id) continue;
     siblings ??= await namesByIdentity(folder, entries.values());
-    const candidates = siblings.get(id);
+    const candidates = siblings.get(id)?.map(({ entry }) => entry);
     if (!candidates) return;
     // 同じ inode を持つハードリンクは、Git が元の追跡名と同一視する表記で区別する。
-    const original = candidates.find(({ entry }) => entry.indexed === child);
-    if (original) recorded.add(original.entry);
-    else {
-      if (matches(child.path, child.directory)) return;
-      // 候補側の監視範囲は通常の収集と同じ追跡名・除外規則で判定する。
-      for (const { entry } of candidates) conflicts.add(entry);
-    }
+    const originals = candidates.filter(sameName);
+    const same = originals.length > 0;
+    located.push({ child, same, entries: same ? originals : candidates });
   }
-  return { recorded, conflicts };
+  return located;
 }
 
+function byParent(names: Iterable<TrackedName>) {
+  return Map.groupBy(names, ({ path }) => path.slice(0, path.lastIndexOf('/') + 1));
+}
+
+/** former は、改名前の親の下で追跡されている名前。実体の照合だけに使い、収集したファイルの名前には使わない。 */
 export async function readCodeFiles(
   cwd: string, matches: (path: string, prefix: boolean) => boolean,
-  tracked: ReadonlyMap<string, TrackedName>,
+  tracked: ReadonlyMap<string, TrackedName>, former: Iterable<TrackedName>,
   ignored: (path: string) => Promise<boolean | undefined>,
   key: (path: string) => string = path => path,
   spelling: (path: string) => string | Promise<string | undefined> = path => path,
 ) {
   const root = await nodeFileOps.resolve(cwd);
   const files = [];
-  const directories = [{ disk: '', canonical: '' }];
-  const children = Map.groupBy(tracked.values(), ({ path }) => path.slice(0, path.lastIndexOf('/') + 1));
+  const directories = [{ disk: '', canonical: '', former: [''] }];
+  const children = byParent(tracked.values());
+  const formerChildren = byParent(former);
   for (const directory of directories) {
     const folder = join(root, directory.disk);
     const entries = new Map<string, CodeEntry>();
@@ -613,8 +629,25 @@ export async function readCodeFiles(
       const addition = directory.canonical + posix.basename(gitPath);
       entries.set(name, { name, gitPath, addition, indexed: tracked.get(key(gitPath)) });
     }
-    const originals = await trackedEntries(folder, entries, children.get(directory.canonical) ?? [], matches);
-    if (!originals) return;
+    const current = await locateNames(folder, entries, children.get(directory.canonical) ?? [], matches, key);
+    const previous = await locateNames(folder, entries,
+      directory.former.flatMap(path => formerChildren.get(path) ?? []), matches, key);
+    if (!current || !previous) return;
+    const originals = new Set<CodeEntry>();
+    const conflicts = new Set<CodeEntry>();
+    for (const { child, same, entries } of current) {
+      if (!same && matches(child.path, child.directory)) return;
+      // 候補側の監視範囲は通常の収集と同じ追跡名・除外規則で判定する。
+      for (const entry of entries) (same ? originals : conflicts).add(entry);
+    }
+    // ディレクトリは両方の名前で追跡できるので、重なりは子で判定する。
+    const formerPaths = new Map<CodeEntry, string[]>();
+    for (const { child, entries } of previous) {
+      for (const entry of entries) {
+        if (child.directory) formerPaths.set(entry, [...formerPaths.get(entry) ?? [], child.path + '/']);
+        else conflicts.add(entry);
+      }
+    }
     for (const entry of entries.values()) {
       const { name, gitPath, addition, indexed } = entry;
       const disk = directory.disk + name;
@@ -623,7 +656,7 @@ export async function readCodeFiles(
       const kind = await nodeFileOps.kind(absolute);
       if (!directory.disk && kind === 'directory') {
         const lower = name.toLowerCase();
-        if (outsideCodeScope(lower + '/') && await entryIdentity(join(root, lower)) === await entryIdentity(absolute)) continue;
+        if (outsideCodeScope(lower + '/') && await isSameEntry(join(root, lower), absolute)) continue;
       }
       const recorded = indexed?.directory === (kind === 'directory');
       const path = recorded ? indexed.path : addition;
@@ -632,16 +665,16 @@ export async function readCodeFiles(
         if (skip === undefined) return;
         if (skip) continue;
       }
-      if (kind === 'other' && indexed?.directory && originals.recorded.has(entry) && matches(indexed.path, true)) return;
+      if (kind === 'other' && indexed?.directory && originals.has(entry) && matches(indexed.path, true)) return;
       if (!matches(path, kind !== 'file')) continue;
       if (kind !== 'file' && kind !== 'directory') {
         if (!matches(path, false) && await pointsToFile(absolute)) continue;
         return;
       }
-      if (originals.conflicts.has(entry)) return;
+      if (conflicts.has(entry)) return;
       if (kind === 'directory') {
         if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
-        directories.push({ disk: disk + '/', canonical: path + '/' });
+        directories.push({ disk: disk + '/', canonical: path + '/', former: formerPaths.get(entry) ?? [] });
         continue;
       }
       const bytes = await nodeFileOps.read(absolute);
