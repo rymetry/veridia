@@ -566,6 +566,7 @@ async function trackedEntries(
   matches: (path: string, prefix: boolean) => boolean,
 ) {
   const recorded = new Set<CodeEntry>();
+  const conflicts = new Set<CodeEntry>();
   let siblings;
   for (const child of children) {
     const base = posix.basename(child.path);
@@ -582,10 +583,13 @@ async function trackedEntries(
     // 同じ inode を持つハードリンクは、Git が元の追跡名と同一視する表記で区別する。
     const original = candidates.find(({ entry }) => entry.indexed === child);
     if (original) recorded.add(original.entry);
-    else if (matches(child.path, child.directory) ||
-        candidates.some(({ entry }) => matches(entry.addition, child.directory))) return;
+    else {
+      if (matches(child.path, child.directory)) return;
+      // 候補側の監視範囲は通常の収集と同じ追跡名・除外規則で判定する。
+      for (const { entry } of candidates) conflicts.add(entry);
+    }
   }
-  return recorded;
+  return { recorded, conflicts };
 }
 
 export async function readCodeFiles(
@@ -628,8 +632,9 @@ export async function readCodeFiles(
         if (skip === undefined) return;
         if (skip) continue;
       }
-      if (kind === 'other' && indexed?.directory && originals.has(entry) && matches(indexed.path, true)) return;
+      if (kind === 'other' && indexed?.directory && originals.recorded.has(entry) && matches(indexed.path, true)) return;
       if (!matches(path, kind !== 'file')) continue;
+      if (originals.conflicts.has(entry)) return;
       if (kind === 'directory') {
         if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
         directories.push({ disk: disk + '/', canonical: path + '/' });
