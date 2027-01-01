@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest';
 import {
   executeQuery,
   exitFrame,
+  expandModelValues,
   handshakeFrame,
   NonZ3Error,
   parseHandshake,
@@ -29,6 +30,15 @@ test('sends one JSON line per wasm frame, including an empty checkpoint', () => 
   expect(stepFrame('wasm', 'n:checkpoint', '', false))
     .toBe('{"op":"step","reset":false,"smt":"","marker":"n:checkpoint"}\n');
   expect(exitFrame('wasm', 'n:exit')).toBe('{"op":"exit","marker":"n:exit"}\n');
+});
+
+test.each([
+  ['4.15.4', false], ['5.4.2', false], ['5.4.10', false],
+  ['5.5.0', true], ['5.5.0 - build hashcode 1234567890ab', true], ['5.10.0', true], ['6.0.0', true], ['10.0.0', true],
+])('expands repeated strings only while reading values, from Z3 5.5: %s', (version, known) => {
+  expect(expandModelValues('(get-value (x))', version)).toBe(known
+    ? '(set-option :rewriter.max_power_expansion 16777216)\n(get-value (x))\n(set-option :rewriter.max_power_expansion 2)'
+    : '(get-value (x))');
 });
 
 test('distinguishes the solver name from malformed handshake frames', () => {

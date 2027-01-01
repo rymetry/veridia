@@ -19,6 +19,18 @@ export function stepFrame(kind: SolverKind, marker: string, smt: string, reset: 
   return (reset ? '(reset)\n' : '') + (smt ? smt + '\n' : '') + `(echo "${marker}")\n`;
 }
 
+/**
+ * Z3 5.5 からは、文字列の中の繰り返しを畳んだまま値にし、それを使う Bool や Int の値も式のまま返す。
+ * 検算に影響しないよう、値を読む間だけ展開させる。標準出力の上限（16 MiB）より長い値は、どのみち読めない。
+ * それより前の版には送らない。4.15.4 のように、この設定を知らずエラーを返すものがある。
+ */
+export function expandModelValues(getValue: string, version: string): string {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  if (major < 5 || (major === 5 && minor < 5)) return getValue;
+  const limit = (count: number) => `(set-option :rewriter.max_power_expansion ${count})`;
+  return [limit(16 * 1024 * 1024), getValue, limit(2)].join('\n');
+}
+
 export function exitFrame(kind: SolverKind, marker: string): string {
   return kind === 'native'
     ? `(echo "${marker}")\n(exit)\n`

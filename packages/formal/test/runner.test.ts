@@ -79,6 +79,31 @@ describe.each(solvers)('$kind runner', (solver) => {
     });
   });
 
+  test('reads values that depend on a long string the solver is free to choose', async () => {
+    const long = {
+      id: 'long',
+      script: `(declare-const x String) (declare-const y String) (declare-const at Int) (declare-const has Bool)
+        (assert (str.prefixof "id-" x)) (assert (= (str.len x) 300))
+        (assert (= at (str.indexof x "-" 0))) (assert (= has (str.contains x "k"))) (assert (= y (str.replace x "-" "__")))`,
+      outputs: [
+        { name: 'x', sort: { kind: 'string' } }, { name: 'y', sort: { kind: 'string' } },
+        { name: 'at', sort: { kind: 'int' } }, { name: 'has', sort: { kind: 'bool' } },
+      ],
+    } as const;
+    const result = await runQueryBatch(options, [long, typed, long]);
+    expect(result).toMatchObject({ status: 'completed', value: [{ id: 'long' }, expected, { id: 'long' }] });
+    const [answer] = result.status === 'completed' ? result.value : [];
+    const values = answer?.status === 'sat' ? answer.values : {};
+    const text = values.x?.kind === 'string' ? values.x.value : '';
+    expect(text.slice(0, 3)).toBe('id-');
+    // SMT-LIB の長さは、符号単位ではなく文字で数える。
+    expect([...text]).toHaveLength(300);
+    expect(values).toStrictEqual({
+      x: { kind: 'string', value: text }, y: { kind: 'string', value: text.replace('-', '__') },
+      at: { kind: 'int', value: '2' }, has: { kind: 'bool', value: text.includes('k') },
+    });
+  });
+
   test('checks three isolated scopes and decodes typed models in one short-lived process', async () => {
     const result = await runQueryBatch(options, [typed, contradiction, typed]);
     expect(result).toStrictEqual({
