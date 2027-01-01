@@ -136,6 +136,7 @@ async function readIndex(git: Git, { root, prefix, isWorkspace }: Workspace): Pr
     const fullPath = parts.join('\t');
     const [tag, mode, , stage] = metadata!.split(' ');
     if (!tag || !mode || !fullPath) return;
+    // mutator-disable-next-line MethodExpression: 省いたルートは登録済みで、より深い親は prefix の先頭に一致しない。
     for (const parent of ancestorsOf(fullPath).slice(1, depth + 1)) {
       if (key(prefix).startsWith(key(parent))) parents.add(parent + prefix.slice(parent.length));
     }
@@ -187,6 +188,7 @@ async function convertibleAttributes(git: Git, path: string, source: readonly st
   if (attrs?.code !== 0) return;
   const fields = attrs.output.toString().split('\0');
   if (fields.pop() !== '') return;
+  // mutator-disable-next-line ArrayDeclaration: 全組に同じ固定値を足しても、整列後の属性の一致・不一致は変わらない。
   const values = [];
   while (fields.length) {
     const value = fields.pop();

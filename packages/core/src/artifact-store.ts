@@ -561,6 +561,7 @@ type CodeEntry = {
   gitPath: string;
   addition: string;
   indexed: TrackedName | undefined;
+  former: TrackedName[];
 };
 
 async function namesByIdentity(folder: string, entries: Iterable<CodeEntry>) {
@@ -612,9 +613,9 @@ export async function readCodeFiles(
 ) {
   const root = await nodeFileOps.resolve(cwd);
   const files = [];
-  const directories = [{ disk: '', canonical: '', former: [''] }];
   const children = byParent(tracked.values());
   const formerChildren = byParent(trackedUnderAliases);
+  const directories = [{ disk: '', canonical: '', former: formerChildren.get('') ?? [] }];
   for (const directory of directories) {
     const folder = join(root, directory.disk);
     const entries = new Map<string, CodeEntry>();
@@ -623,11 +624,10 @@ export async function readCodeFiles(
       const gitPath = await spelling(directory.disk + name);
       if (!gitPath) return;
       const addition = directory.canonical + posix.basename(gitPath);
-      entries.set(name, { name, gitPath, addition, indexed: tracked.get(key(gitPath)) });
+      entries.set(name, { name, gitPath, addition, indexed: tracked.get(key(gitPath)), former: [] });
     }
     const current = await locateNames(folder, entries, children.get(directory.canonical) ?? [], matches, key);
-    const previous = await locateNames(folder, entries,
-      directory.former.flatMap(path => formerChildren.get(path) ?? []), matches, key);
+    const previous = await locateNames(folder, entries, directory.former, matches, key);
     if (!current || !previous) return;
     const originals = new Set<CodeEntry>();
     const conflicts = new Set<CodeEntry>();
@@ -637,11 +637,11 @@ export async function readCodeFiles(
       for (const entry of entries) (sameGitName ? originals : conflicts).add(entry);
     }
     // ディレクトリは両方の名前で追跡できるので、重なりは子で判定する。
-    const formerPaths = new Map<CodeEntry, string[]>();
     for (const { child, entries } of previous) {
       for (const entry of entries) {
-        if (child.directory) formerPaths.set(entry, [...formerPaths.get(entry) ?? [], child.path + '/']);
-        else conflicts.add(entry);
+        if (child.directory) {
+          for (const nested of formerChildren.get(child.path + '/') ?? []) entry.former.push(nested);
+        } else conflicts.add(entry);
       }
     }
     for (const entry of entries.values()) {
@@ -670,7 +670,7 @@ export async function readCodeFiles(
       if (conflicts.has(entry)) return;
       if (kind === 'directory') {
         if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
-        directories.push({ disk: disk + '/', canonical: path + '/', former: formerPaths.get(entry) ?? [] });
+        directories.push({ disk: disk + '/', canonical: path + '/', former: entry.former });
         continue;
       }
       const bytes = await nodeFileOps.read(absolute);
