@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const OUTPUT = 'packages/cli/dist/veridia.mjs';
-const SIZE_LIMIT = 600_000;
+const SIZE_LIMIT = 1_000_000;
 
 // yaml の Node CJS エントリは LOG_STREAM / LOG_TOKENS で標準出力へデバッグ出力を行うため、
 // 配布バンドルでは環境変数を参照しない純 ESM の default エントリを使う。

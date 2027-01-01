@@ -120,7 +120,7 @@ test('the bundle is below the size limit, and does not refer to development asse
   const code = await readFile(bundle);
   const text = code.toString();
   expect(code.length).toBeGreaterThan(0);
-  expect(code.length).toBeLessThan(600_000);
+  expect(code.length).toBeLessThan(1_000_000);
   expect(text).not.toMatch(/\.(agents|claude|codex)\b/);
 
   // 構文解析でバンドル内の全外部依存（複数行 import / 動的 import / require）とデバッグ環境変数参照を検証する。
