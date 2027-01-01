@@ -190,7 +190,7 @@ function isDesignMode(value: unknown): value is DesignMode {
   return DESIGN_MODE_SET.has(value);
 }
 
-function resolveLine(lines: ReadonlyMap<string, number>, pointer: string): number {
+export function resolveLine(lines: ReadonlyMap<string, number>, pointer: string): number {
   const segments = pointer.split('/');
   for (const offset of segments.keys()) {
     const line = lines.get(segments.slice(0, segments.length - offset).join('/'));
@@ -247,59 +247,20 @@ export function parseArtifact(category: Category, bytes: Uint8Array) {
 
 export function extractFile(input: FileInput): FileFacts {
   const { bytes, ...hash } = input;
-  const { path } = hash;
   const diagnostics: Diagnostic[] = [];
-  const definitions: Definition[] = [];
-  const edges: TraceEdge[] = [];
-  const metadata: FileMetadata = {};
-  let owner: string | null = null;
-
-  if (hash.tier === 1) {
-    const { category } = hash;
-    const yaml = parseArtifact(category, bytes);
-    if (!yaml.ok) {
-      diagnostics.push({
-        code: 'yaml_syntax',
-        path,
-        line: yaml.line,
-        pointer: '',
-        message: yaml.message,
-      });
-    } else {
+  if (input.tier === 1) {
+    const yaml = parseArtifact(input.category, bytes);
+    if (yaml.ok) {
       const { value, lines } = yaml.document;
-      for (const problem of schemaProblems(category, value)) {
-        diagnostics.push({ ...problem, path, line: resolveLine(lines, problem.pointer) });
-      }
-      if (isPlainRecord(value)) {
-        // バージョン違いでも機能を識別できれば、所属するスコープで診断する。
-        if (category !== 'project') {
-          owner = validId(category === 'features' ? value.featureId : value.feature, 'feature');
-        }
-        if (value.schemaVersion === SCHEMA_VERSION) {
-          collect({
-            path,
-            category,
-            raw: value,
-            lines,
-            owner,
-            diagnostics,
-            definitions,
-            edges,
-            metadata,
-          });
-        }
-      }
+      const facts = documentFacts(input, value, lines);
+      const problems = schemaProblems(input.category, value).map(problem => ({
+        ...problem, path: input.path, line: resolveLine(lines, problem.pointer),
+      }));
+      return { ...facts, diagnostics: [...problems, ...facts.diagnostics] };
     }
+    diagnostics.push({ code: 'yaml_syntax', path: input.path, line: yaml.line, pointer: '', message: yaml.message });
   }
-
-  return {
-    ...hash,
-    ownerFeatureId: owner,
-    metadata,
-    diagnostics,
-    definitions,
-    edges,
-  };
+  return { ...hash, ownerFeatureId: null, metadata: {}, diagnostics, definitions: [], edges: [] };
 }
 
 type Document = {
@@ -351,7 +312,25 @@ function revisitWarning(
   };
 }
 
-function collect(doc: Document): void {
+/** 設計途中でも識別できる定義と参照を、スキーマ検証の成否から独立して拾う。 */
+export function documentFacts(
+  input: FileInput & { tier: 1 }, value: unknown, lines: ReadonlyMap<string, number>, planOnly?: boolean,
+) {
+  const { bytes: _, ...hash } = input;
+  const { path, category } = input;
+  const definitions: Definition[] = [];
+  const edges: TraceEdge[] = [];
+  const diagnostics: Diagnostic[] = [];
+  const metadata: FileMetadata = {};
+  const raw = isPlainRecord(value) ? value : {};
+  const owner = category === 'project' ? null : validId(category === 'features' ? raw.featureId : raw.feature, 'feature');
+  if (raw.schemaVersion === SCHEMA_VERSION) {
+    collect({ path, category, raw, lines, owner, diagnostics, definitions, edges, metadata }, planOnly);
+  }
+  return { ...hash, ownerFeatureId: owner, metadata, diagnostics, definitions, edges };
+}
+
+function collect(doc: Document, planOnly?: boolean): void {
   const { path, category, raw, lines, owner, definitions, edges, diagnostics, metadata } = doc;
   function diagnostic(code: DiagnosticCode, pointer: string, message: string): Diagnostic {
     return { code, path, line: resolveLine(lines, pointer), pointer, message };
@@ -447,6 +426,29 @@ function collect(doc: Document): void {
       define(validId(entry.id, 'requirement'), 'requirement', `/requirements/${index}/id`);
     }
 
+    // レビューでは未完成の計画でも、廃止済みの識別子と計画上のモデル名を予約する。
+    const planned = new Map<string, string>();
+    if (planOnly !== undefined) {
+      for (const [index, entry] of records(raw.formalTargets)) {
+        const id = validId(entry.modelId, 'model');
+        if (id) planned.set(id, `/formalTargets/${index}/modelId`);
+      }
+      if (isPlainRecord(raw.retired)) {
+        for (const [field, kind] of [
+          ['requirements', 'requirement'], ['models', 'model'], ['defeaters', 'defeater'], ['sessions', 'session'],
+        ] as const) {
+          const ids = raw.retired[field];
+          if (!Array.isArray(ids)) continue;
+          for (const [index, id] of ids.entries()) {
+            define(validId(id, kind), kind === 'session' ? 'inlineSession' : kind, `/retired/${field}/${index}`);
+          }
+        }
+      }
+    }
+    function reserveModels() {
+      for (const [id, pointer] of planned) define(id, 'model', pointer);
+    }
+    if (planOnly) return reserveModels();
     const modes = new Set<DesignMode>();
     const inlineCharters = new Set<string>();
     for (const [index, entry] of records(raw.designModes)) {
@@ -476,6 +478,7 @@ function collect(doc: Document): void {
         );
         continue;
       }
+      if (id && mode === 'formal-z3-mr') planned.delete(id);
       define(id, exploratory ? 'inlineSession' : 'model', `${base}/id`);
       let body: unknown;
       if (exploratory) {
@@ -501,6 +504,7 @@ function collect(doc: Document): void {
             ),
       );
     }
+    reserveModels();
     if (
       tailoring !== undefined &&
       checkTailoringConstraints({

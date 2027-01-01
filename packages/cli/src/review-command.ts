@@ -69,9 +69,35 @@ export function formatReview(data: ReviewResult) {
       ? `回答　${JSON.stringify(question.answer)}　根拠　${JSON.stringify(question.rationale)}` : '未裁定';
     summary.push(`${question.id}　${JSON.stringify(question.question)}　${answer}`);
   }
+  if (data.previous) {
+    const status = { none: '前回なし', valid: '有効', unverified: '未確認', invalid: '無効', stale: '失効' };
+    for (const [gate, result] of Object.entries(data.previous)) {
+      summary.push(`前回の${gate}　${status[result.validity]}`);
+      for (const issue of result.issues) summary.push(`前回の${gate}　${issue.code}`);
+    }
+  }
+  if (data.comparison) {
+    const inputs = { none: '前回なし', match: '入力識別値が一致', conflict: '決裁競合', unavailable: '旧正本の内容は比較不能' };
+    summary.push(`前回との比較　${inputs[data.comparison.inputs]}`);
+    for (const { decisionId, changes } of data.comparison.policies) {
+      if (changes === 'unavailable') summary.push(`${decisionId}　旧方針は比較不能`);
+    }
+  }
+  for (const guide of data.guidance) {
+    const threshold = guide === 'few_anchors' ? 'Anchor の目安は2点以上' : 'MR の目安は3本以上';
+    summary.push(threshold + 'です。不足の理由と残るリスクを確認してください。');
+  }
+  const labels = { explicit: '明記', interpretation: '解釈', unverified: '未確認', not_recorded: '未記録' };
   const links = data.evidence?.links;
-  if (Array.isArray(links)) {
-    for (const { kind, id, basis } of links) summary.push(`${kind}　${id}　${basis}`);
+  if (links && typeof links !== 'string') {
+    for (const { kind, id, basis } of links) summary.push(`${kind}　${id}　${labels[basis]}`);
+  }
+  if (data.evidence) {
+    const fields = { links: '対応', calculations: '計算', assumptions: '仮定', omissions: '原文にない点', counterexamples: '反例' };
+    for (const [key, label] of Object.entries(fields)) {
+      const value = data.evidence[key as keyof typeof fields];
+      if (typeof value === 'string') summary.push(`${label}　${labels[value]}`);
+    }
   }
   const parts = [summary.map(sanitizeTextField).join('\n')];
   for (const [key, label] of Object.entries(sections)) {

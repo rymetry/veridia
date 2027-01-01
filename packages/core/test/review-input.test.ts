@@ -1,7 +1,8 @@
 import { rm } from 'node:fs/promises';
 import { expect, onTestFinished, test } from 'vitest';
-import { answerHash, calculateReview, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
-import { featureText, now, plan, project, question, waiver } from './gate-fixtures.ts';
+import { answerHash, calculateReview, checkWorkspace, openArtifactReader, readReviewInput, type ReviewRequest } from '../src/index.ts';
+import { approval, downgrade, watched, withFeature } from './gate-approval-fixtures.ts';
+import { featureText, file, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 import { everything, put, workspaceWith, type Files } from './workspace.ts';
 
 const featurePath = 'qa/features/order.yaml';
@@ -103,7 +104,7 @@ test('rejects ambiguous IDs, invalid references and unreadable records while kee
   const rejected = await review('gate1');
   expect(rejected.diagnostics.filter(d => d.code === 'duplicate_id')).toHaveLength(1);
   expect(rejected.diagnostics).toContainEqual(expect.objectContaining({
-    code: 'duplicate_id', path: copy, pointer: '/featureId', line: 3, message: '機能 ID FEAT-Order が重複しています',
+    code: 'duplicate_id', path: copy, pointer: '/featureId', line: 3, message: '識別子 FEAT-Order は qa/features/order.yaml で既に定義されています',
   }));
   expect(rejected.diagnostics).toContainEqual(expect.objectContaining({ code: 'yaml_syntax', path: unowned, pointer: '' }));
   expect(new Set(rejected.diagnostics.map(d => d.path))).toEqual(new Set([copy, bad, unowned]));
@@ -120,7 +121,7 @@ test('keeps code and design questions out of Gate 1 and rejects incomplete plan 
   const reader = await openArtifactReader(cwd);
   const request = { cwd, env: {}, gate: 'gate1', featureId: plan.featureId } as const;
   const input = await readReviewInput(reader, request);
-  expect(input.snapshot?.watch).toStrictEqual({ environment: { kind: 'unknown' }, files: [] });
+  expect(input.snapshot?.watch).toStrictEqual({ environment: { kind: 'unknown' }, files: 'unavailable' });
   expect(calculateReview(input, now).questions).toStrictEqual([answer]);
   await put(cwd, { [questionPath]: JSON.stringify({ ...question, answer: '' }) });
   const failed = calculateReview(await readReviewInput(reader, request), now);
@@ -129,10 +130,10 @@ test('keeps code and design questions out of Gate 1 and rejects incomplete plan 
 });
 
 test('keeps the version of an answer after the target feature disappears', async () => {
-  const { review } = await setup({ 'qa/project.yaml': JSON.stringify(project), [questionPath]: JSON.stringify(question) });
+  const { review } = await setup({ 'qa/project.yaml': JSON.stringify(project), [questionPath]: JSON.stringify(question, null, 2) });
   const result = await review('gate1');
   expect(result.diagnostics).toStrictEqual([{
-    code: 'undefined_reference', path: questionPath, pointer: '/feature', line: null,
+    code: 'undefined_reference', path: questionPath, pointer: '/feature', line: 4,
     message: '機能 FEAT-order が見つかりません',
   }]);
   expect(result.questions).toStrictEqual([answer]);
@@ -167,8 +168,8 @@ test('blocks a requirement id that is also defined in a different feature', asyn
   for (const gate of ['gate1', 'gate1+2'] as const) {
     const result = await review(gate);
     expect(result.diagnostics).toStrictEqual([{
-      code: 'duplicate_id', path: other, pointer: '', line: null,
-      message: '識別子 REQ-a は qa/features/order.yaml と重複しています',
+      code: 'duplicate_id', path: other, pointer: '/requirements/0/id', line: 1,
+      message: '識別子 REQ-a は qa/features/order.yaml で既に定義されています',
     }]);
     expect(result).not.toHaveProperty('reviewHash');
   }
@@ -191,7 +192,7 @@ test('checks an external charter against inline declarations in other features',
       exploratoryCharters: { [id]: { title: '調査' } },
     });
   }
-  const foreign = { ...charter, feature: 'FEAT-third', id: 'SES-other' };
+  const foreign = { ...charter, feature: 'FEAT-third', id: 'SES-other', requirements: ['REQ-c'], risks: ['RISK-REQ-c'] };
   await put(cwd, {
     [other]: definition('SES-other'),
     'qa/exploratory/third.md': '---\n' + JSON.stringify(foreign) + '\n---\n別機能の検証',
@@ -199,7 +200,7 @@ test('checks an external charter against inline declarations in other features',
   expect(await review('gate1+2')).toStrictEqual(before);
   await put(cwd, { [other]: definition(charter.id) });
   const result = await review('gate1+2');
-  expect(result.diagnostics).toMatchObject([{ code: 'duplicate_id', path: other, message: expect.stringContaining(charter.id) }]);
+  expect(result.diagnostics).toMatchObject([{ code: 'duplicate_id', path: charterPath, message: expect.stringContaining(charter.id) }]);
   expect(result).not.toHaveProperty('reviewHash');
   expect((await review('gate1')).reviewHash).toBeDefined();
 });
@@ -221,8 +222,270 @@ test.each(['neither', 'selected', 'other'])('detects cross-feature design confli
   expect((await review('gate1')).reviewHash).toBeDefined();
   const result = await review('gate1+2');
   expect(result.diagnostics).toStrictEqual([{
-    code: 'duplicate_id', path: other, pointer: '', line: null,
-    message: '識別子 DEF-shared は qa/features/order.yaml と重複しています',
+    code: 'duplicate_id', path: featurePath, pointer: retired === 'selected' ? '/retired/defeaters/0' : '/defeaters/0/id', line: 1,
+    message: '識別子 DEF-shared は qa/features/another.yaml で既に定義されています',
   }]);
   expect(result).not.toHaveProperty('reviewHash');
+});
+
+const otherFeature = 'qa/features/other.yaml';
+const foreignPlan = { ...JSON.parse(featureText), featureId: 'FEAT-other', title: '' };
+const approved = approval(snapshot, 'gate1', 1);
+const approvedPath = 'qa/decisions/GATE1-first.yaml';
+test.each([
+  ['REQ-a', otherFeature, foreignPlan],
+  ['Q-answer', 'qa/questions/Q-other.yaml', { ...question, feature: 'FEAT-other', question: '' }],
+  ['INC-waiver', 'qa/incompleteness/INC-other.yaml', { ...waiver, feature: 'FEAT-other', description: '' }],
+  ['GATE1-1', 'qa/decisions/GATE1-dup.yaml', { ...approved, feature: 'FEAT-other', decidedBy: '' }],
+  ['EXIT-A', 'qa/project.yaml', { ...project, exitCriteria: [...project.exitCriteria, { ...project.exitCriteria[0], id: 'EXIT-A' }] }],
+] as const)('detects a duplicate %s before schema validation discards it', async (id, path, raw) => {
+  const { review } = await setup({
+    ...base, [approvedPath]: JSON.stringify(approved), [waiverPath]: JSON.stringify(waiver), [path]: JSON.stringify(raw),
+  });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    const result = await review(gate);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'duplicate_id', line: 1, message: expect.stringContaining(id),
+    }));
+    expect(result).not.toHaveProperty('reviewHash');
+  }
+});
+
+test('checks only inbound references from a different feature', async () => {
+  const path = 'qa/questions/Q-cross.yaml';
+  const other = { ...question, id: 'Q-cross', feature: 'FEAT-other', requirements: ['REQ-a'] };
+  const { cwd, review } = await setup({
+    ...base, [path]: JSON.stringify(other),
+    [otherFeature]: JSON.stringify({ ...foreignPlan, requirements: [{ ...foreignPlan.requirements[0], id: 'REQ-b' }] }),
+  });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    const rejected = await review(gate);
+    expect(rejected.diagnostics).toMatchObject([{ code: 'foreign_reference', path, pointer: '/requirements/0', line: 1 }]);
+    expect(rejected).not.toHaveProperty('reviewHash');
+  }
+  await put(cwd, { [path]: JSON.stringify({ ...other, requirements: ['REQ-b'] }) });
+  expect((await review('gate1')).reviewHash).toBeDefined();
+});
+
+test('separates invalid design bodies from identifiable design definitions', async () => {
+  const defeaters = [{ id: 'DEF-both', doubt: '例外', requirements: ['REQ-a'] }];
+  const { review } = await setup({
+    ...base, [featurePath]: JSON.stringify({ ...JSON.parse(featureText), defeaters }),
+    [otherFeature]: JSON.stringify({
+      ...foreignPlan, designModes: 'broken', requirements: [{ ...foreignPlan.requirements[0], id: 'REQ-b' }],
+      defeaters: [{ ...defeaters[0], requirements: ['REQ-b'] }],
+    }),
+  });
+  expect((await review('gate1')).reviewHash).toBeDefined();
+  const failed = await review('gate1+2');
+  expect(failed.diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/defeaters/0/id' }]);
+  expect(failed).not.toHaveProperty('reviewHash');
+});
+
+test.each(['gate2', 'gate1+2'] as const)('keeps a readable plan and due waiver with an invalid design in %s', async gate => {
+  const { review } = await setup({
+    ...base, [waiverPath]: JSON.stringify(waiver),
+    [featurePath]: JSON.stringify({ ...JSON.parse(featureText), designModes: 'unfinished' }),
+  });
+  const rejected = await review(gate, Date.parse(waiver.revisitAt));
+  expect(rejected.plan).toStrictEqual(plan);
+  expect(rejected.incompleteness).toStrictEqual([{ path: waiverPath, ...waiver }]);
+  expect(rejected.issues).toContainEqual({ code: 'revisit_at_due', id: waiver.id });
+  expect(rejected.diagnostics).toMatchObject([{ path: featurePath, pointer: '/designModes' }]);
+  expect(rejected).not.toHaveProperty('reviewHash');
+});
+
+test('preserves a reviewed policy when an explicitly referenced design answer becomes unfinished', async () => {
+  const prior = approval(watched(['src/**'], 'required'), 'gate1', 0);
+  const next = watched(['src/**'], 'diagnostic', { ...downgrade, previousDecisionId: prior.id });
+  const value = { ...question, id: 'Q-design', scope: 'design' as const };
+  const path = 'qa/questions/Q-design.yaml';
+  const current = { ...next, decisions: [prior], questions: [{ ...file(path, JSON.stringify(value)), value }] };
+  const joint = { ...approval(current, 'gate1+2', 1), questions: [value.id] };
+  const { cwd, review } = await setup({
+    'qa/project.yaml': JSON.stringify(project), [featurePath]: watched(['src/**'], 'diagnostic').feature.bytes,
+    [path]: JSON.stringify(value), [approvedPath]: JSON.stringify(prior), 'qa/decisions/GATE12-1.yaml': JSON.stringify(joint),
+  });
+  expect((await review('gate1')).reviewHash).toBeDefined();
+  await put(cwd, { [path]: JSON.stringify({ ...value, answer: '' }) });
+  const planOnly = await review('gate1');
+  expect(planOnly.issues).toStrictEqual([]);
+  expect(planOnly.reviewHash).toBeDefined();
+  expect((await review('gate1+2')).diagnostics).toMatchObject([{ path, pointer: '/answer' }]);
+  await rm(cwd + '/' + path);
+  expect((await review('gate1')).issues).toContainEqual({ code: 'policy_review_required', id: prior.id });
+});
+
+test('refuses to select a plan by filename when two files claim the same feature', async () => {
+  const { review } = await setup({ ...base, [otherFeature]: featureText.replace('注文', '別の注文') });
+  const result = await review('gate1');
+  expect(result.plan).toBeUndefined();
+  expect(result.questions).toStrictEqual([answer]);
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'duplicate_id', pointer: '/featureId' }));
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each([
+  [approvedPath, JSON.stringify(approved)], [waiverPath, JSON.stringify(waiver)],
+  [charterPath, '---\n' + JSON.stringify(charter) + '\n---\n探索'],
+])('reports an orphaned owner at %s', async (path, content) => {
+  const { review } = await setup({ 'qa/project.yaml': JSON.stringify(project), [path]: content });
+  const result = await review('gate1+2');
+  expect(result.diagnostics).toMatchObject([{ code: 'undefined_reference', path, pointer: '/feature', line: path === charterPath ? 2 : 1 }]);
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('locates a missing field at its parent line', async () => {
+  const { review } = await setup({ ...base, [questionPath]: JSON.stringify({ ...question, answer: undefined }) });
+  expect((await review('gate1')).diagnostics).toContainEqual(expect.objectContaining({ path: questionPath, line: 1 }));
+});
+
+test.each(['qa/project.yaml', 'qa/decisions', 'qa/decisions/GATE1-old.yaml'])(
+  'reports an I/O failure with a relative source path for %s', async path => {
+    const { cwd } = await setup({ ...base, 'qa/decisions/GATE1-old.yaml': 'invalid' });
+    const reader = await openArtifactReader(cwd);
+    const fail = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+    const failing = {
+      ...reader,
+      read: (file: Parameters<typeof reader.read>[0]) => file === path ? fail() : reader.read(file),
+      list: (dir: Parameters<typeof reader.list>[0]) => dir === path ? fail() : reader.list(dir),
+    };
+    await expect(readReviewInput(failing, { cwd, env: {}, gate: 'gate1', featureId: plan.featureId }))
+      .rejects.toMatchObject({ code: 'READ_FAILED', details: { path }, cause: { code: 'EACCES' } });
+  },
+);
+
+test('retains malformed inbound references without reporting unrelated schema errors', async () => {
+  const path = 'qa/questions/Q-foreign.yaml';
+  const foreign = { ...question, id: 'Q-foreign', feature: 'FEAT-other', requirements: 'REQ-a', answer: '' };
+  const { review } = await setup({ ...base, [path]: JSON.stringify(foreign) });
+  const result = await review('gate1');
+  expect(result.diagnostics).toMatchObject([{ path, pointer: '/requirements', line: 1 }]);
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('reserves retired IDs even in an unfinished foreign plan', async () => {
+  const raw = { ...foreignPlan, requirements: [], retired: { requirements: ['REQ-a'] } };
+  const { review } = await setup({ ...base, [otherFeature]: JSON.stringify(raw) });
+  expect((await review('gate1')).diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/retired/requirements/0' }]);
+});
+
+test('reserves model IDs in unfinished plans without requiring a design', async () => {
+  const current = watched(['src/**'], 'diagnostic');
+  const other = { ...foreignPlan, requirements: [], formalTargets: current.feature.plan.formalTargets };
+  const { review } = await setup({ ...base, [featurePath]: current.feature.bytes, [otherFeature]: JSON.stringify(other) });
+  expect((await review('gate1')).diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/formalTargets/0/modelId' }]);
+});
+
+test('keeps the identity of a referenced defeater while a design is being edited', async () => {
+  const prior = approval(watched(['src/**'], 'required'), 'gate1', 0);
+  const defs = { defeaters: [{ id: 'DEF-shared', requirements: ['REQ-a'], doubt: '再注文' }] };
+  const current = withFeature(watched(['src/**'], 'diagnostic', { ...downgrade, previousDecisionId: prior.id }), defs);
+  const joint = { ...approval({ ...current, decisions: [prior] }, 'gate1+2', 1), defeaters: ['DEF-shared'] };
+  const design = withFeature(watched(['src/**'], 'diagnostic'), defs);
+  const { cwd, review } = await setup({
+    'qa/project.yaml': JSON.stringify(project), [featurePath]: design.feature.bytes,
+    [approvedPath]: JSON.stringify(prior), 'qa/decisions/GATE12-1.yaml': JSON.stringify(joint),
+  });
+  expect((await review('gate1')).reviewHash).toBeDefined();
+  const edited = { ...JSON.parse(Buffer.from(design.feature.bytes).toString()), designModes: 'draft' };
+  await put(cwd, { [featurePath]: JSON.stringify(edited) });
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1', featureId: plan.featureId });
+  expect(input.snapshot?.draftReferences).toStrictEqual([{ id: 'DEF-shared', feature: plan.featureId }]);
+  expect((await review('gate1')).reviewHash).toBeDefined();
+  expect((await review('gate1+2')).diagnostics).toMatchObject([{ path: featurePath, pointer: '/designModes' }]);
+  await put(cwd, { [featurePath]: JSON.stringify({ ...edited, defeaters: [] }) });
+  expect((await review('gate1')).issues).toContainEqual({ code: 'policy_review_required', id: prior.id });
+});
+
+test('keeps the selected plan visible on non-feature duplicates and an unidentified draft', async () => {
+  const { review } = await setup({
+    ...base, 'qa/features/draft.yaml': 'schemaVersion: 1\n',
+    'qa/questions/Q-other.yaml': JSON.stringify({ ...question, feature: 'FEAT-other' }),
+  });
+  const result = await review('gate1');
+  expect(result.plan).toStrictEqual(plan);
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ pointer: '/featureId', path: 'qa/features/draft.yaml' }));
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'duplicate_id', pointer: '/id' }));
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('keeps an existing project conflict as a review diagnostic', async () => {
+  const { review } = await setup({ 'qa/project.yaml/child': 'conflict', [featurePath]: featureText });
+  const result = await review('gate1');
+  expect(result.diagnostics).toMatchObject([{ path: 'qa/project.yaml', code: 'unexpected_file' }]);
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each([
+  ['sessions', 'SES-past'], ['models', 'MODEL-past'],
+])('keeps retired %s reserved across features in the absence of a current design', async (category, id) => {
+  const retired = { [category]: [id] };
+  const raw = { ...foreignPlan, requirements: [], retired };
+  const { review } = await setup({
+    ...base, [featurePath]: JSON.stringify({ ...JSON.parse(featureText), retired }),
+    [otherFeature]: JSON.stringify(raw),
+  });
+  expect((await review('gate1')).diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/retired/' + category + '/0' }]);
+});
+
+test('does not merge a planned formal model with a structured design of the same name', async () => {
+  const current = watched(['src/**'], 'diagnostic');
+  const raw = JSON.parse(Buffer.from(current.feature.bytes).toString());
+  const modes = [{ ...raw.designModes[0], mode: 'structured-model' }];
+  const { review } = await setup({ ...base, [featurePath]: JSON.stringify({ ...raw, designModes: modes }) });
+  const full = await review('gate1+2');
+  expect(full.diagnostics).toContainEqual(expect.objectContaining({ code: 'duplicate_id', pointer: '/formalTargets/0/modelId' }));
+  expect(full).not.toHaveProperty('reviewHash');
+});
+
+test('leaves the assessment of the selected design to the gate checks', async () => {
+  const raw = JSON.parse(featureText);
+  const mode = { mode: 'structured-model', id: 'MODEL-sample', requirements: ['REQ-a'], risks: ['RISK-REQ-b'] };
+  const { review } = await setup({
+    ...base, [featurePath]: JSON.stringify({
+      ...raw, requirements: [...raw.requirements, { ...raw.requirements[0], id: 'REQ-b' }], designModes: [mode],
+      structuredModel: {},
+    }),
+  });
+  const result = await review('gate1+2');
+  expect(result.diagnostics).toStrictEqual([]);
+  expect(result.issues).toContainEqual(expect.objectContaining({ code: 'traceability_bypass' }));
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('keeps reserved IDs in review without changing the definitions in check', async () => {
+  const { cwd, review } = await setup({
+    ...base, [otherFeature]: JSON.stringify({
+      ...JSON.parse(featureText.replace('REQ-a', 'REQ-b')), featureId: 'FEAT-other', retired: { requirements: ['REQ-a'] },
+    }),
+  });
+  const inspected = await checkWorkspace(await openArtifactReader(cwd));
+  expect(inspected.diagnostics.filter(item => item.code === 'duplicate_id')).toStrictEqual([]);
+  expect((await review('gate1')).diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/retired/requirements/0' }]);
+});
+
+test('retains only the selected feature’s draft reference identities', async () => {
+  const { cwd } = await setup({
+    ...base,
+    [otherFeature]: JSON.stringify({
+      ...JSON.parse(featureText.replace('REQ-a', 'REQ-b')), featureId: 'FEAT-other', designModes: 'draft',
+      defeaters: [{ id: 'DEF-foreign', requirements: ['REQ-b'], doubt: '取消' }],
+    }),
+    'qa/questions/Q-foreign.yaml': JSON.stringify({ ...question, scope: 'design', id: 'Q-foreign', feature: 'FEAT-other', answer: '' }),
+    [waiverPath]: JSON.stringify({ ...waiver, scope: 'design', status: 'draft' }),
+  });
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1', featureId: plan.featureId });
+  expect(input.snapshot?.draftReferences).toStrictEqual([{ feature: plan.featureId, id: waiver.id }]);
+  const result = calculateReview(input, now);
+  expect(result.incompleteness).toStrictEqual([]);
+  expect(result.reviewHash).toBeDefined();
+});
+
+test('keeps retired defeaters separate from active draft identities', async () => {
+  const raw = { ...JSON.parse(featureText), designModes: 'draft', retired: { defeaters: ['DEF-past'] } };
+  const { cwd } = await setup({ ...base, [featurePath]: JSON.stringify(raw) });
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1', featureId: plan.featureId });
+  expect(input.snapshot?.draftReferences).toStrictEqual([]);
+  expect(input.snapshot?.feature.plan.retired?.defeaters).toStrictEqual(['DEF-past']);
 });

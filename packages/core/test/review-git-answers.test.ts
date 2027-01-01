@@ -8,13 +8,13 @@ import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
 import { workspaceWith } from './workspace.ts';
 
-type Answer = readonly [code: number, stdout: string];
+type Answer = readonly [code: number, stdout: string, stderr?: string];
 const respond = vi.hoisted(() => vi.fn<(args: readonly string[], options: ExecFileOptions) => Answer>());
 vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
-  execFile(_file: string, args: readonly string[], options: ExecFileOptions, done: (error: unknown, stdout: Buffer) => void) {
-    const [code, text] = respond(args, options);
-    done(code ? { code } : null, Buffer.from(text));
+  execFile(_file: string, args: readonly string[], options: ExecFileOptions, done: (error: unknown, stdout: Buffer, stderr: Buffer) => void) {
+    const [code, text, stderr = ''] = respond(args, options);
+    done(code ? { code } : null, Buffer.from(text), Buffer.from(stderr));
     return {};
   },
 }));
@@ -37,12 +37,14 @@ const answers: Record<string, Answer> = {
   [qa]: [0, entry('features', '040000 tree', features)],
   [features]: [0, entry('order.yaml')],
   'cat-file': [0, featureText],
+  'check-ignore': [1, ''],
   'check-attr': [0, path + '\0filter\0unset\0' + path + '\0working-tree-encoding\0utf-8\0'],
   'core.ignorecase': [1, ''],
   config: [1, ''],
   'hash-object': [0, blob + '\n'],
   ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0H src/.gitattributes\0'],
-  'ls-files': [0, 'lf \n'],
+  '--stage': [0, 'H 100644 ' + id + ' 0\t' + path + '\0'],
+  'ls-files': [0, '0 lf \t' + path + '\0'],
 };
 
 async function probe(changes: Record<string, Answer>, approved = false, files: Record<string, string> = { [path]: source }) {
@@ -58,8 +60,8 @@ async function probe(changes: Record<string, Answer>, approved = false, files: R
     const command = [qa, features, ...Object.keys(answers)].find(key => args.includes(key) && !(key === 'HEAD' && args.includes('symbolic-ref')));
     if (!command) return [128, ''];
     const pinned = args.includes('--attr-source=HEAD') && changes['pinned-' + command];
-    const [code, output] = pinned || changes[command] || answers[command]!;
-    return [code, output.replace('ROOT', cwd)];
+    const [code, output, stderr] = pinned || changes[command] || answers[command]!;
+    return [code, output.replace('ROOT', cwd), stderr];
   });
   const env = { PATH: join(cwd, 'bin'), GIT_DIR: 'foreign', GIT_INDEX_FILE: 'foreign' };
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1+2', featureId: plan.featureId });
@@ -85,12 +87,12 @@ test('requests literal read-only Git operations and converts SHA-256 content wit
     ['hash-object', '--', path],
   ]);
   expect(commands.findLast(args => args.includes('ls-files'))?.slice(-2)).toStrictEqual(['--', ':(top,literal)' + path]);
-  expect(commands.find(args => args.includes('ls-files'))?.slice(-7)).toStrictEqual([
+  expect(commands.find(args => args.includes('--deleted'))?.slice(-7)).toStrictEqual([
     'ls-files', '-t', '-z', '--cached', '--deleted', '--', ':(top,glob)**/.gitattributes',
   ]);
   expect(commands.flat()).not.toContain('--attr-source=HEAD');
   expect(commands.find(args => args.includes('ls-tree'))).toContain('--full-tree');
-  expect(commands.find(args => args.includes('config'))).toEqual(expect.arrayContaining([
+  expect(commands.find(args => args.includes('--get-regexp'))).toEqual(expect.arrayContaining([
     '--name-only', '--get-regexp', '^filter\\.unset\\.',
   ]));
 });
@@ -154,8 +156,9 @@ test.each([
 });
 
 test('ignores an unrelated QA directory with a common prefix', async () => {
-  const { result } = await probe({ [qa]: [0, entry('features-old')] });
-  expect(result.watch).toMatchObject({ ok: true, baseline: { previousPaths: [] } });
+  await expect(probe({ [qa]: [0, entry('features-old')] })).resolves.toMatchObject({
+    result: { watch: { ok: true, baseline: { previousPaths: [] } } },
+  });
 });
 
 test.each<[string, Answer]>([
@@ -182,28 +185,31 @@ test.each([
 test.each([
   ['mixed text=auto eol=lf\n', source], ['crlf \n', source], ['crlf text\n', 'code\n'], ['lf text=auto\n', 'code\n'],
 ])('respects existing line endings only in automatic mode (%j)', async (output, text) => {
-  const { input } = await probe({ 'ls-files': [0, output!] });
+  const { input } = await probe({ 'ls-files': [0, '0 ' + output!.slice(0, -1) + '\t' + path + '\0'] });
   expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from(text!) }]);
 });
 
 test('leaves multiple index stages unresolved and keeps code out of an unknown environment', async () => {
-  const unmerged = await probe({ 'ls-files': [0, 'crlf \nlf \n'] });
+  const unmerged = await probe({ 'ls-files': [0, '2 crlf \t' + path + '\0' + '3 lf \t' + path + '\0'] });
   expect(unmerged.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   const uncertain = await probe({ HEAD: [128, ''] });
-  expect(uncertain.input.snapshot?.watch.files).toStrictEqual([]);
+  expect(uncertain.input.snapshot?.watch.files).toBe('unavailable');
   expect(uncertain.commands.flat()).not.toContain('check-attr');
 });
 
 test.each([['false', ':(top,literal)'], ['true', ':(top,literal,icase)']])(
   'uses the configured path comparison for an index lookup (%s)', async (value, magic) => {
     const { commands, result } = await probe({
+      '--stage': [0, 'H 100644 ' + id + ' 0\tApp/' + path + '\0'],
+      'ls-files': [0, '0 lf \tApp/' + path + '\0'],
       HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], 'core.ignorecase': [0, value + '\n'],
     });
     expect(result.watch).toMatchObject({ ok: true, matches: [path] });
     expect(commands.find(args => args.includes('core.ignorecase'))?.slice(-3)).toStrictEqual([
       'config', '--type=bool', 'core.ignorecase',
     ]);
-    expect(commands.findLast(args => args.includes('ls-files'))?.at(-1)).toBe(magic + 'App/' + path);
+    expect(commands.find(args => args.includes('--stage'))?.at(-1)).toBe(magic + 'App/');
+    expect(commands.findLast(args => args.includes('ls-files'))?.at(-1)).toBe(':(top,literal)App/' + path);
   },
 );
 
@@ -211,11 +217,12 @@ test('needs no conversion attributes for zero matches', async () => {
   const { result, commands } = await probe({ ':(top,glob)**/.gitattributes': [128, ''] }, false, {});
   expect(result.reviewHash).toBeDefined();
   expect(result.watch).toMatchObject({ ok: true, matches: [] });
-  expect(commands.flat()).not.toContain('ls-files');
+  expect(commands.flat()).toContain('--stage');
+  expect(commands.flat()).not.toContain(':(top,glob)**/.gitattributes');
 });
 
 test('uses one verified attribute source for conversion and the line-ending lookup', async () => {
-  const sparse: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, 'S .gitattributes\0'] };
+  const sparse: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0S src/.gitattributes\0'] };
   const { commands, result } = await probe(sparse);
   expect(result.reviewHash).toBeDefined();
   const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
@@ -228,4 +235,127 @@ test('uses one verified attribute source for conversion and the line-ending look
   const failure = await probe({ ...sparse, 'pinned-check-attr': [128, answers['check-attr']![1]] });
   expect(failure.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   expect(failure.commands.flat()).not.toContain('hash-object');
+});
+
+test.each<[string, Record<string, Answer>]>([
+  ['attribute warning', { 'check-attr': [0, '', 'warning'] }],
+  ['different attributes', {
+    ':(top,glob)**/.gitattributes': [0, 'H .gitattributes\0R src/.gitattributes\0'],
+    'pinned-check-attr': [0, ''],
+  }],
+  ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }],
+  ['index failure', { '--stage': [128, ''] }],
+  ['wrong prefix', { HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'] }],
+  ['missing mode', { '--stage': [0, 'H\t' + path + '\0'] }],
+  ['missing tag', { '--stage': [0, ' 100644 ' + id + ' 0\t' + path + '\0'] }],
+  ['missing path', { '--stage': [0, 'H 100644 ' + id + ' 0\t\0'] }],
+])('refuses %s before conversion', async (_, changes) => {
+  const { result, commands } = await probe(changes);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+  expect(commands.flat()).not.toContain('hash-object');
+});
+
+test.each(['2 lf \t' + path + '\0', '0 lf \t' + path, ('0 lf \t' + path + '\0').repeat(2)])(
+  'refuses incomplete or ambiguous exact EOL metadata %j', async output => {
+    expect((await probe({ 'ls-files': [0, output] })).result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  },
+);
+
+test.each(['src/new.ts', 'src/NEW.ts'])('refuses tracked case collisions with %s first', async first => {
+  const other = first === path ? 'src/NEW.ts' : path;
+  const entries = [first, other].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('does not read a working-tree file when its ignore status cannot be established', async () => {
+  const { result, commands } = await probe({ '--stage': [0, ''], 'check-ignore': [128, ''] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(commands.flat()).not.toContain('hash-object');
+});
+
+test('includes an ordinary untracked addition under the canonical tracked directory', async () => {
+  const entry = 'H 100644 ' + id + ' 0\tsrc/other.ts\0';
+  const { result, input } = await probe({
+    'core.ignorecase': [0, 'true\n'], '--stage': [0, entry], 'check-ignore': [1, ''],
+    'check-attr': [0, ''], 'ls-files': [0, ''],
+  }, false, { 'Src/new.ts': source });
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from('code\n') }]);
+});
+
+test('checks sparse files only in the requested scope and never uses a QA entry as code', async () => {
+  const hidden = ['qa/decisions/GATE12-absent.yaml', 'qa/features/old.yaml', 'qa/project.yaml', 'qa/generated/a.yaml',
+    'qa/defects/BUG-hidden.yaml', 'qa/features-old/example.yaml', 'other/sub.ts', '.veridia/cache.sqlite'];
+  const sparse = hidden.map(name => 'S 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const { result } = await probe({ '--stage': [0, sparse + answers['--stage']![1]] });
+  expect(result.diagnostics.map(({ path }) => path)).toStrictEqual(hidden.slice(0, 2));
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('keeps distinct tracked spellings separate when core.ignorecase is off', async () => {
+  const entries = ['src/NEW.ts', path].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const { result, commands } = await probe({ '--stage': [0, entries], 'core.ignorecase': [0, 'false\n'] });
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(commands.find(args => args.includes('--stage'))?.slice(3)).toStrictEqual([
+    'ls-files', '-v', '--stage', '--full-name', '-z', '--', ':(top,literal)',
+  ]);
+  expect(commands.findLast(args => args.includes('ls-files'))?.slice(3)).toStrictEqual([
+    'ls-files', '--full-name', '-z', '--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)', '--', ':(top,literal)' + path,
+  ]);
+  expect(commands.flat()).not.toContain('check-ignore');
+});
+
+test('asks Git to check the literal disk path for each untracked component', async () => {
+  const { result, commands } = await probe({ '--stage': [0, ''] });
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(commands.filter(args => args.includes('check-ignore')).map(args => args.slice(3))).toStrictEqual([
+    ['check-ignore', '-q', '--', './src'], ['check-ignore', '-q', '--', './src/new.ts'],
+  ]);
+});
+
+test('distinguishes a missing file from a gitlink at a directory prefix', async () => {
+  const prefix = 'src';
+  const record = (mode: string): Record<string, Answer> => ({
+    '--stage': [0, 'S ' + mode + ' ' + id + ' 0\t' + prefix + '\0'],
+  });
+  const file = await probe(record('100644'), false, {});
+  expect(file.result.watch).toMatchObject({ ok: true, matches: [] });
+  const link = await probe(record('160000'), false, {});
+  expect(link.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test.each(['src', 'Src'])('rejects ambiguous tracked prefixes with %s first', async first => {
+  const other = first === 'src' ? 'Src' : 'src';
+  const entries = [first + '/a.ts', other + '/b.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries] });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test('does not reject case collisions outside the watched subtree', async () => {
+  const entries = ['lib/a.ts', 'Lib/b.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries + answers['--stage']![1]] });
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+});
+
+test('reports that the QA checkout cannot be verified if Git cannot read its index', async () => {
+  const { result } = await probe({ '--stage': [128, ''] });
+  expect(result.diagnostics).toStrictEqual([{
+    path: 'qa', pointer: '', line: null, code: 'unexpected_file', message: 'Git の追跡状態を確認できません',
+  }]);
+});
+
+test('preserves embedded tabs and distinguishes absent metadata from a zero-length checkout', async () => {
+  const sparse = 'S 100644 ' + id + ' 0\ts\trc/not-present.ts\0';
+  const { result } = await probe({ '--stage': [0, sparse] }, false, {});
+  expect(result.watch).toMatchObject({ ok: true, matches: [] });
+});
+
+test('does not merge tracked names with distinct lowercase spellings', async () => {
+  const entries = ['src/straße.ts', 'src/strasse.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries + answers['--stage']![1]] });
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
 });

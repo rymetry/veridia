@@ -283,9 +283,9 @@ function measure(
 ): WatchReview {
   const { environment, files, workspacePrefix = '' } = snapshot;
   if (environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
-  if (!Array.isArray(files)) return { ok: false, reason: 'code_unavailable' };
   const currentPaths = readList(requested);
   if (!previous || !currentPaths?.length) return { ok: false, reason: 'paths_unknown' };
+  if (!Array.isArray(files)) return { ok: false, reason: 'code_unavailable' };
   const { previousPaths, reconfirmedDecisionIds } = previous;
   const scope = reconfirmedDecisionIds ? { previousPaths, reconfirmedDecisionIds } : { previousPaths };
   const method = environment.kind === 'non_git' ? 'raw' : 'git';

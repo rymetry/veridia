@@ -35,7 +35,7 @@ test('binds the plan, project sections, partial sources and warnings to the visi
     ...request, version: 'review-v1', plan: plain().feature.plan, project: sections,
     formalTargets: [], auditRequired: false, proofRequired: false, combinedAllowed: true,
     proof: { status: 'not_required' }, previous: { gate1: none }, previousPlans: [],
-    comparison: { inputs: '前回なし', policies: [] },
+    comparison: { inputs: 'none', policies: [] },
   });
   expect(result.project).toStrictEqual(sections);
   expect(result.warnings).toStrictEqual([{ code: 'source_incomplete', id: 'REQ-a' }]);
@@ -52,7 +52,7 @@ test('isolates plan reviews from design and execution even after combined approv
   const joint = approval(snapshot, 'gate1+2', 1);
   const approved = { ...snapshot, decisions: [joint] };
   const initial = review(approved);
-  expect(initial.previous).toStrictEqual({ gate1: { decision: joint, validity: '一括レビューで確認' } });
+  expect(initial.previous).toStrictEqual({ gate1: { decision: joint, validity: 'unverified', issues: [] } });
   const rejected = { ...joint, outcome: 'rejected' as const };
   expect(review({ ...snapshot, decisions: [rejected] }).previous).toStrictEqual({
     gate1: { decision: rejected, validity: 'invalid', issues: [{ code: 'rejected' }] },
@@ -63,7 +63,10 @@ test('isolates plan reviews from design and execution even after combined approv
     watch: { environment: { kind: 'unknown' }, files: 'unavailable' },
     questions: [source('qa/questions/Q-design.yaml', { ...question, scope: 'design' as const })],
   }, 'gate1', undefined, pricing);
-  expect(current).toStrictEqual(initial);
+  expect(current.previous?.gate1).toStrictEqual({ decision: joint, validity: 'stale', issues: [{ code: 'inputs_changed' }] });
+  expect(issued(current)).not.toBe(issued(initial));
+  expect({ ...current, previous: initial.previous, reviewHash: initial.reviewHash }).toStrictEqual(initial);
+  expect(review({ ...approved, questions: [source('qa/questions/Q-design.yaml', { ...question, scope: 'design' as const })] })).toStrictEqual(initial);
   expect(current.design).toBeUndefined();
   expect(current.evidence).toBeUndefined();
   expect(current.watch).toBeUndefined();
@@ -158,7 +161,7 @@ test('preserves charters, incompleteness, and previous decision validity at the 
   expect(fresh.charters).toStrictEqual([{ path: session.path, ...charter }]);
   expect(fresh.incompleteness).toStrictEqual([{ path: entry.path, ...waiver }]);
   expect(fresh.previous!.gate2!.validity).toBe('valid');
-  expect(fresh.comparison).toStrictEqual({ inputs: '入力識別値が一致', policies: [{ decisionId: previous.id, changes: [] }] });
+  expect(fresh.comparison).toStrictEqual({ inputs: 'match', policies: [{ decisionId: previous.id, changes: [] }] });
   issued(fresh);
   const expired = calculateReview(data, deadline);
   expect(expired.previous!.gate2!.validity).toBe('stale');
@@ -244,7 +247,7 @@ test('explains loss of guarantees and does not reconstruct unknown policies from
   const denied = review(changed);
   expect(denied.previousPlans).toStrictEqual([{ id: prior.id, formalTargets: [target], policyReview: undefined }]);
   expect(denied.comparison).toStrictEqual({
-    inputs: '旧正本の内容は比較不能',
+    inputs: 'unavailable',
     policies: [{ decisionId: prior.id, changes: [{ before: target, after }] }],
   });
   expect(denied.issues).toStrictEqual([{ code: 'policy_review_required', id: prior.id }]);
@@ -255,7 +258,7 @@ test('explains loss of guarantees and does not reconstruct unknown policies from
 
   const legacy = decision('gate1', 1);
   const unknown = review({ ...snapshot, decisions: [legacy] });
-  expect(unknown.comparison!.policies).toStrictEqual([{ decisionId: legacy.id, changes: '旧方針は比較不能' }]);
+  expect(unknown.comparison!.policies).toStrictEqual([{ decisionId: legacy.id, changes: 'unavailable' }]);
   expect(unknown.issues).toStrictEqual([{ code: 'policy_review_required', id: legacy.id }]);
   expect(unknown).not.toHaveProperty('reviewHash');
 });
@@ -287,9 +290,9 @@ test.each([[], ['renamed'], ['discount', 'shipping']].map(to => ({ to })))(
 
 const pricing = {
   links: [
-    { kind: 'rule', id: 'RULE-paid', requirements: ['REQ-a'], questions: ['Q-round'], basis: '解釈' },
-    { kind: 'anchor', id: 'ANC-1', requirements: ['REQ-a'], questions: '未記録', basis: '明記' },
-    { kind: 'mr', id: 'MR-order', requirements: '未記録', questions: '未記録', basis: '未確認' },
+    { kind: 'rule', id: 'RULE-paid', requirements: ['REQ-a'], questions: ['Q-round'], basis: 'interpretation' },
+    { kind: 'anchor', id: 'ANC-1', requirements: ['REQ-a'], questions: 'not_recorded', basis: 'explicit' },
+    { kind: 'mr', id: 'MR-order', requirements: 'not_recorded', questions: 'not_recorded', basis: 'unverified' },
   ],
   calculations: [{
     functionId: 'total', input: ['101', '5'], expansion: 'floor(101 × (100 − 5) / 100) + 500',
@@ -311,7 +314,7 @@ test('shows pricing evidence without choosing the rounding convention or inferri
   }] });
   const missing = review(billing, 'gate1+2');
   expect(missing.evidence).toStrictEqual({
-    links: '未記録', calculations: '未確認', assumptions: '未記録', counterexamples: '未確認', omissions: '未確認',
+    links: 'not_recorded', calculations: 'unverified', assumptions: 'not_recorded', counterexamples: 'unverified', omissions: 'unverified',
   });
   const provided = review(billing, 'gate1+2', undefined, pricing);
   expect(provided.evidence).toStrictEqual(pricing);
@@ -327,8 +330,8 @@ test('presents only explicit links and prompts independently below two anchors o
   const twice = [...once, { id: 'ANC-2', questions: ['Q-round', 4], requirements: 5 }];
   const relations = [{ id: mr.id }, { id: 'MR-2' }];
   const complete = [...relations, { id: 'MR-3' }];
-  const lowAnchor = 'Anchor の目安は2点以上です。不足の理由と残るリスクを確認してください。';
-  const lowMr = 'MR の目安は3本以上です。不足の理由と残るリスクを確認してください。';
+  const lowAnchor = 'few_anchors';
+  const lowMr = 'few_mrs';
   function assess(anchors: unknown, metamorphicRelations: unknown) {
     const data = withFeature(formal, { formalModel: { functions, anchors, metamorphicRelations, assumptions: pricing.assumptions } });
     const result = review(data, 'gate1+2');
@@ -341,7 +344,7 @@ test('presents only explicit links and prompts independently below two anchors o
   expect(sparse.evidence!.links).toStrictEqual([linkedRule, anchor, mr, { ...mr, id: 'MR-2' }]);
   const enoughAnchors = assess(twice, relations);
   expect(enoughAnchors.evidence!.links).toStrictEqual([
-    linkedRule, anchor, { kind: 'anchor', id: 'ANC-2', basis: '未確認', requirements: '未確認', questions: '未確認' },
+    linkedRule, anchor, { kind: 'anchor', id: 'ANC-2', basis: 'unverified', requirements: 'unverified', questions: 'unverified' },
     mr, { ...mr, id: 'MR-2' },
   ]);
   expect(enoughAnchors.guidance).toStrictEqual([lowMr]);
@@ -356,7 +359,7 @@ test('presents only explicit links and prompts independently below two anchors o
   ]);
   const invalid = review(withFeature(formal, { formalModel: { functions: { total: null } } }), 'gate1+2');
   expect(invalid.issues).toStrictEqual([{ code: 'formal_scope_mismatch', id: 'MODEL-order/total' }]);
-  expect(invalid.evidence!.links).toBe('未記録');
+  expect(invalid.evidence!.links).toBe('not_recorded');
   expect(invalid).not.toHaveProperty('reviewHash');
 });
 
@@ -365,9 +368,9 @@ test('compares the selected gate with its own decision and reports unchanged pol
   const input = { ...formal, decisions: [approved] };
   const result = review(input, 'gate1');
   expect(result.comparison).toStrictEqual({
-    inputs: '入力識別値が一致', policies: [{ decisionId: approved.id, changes: [] }],
+    inputs: 'match', policies: [{ decisionId: approved.id, changes: [] }],
   });
-  expect(review(input, 'gate2').comparison!.inputs).toBe('前回なし');
+  expect(review(input, 'gate2').comparison!.inputs).toBe('none');
   const retired = { models: ['MODEL-past'] };
   const design = review(withFeature(snapshot, { retired }), 'gate1+2');
   expect(design.plan!.retired).toStrictEqual(retired);
@@ -384,7 +387,7 @@ test('invalidates the previous plan when only the quoted source text changes', (
   });
   const next = review(changed);
   expect(next.previous?.gate1).toStrictEqual({ validity: 'stale', decision: gate1, issues: [{ code: 'inputs_changed' }] });
-  expect(next.comparison?.inputs).toBe('旧正本の内容は比較不能');
+  expect(next.comparison?.inputs).toBe('unavailable');
   expect(issued(next)).not.toBe(issued(original));
 });
 
@@ -396,7 +399,7 @@ test('shows function-level traceability for scoped rules and anchors without inv
     metamorphicRelations: [{ id: 'MR-1', requirements: ['REQ-a'] }, { id: false }],
   };
   const result = review(withFeature(formal, { formalModel: model }), 'gate1+2');
-  const absent = { basis: '未確認', questions: '未記録', requirements: '未記録' };
+  const absent = { basis: 'unverified', questions: 'not_recorded', requirements: 'not_recorded' };
   expect(result.evidence?.links).toStrictEqual([
     { ...absent, kind: 'rule', id: 'RULE-total', function: origin },
     { ...absent, kind: 'anchor', id: 'ANC-1', function: origin },
@@ -412,8 +415,68 @@ test('counts only identifiable anchors and relations for non-blocking guidance',
   };
   const sparse = review(withFeature(formal, { formalModel: model }), 'gate1+2');
   expect(sparse.guidance).toStrictEqual([
-    'Anchor の目安は2点以上です。不足の理由と残るリスクを確認してください。',
-    'MR の目安は3本以上です。不足の理由と残るリスクを確認してください。',
+    'few_anchors',
+    'few_mrs',
   ]);
   issued(sparse);
+});
+
+test('shows confirmed combined input changes and conflicts during a plan review', () => {
+  const joint = approval(snapshot, 'gate1+2', 1);
+  const approved = { ...snapshot, decisions: [joint] };
+  for (const changed of [
+    withFeature(approved, { title: '新しい計画' }),
+    { ...approved, project: { ...project, commonAssumptions: ['新しい前提'] } },
+    { ...approved, questions: [source('qa/questions/Q-answer.yaml', question)] },
+  ]) {
+    expect(review(changed).previous?.gate1).toMatchObject({
+      validity: 'stale', issues: [{ code: 'inputs_changed' }], decision: joint,
+    });
+  }
+  const conflict = review({ ...approved, decisions: [joint, { ...joint, id: 'GATE12-other' }] });
+  expect(conflict.previous?.gate1).toStrictEqual({ validity: 'invalid', issues: [{ code: 'decision_conflict' }] });
+  expect(conflict.comparison?.inputs).toBe('conflict');
+});
+
+test('converts legacy Japanese link labels to stable machine codes', () => {
+  const model = { functions: { total: { rules: [
+    { id: 'RULE-A', basis: '明記' }, { id: 'RULE-B', basis: '解釈' }, { id: 'RULE-C', basis: '不明' },
+  ] } } };
+  const result = review(withFeature(formal, { formalModel: model }), 'gate1+2');
+  expect(result.evidence?.links).toMatchObject([{ basis: 'explicit' }, { basis: 'interpretation' }, { basis: 'unverified' }]);
+});
+
+test('only shows the issues confirmed for the same plan item from a combined decision', () => {
+  const joint = approval(snapshot, 'gate1+2', 1);
+  const open = {
+    schemaVersion: 1, feature: plan.featureId, source: 'undefined_spec', question: '条件は？', status: 'open',
+  } as const;
+  const questions = [
+    source('qa/questions/Q-plan.yaml', { ...open, id: 'Q-plan', scope: 'plan' as const }),
+    source('qa/questions/Q-design.yaml', { ...open, id: 'Q-design', scope: 'design' as const }),
+  ];
+  const result = review({ ...snapshot, decisions: [joint], questions });
+  expect(result.previous?.gate1).toStrictEqual({
+    validity: 'stale', decision: joint, issues: [{ code: 'open_question', id: 'Q-plan' }, { code: 'inputs_changed' }],
+  });
+  const changed = withFeature({ ...snapshot, decisions: [joint] }, { tailoring: 'formal-critical' });
+  const previous = review(changed).previous?.gate1;
+  expect(previous?.issues).toContainEqual({ code: 'audit_missing' });
+  expect(previous?.issues).not.toContainEqual(expect.objectContaining({ code: 'combined_not_allowed' }));
+});
+
+test('retains a confirmed policy mismatch even without checking the design', () => {
+  const joint = approval(formal, 'gate1+2', 1);
+  const changed = withFeature({ ...formal, decisions: [joint] }, { formalTargets: [{ ...target, policy: 'diagnostic' }] });
+  expect(review(changed).previous?.gate1.issues).toContainEqual({ code: 'policy_snapshot_mismatch' });
+});
+
+test('does not infer a proof failure from a missing plan audit on a combined approval', () => {
+  const joint = approval(formal, 'gate1+2', 1);
+  const changed = withFeature({ ...formal, proof: undefined, decisions: [joint] }, { tailoring: 'formal-critical' });
+  const result = review(changed);
+  expect(result.issues).toStrictEqual([{ code: 'audit_missing' }]);
+  expect(result.previous?.gate1).toStrictEqual({
+    validity: 'stale', decision: joint, issues: [{ code: 'audit_missing' }, { code: 'inputs_changed' }],
+  });
 });

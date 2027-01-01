@@ -8,6 +8,7 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
   type FileHandle,
 } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -70,6 +71,11 @@ async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<
   const own = await handle.stat();
   if (own.uid === uid && own.gid === gid) return;
   if (!(await changeOwner(handle, uid, gid))) await changeOwner(handle, own.uid, gid);
+}
+
+/** 照合対象でないリンクが、監視対象のディレクトリを隠していないかだけを調べる。 */
+export async function pointsToFile(path: string) {
+  return (await stat(path)).isFile();
 }
 
 export const nodeFileOps: FileOps = {

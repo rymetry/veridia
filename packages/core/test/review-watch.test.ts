@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, rename, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, rename, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput, reviewWatchPaths, type Environment } from '../src/index.ts';
@@ -48,6 +49,7 @@ async function review(cwd: string, env: Environment) {
 }
 
 function issued(result: Awaited<ReturnType<typeof review>>) {
+  expect(result).toHaveProperty('reviewHash');
   expect(result.reviewHash).toMatch(/^[0-9a-f]{64}$/);
   return result.reviewHash;
 }
@@ -306,7 +308,7 @@ test.each(['working-tree-encoding=VERIDIA-UNKNOWN', 'working-tree-encoding=unset
 test('collects just matching files without entering managed trees, Git metadata or irrelevant links', async () => {
   const paths = ['src/**', 'qa/**', '.veridia/**', 'src/.git/**', 'lib/nested/**'];
   const { cwd, env } = await workspace({
-    [featurePath]: feature(paths), 'src/a.ts': '12', 'src/.git/HEAD': 'ref',
+    [featurePath]: feature(paths), 'src/a.ts': '12', 'outside/.git/HEAD': 'ref',
     '.veridia/index.sqlite': 'not a database', 'lib/nested': 'file at a directory prefix',
   });
   await openAs(cwd, 'unrelated', 'src');
@@ -314,6 +316,9 @@ test('collects just matching files without entering managed trees, Git metadata 
   const request = { cwd, env, featureId: plan.featureId, gate: 'gate1+2' } as const;
   const input = await readReviewInput(reader, request);
   expect(input.snapshot?.watch.files).toStrictEqual([{ path: 'src/a.ts', bytes: Buffer.from('12') }]);
+  await put(cwd, { 'src/.git/HEAD': 'ref' });
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  await rm(join(cwd, 'src/.git'), { recursive: true });
   await openAs(cwd, 'src/linked', 'qa');
   const failed = await readReviewInput(reader, request);
   expect(failed.snapshot?.watch.files).toBe('unavailable');
@@ -478,6 +483,15 @@ test('matches Git line endings when an ignored case change hides the index entry
   await put(app, { 'src/b.ts': 'edit\n' });
   const lf = await review(app, env);
   expect(issued(crlf)).not.toBe(issued(lf));
+  await put(app, { 'src/b.ts': 'edit\r\n' });
+  // 大小文字を区別する FS では Git が追跡名を直接開けるように戻して保存する。
+  if (!existsSync(cwd)) await rename(app, cwd);
+  git('-C', repo, 'add', '-A');
+  expect(git('-C', repo, 'show', ':App/src/b.ts')).toStrictEqual(Buffer.from('edit\r\n'));
+  expect(crlf.watch).toStrictEqual(reviewWatchPaths({
+    environment: { kind: 'git', source: 'HEAD', previousPaths: ['src/*.ts'] },
+    files: [{ path: 'src/b.ts', bytes: git('-C', repo, 'show', ':App/src/b.ts') }],
+  }, ['src/a.ts']));
 });
 
 test('discovers a worktree configured by an ancestor Git directory without a dot-git marker', async () => {
@@ -521,4 +535,240 @@ test.each(['HEAD', 'objects', 'refs'])('keeps a non-repository missing %s on raw
     expect(result.watch).toMatchObject({ ok: true, baseline: { method: 'raw' } });
     issued(result);
   }
+});
+
+test.each(['src/a.ts', 'qa/questions/Q-open.yaml', 'qa/decisions/GATE1-past.yaml'])(
+  'refuses a sparse checkout that omits %s', async missing => {
+    const { cwd, env, git, init, commit } = await workspace({ [missing]: 'hidden' });
+    init();
+    commit();
+    git('sparse-checkout', 'set', '--no-cone', '/qa/project.yaml', '/qa/features/');
+    await expect(readFile(join(cwd, missing))).rejects.toMatchObject({ code: 'ENOENT' });
+    const result = await review(cwd, env);
+    expect(result).not.toHaveProperty('reviewHash');
+    const reader = await openArtifactReader(cwd);
+    const input = await readReviewInput(reader, { cwd, env, featureId: plan.featureId, gate: 'gate1' });
+    const planning = calculateReview(input, now);
+    if (missing.startsWith('qa/')) {
+      expect(result.diagnostics).toMatchObject([{ path: missing }]);
+      expect(planning.diagnostics).toMatchObject([{ path: missing }]);
+      expect(planning).not.toHaveProperty('reviewHash');
+    } else {
+      expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+      issued(planning);
+    }
+  },
+);
+
+test('does not confuse missing assume-unchanged files with ordinary deletions', async () => {
+  const code = 'src/a.ts';
+  const { cwd, env, git, init, commit } = await workspace({ [code]: 'present' });
+  init();
+  commit();
+  git('update-index', '--assume-unchanged', '--', code);
+  issued(await review(cwd, env));
+  await rm(join(cwd, code));
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  git('update-index', '--no-assume-unchanged', '--', code);
+  expect((await review(cwd, env)).watch).toMatchObject({ ok: true, matches: [] });
+});
+
+test('matches a case-only rename against the tracked name before applying a literal glob', async () => {
+  const path = 'src/order.ts';
+  const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature([path]), [path]: 'old' });
+  init();
+  git('config', 'core.ignorecase', 'true');
+  commit();
+  const before = await review(cwd, env);
+  await rename(join(cwd, 'src'), join(cwd, 'moved'));
+  await rename(join(cwd, 'moved'), join(cwd, 'Src'));
+  await rename(join(cwd, 'Src/order.ts'), join(cwd, 'Src/temp'));
+  await rename(join(cwd, 'Src/temp'), join(cwd, 'Src/Order.ts'));
+  expect((await review(cwd, env)).watch).toStrictEqual(before.watch);
+  await put(cwd, { 'Src/Order.ts': 'edited' });
+  const changed = await review(cwd, env);
+  expect(changed.watch).toMatchObject({ matches: [path] });
+  expect(issued(changed)).not.toBe(issued(before));
+});
+
+test.each([1, 2])('compares a file replacing a directory with %i tracked descendants to Git add', async count => {
+  const path = 'src/widget';
+  const { cwd, env, git, init, commit } = await workspace();
+  init();
+  for (let i = 0; i < count; i++) await put(cwd, { [path + '/' + i]: 'prior\r\n' });
+  commit();
+  git('config', 'core.autocrlf', 'true');
+  await rm(join(cwd, path), { recursive: true });
+  await put(cwd, { [path]: 'new\r\n' });
+  const result = await review(cwd, env);
+  git('add', '-A', '--', path);
+  const bytes = git('show', ':' + path);
+  expect(bytes).toStrictEqual(Buffer.from('new\n'));
+  expect(result.watch).toStrictEqual(reviewWatchPaths({
+    environment: { kind: 'git', source: 'HEAD', previousPaths: plan.watchPaths }, files: [{ path, bytes }],
+  }, plan.watchPaths));
+  issued(result);
+});
+
+test('excludes ignored untracked code only under Git', async () => {
+  const { cwd, env, git, init } = await workspace({
+    'src/tracked.ts': 'tracked', 'src/ignored.ts': 'ignored', 'src/new.ts': 'new',
+    '.gitignore': 'src/ignored.ts\nsrc/tracked.ts\nsrc/lib/\n', 'src/lib/cache.ts': 'cache',
+  });
+  expect((await review(cwd, env)).watch).toMatchObject({ matches: ['src/ignored.ts', 'src/lib/cache.ts', 'src/new.ts', 'src/tracked.ts'] });
+  init();
+  git('add', '-f', '--', 'src/tracked.ts');
+  await openAs(cwd, 'src/lib/ignored-link', 'qa');
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ matches: ['src/new.ts', 'src/tracked.ts'] });
+  await put(cwd, { 'src/ignored.ts': 'other', 'src/lib/cache.ts': 'edit' });
+  expect(issued(await review(cwd, env))).toBe(issued(result));
+  await put(cwd, { 'src/tracked.ts': 'changed' });
+  expect(issued(await review(cwd, env))).not.toBe(issued(result));
+});
+
+test('refuses a nested repository and an unpopulated gitlink only in scope', async () => {
+  const { cwd, env, git, init } = await workspace({ 'src/vendor/lib.ts': 'child' });
+  init();
+  git('init', '-q', '--template=', 'src/vendor');
+  git('-C', 'src/vendor', 'add', '.');
+  git('-C', 'src/vendor', 'commit', '-qm', 'child');
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  git('add', '--no-warn-embedded-repo', '--', 'src/vendor');
+  await rm(join(cwd, 'src/vendor'), { recursive: true });
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  await put(cwd, { [featurePath]: feature(['app/**']) });
+  issued(await review(cwd, env));
+});
+
+test('only skips a nonmatching link if its target is a regular file', async () => {
+  const { cwd, env } = await workspace({ [featurePath]: feature(['src/**/*.ts']), 'src/a.ts': 'code', 'notes.md': 'note' });
+  await symlink(join(cwd, 'notes.md'), join(cwd, 'src/unrelated.md'), 'file');
+  const result = await review(cwd, env);
+  expect(result.watch).toMatchObject({ ok: true, matches: ['src/a.ts'] });
+  await rm(join(cwd, 'notes.md'));
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test('does not monitor case variants of reserved directories', async () => {
+  const { cwd, env } = await workspace({ [featurePath]: feature(['**/*', '.Veridia/**']), '.Veridia/cache.txt': 'cache' });
+  expect((await review(cwd, env)).watch).toMatchObject({ matches: [] });
+});
+
+test('does not block a review on an unreadable file needed only to compare a saved baseline', async () => {
+  const paths = ['src/a.ts'];
+  const previous = watched(paths);
+  const environment = { kind: 'git', source: 'HEAD', previousPaths: ['src/legacy/**'] } as const;
+  const prior = approval({ ...previous, watch: { ...previous.watch, environment } }, 'gate1+2', 1);
+  const { cwd, env, init } = await workspace({
+    [featurePath]: feature(paths), ['qa/decisions/' + prior.id + '.yaml']: JSON.stringify(prior),
+    'src/a.ts': 'a', 'src/legacy/keep': '', 'other/file.ts': 'other',
+  });
+  init();
+  await openAs(cwd, 'src/legacy/link', 'other');
+  const reviewable = await review(cwd, env);
+  expect(reviewable.previous?.gate2?.monitoring?.comparison).toBe('unknown');
+  expect(reviewable.watch).toMatchObject({ ok: true, matches: paths });
+  issued(reviewable);
+});
+
+test.each([true, false])('never compares an uncollected scope with an empty list (saved empty %s)', async empty => {
+  const input = watched(['src/a.ts']);
+  const old = { ...approval(input, 'gate1+2', 0), baseline: { commit: 'abc123' } };
+  const current = approval({ ...input, watch: { ...input.watch, files: empty ? [] : input.watch.files } }, 'gate1+2', 1);
+  const { cwd, env } = await workspace({
+    [featurePath]: feature(['src/a.ts']), 'src/a.ts': 'a',
+    'qa/decisions/GATE12-0.yaml': JSON.stringify(old), 'qa/decisions/GATE12-1.yaml': JSON.stringify(current),
+  });
+  const result = await review(cwd, env);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(result.previous?.gate2?.monitoring?.comparison).toBe('unknown');
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('rejects an ignored nested repository when a watched directory overlaps it', async () => {
+  const { cwd, env, init, git } = await workspace({ '.gitignore': 'src/private/\n', 'src/private/index.ts': 'child' });
+  init();
+  git('init', '-q', '--template=', 'src/private');
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test('a matching symlink to a regular file cannot be fingerprinted as the target contents', async () => {
+  const { cwd, env } = await workspace({ [featurePath]: feature(['src/*.ts']), 'src/note.md': 'note' });
+  await symlink(join(cwd, 'src/note.md'), join(cwd, 'src/linked.ts'), 'file');
+  const result = await review(cwd, env);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('keeps sparse metadata outside the selected QA and code scope out of a plan review', async () => {
+  const { cwd, env, git, init, commit } = await workspace({
+    'qa/defects/BUG-one.yaml': 'broken', 'qa/generated/ignored.yaml': 'broken',
+    'qa/exploratory/unfinished.md': 'draft', 'lib/unused.ts': 'unrelated',
+  });
+  init();
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/qa/project.yaml', '/qa/features/');
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1', featureId: plan.featureId });
+  issued(calculateReview(input, now));
+  const result = await review(cwd, env);
+  expect(result.diagnostics).toStrictEqual([{
+    code: 'unexpected_file', path: 'qa/exploratory/unfinished.md', pointer: '', line: null, message: 'Git の追跡対象が未展開です',
+  }]);
+  expect(result.watch).toMatchObject({ ok: true, matches: [] });
+});
+
+test('keeps a verifiable previous snapshot when a newly watched link blocks approval', async () => {
+  const previous = watched(['src/a.ts']);
+  const prior = approval(previous, 'gate1+2', 1);
+  const { cwd, env } = await workspace({
+    [featurePath]: feature(['src/new.ts']), ['qa/decisions/' + prior.id + '.yaml']: JSON.stringify(prior),
+    'src/a.ts': 'a', 'other/hidden.ts': 'b',
+  });
+  await openAs(cwd, 'src/new.ts', 'other');
+  const result = await review(cwd, env);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result.previous?.gate2?.monitoring?.comparison).toBe('match');
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('uses the same code observation for a covered prior range', async () => {
+  const previous = watched(['src/a.ts']);
+  const prior = approval(previous, 'gate1+2', 1);
+  const { cwd, env } = await workspace({
+    [featurePath]: previous.feature.bytes, ['qa/decisions/' + prior.id + '.yaml']: JSON.stringify(prior),
+    'src/a.ts': 'a',
+  });
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1+2', featureId: plan.featureId });
+  if (!input.snapshot) expect.fail('missing review snapshot');
+  expect(input.previousWatch).toBeUndefined();
+  const result = calculateReview(input, now);
+  expect(result.previous?.gate2?.monitoring?.comparison).toBe('match');
+  issued(result);
+});
+
+test('matches broad globs outside reserved roots and blocks an omitted similarly named tracked source', async () => {
+  const paths = ['**/*', '.git/**', '.Veridia/**'];
+  const { cwd, env, git, init, commit } = await workspace({
+    [featurePath]: feature(paths), 'testqa/run.ts': 'a', 'qabase/b.ts': 'b',
+    'qa/generated/proof.json': 'generated', '.Veridia/index.sqlite': 'cache',
+  });
+  init();
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/qa/project.yaml', '/qa/features/', '/testqa/', '/qabase/');
+  const complete = await review(cwd, env);
+  expect(complete.watch).toMatchObject({ ok: true, matches: ['qabase/b.ts', 'testqa/run.ts'] });
+  issued(complete);
+  git('sparse-checkout', 'set', '--no-cone', '/qa/project.yaml', '/qa/features/', '/qabase/');
+  expect((await review(cwd, env)).watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test('distinguishes an unexpanded project file from an ordinary missing project', async () => {
+  const { cwd, env, git, init, commit } = await workspace();
+  init();
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/qa/features/');
+  const result = await review(cwd, env);
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'unexpected_file', path: 'qa/project.yaml' }));
+  expect(result).not.toHaveProperty('reviewHash');
 });

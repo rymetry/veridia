@@ -205,7 +205,7 @@ export function decisionHistory(
 ) {
   const { featureId } = input.plan;
   const { index, resolvePlan } = decisionIndex(records, featureId);
-  const { references, duplicates: artifactDuplicates, foreignSessions } = decisionReferenceChecker(input);
+  const { references, duplicates: artifactDuplicates, foreignSessions } = decisionReferenceChecker(input, sources?.draftReferences);
   const consistent = historicalEvidence(input, sources);
   const related = records.filter((record) => record.feature === featureId);
   let gate1: Slot | undefined;

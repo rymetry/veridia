@@ -189,7 +189,10 @@ export function checkFeatureReferences(
   return { issues, charterIssues };
 }
 
-export function decisionReferenceChecker({ plan, design, questions, incompleteness, charters }: FeatureInputs) {
+export function decisionReferenceChecker(
+  { plan, design, questions, incompleteness, charters }: FeatureInputs,
+  drafts: readonly Pick<QuestionRecord, 'id' | 'feature'>[] = [],
+) {
   // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
   const foreignSessions = new Map<string, string | null>();
   for (const { id, feature } of charters) {
@@ -204,6 +207,9 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
   }
   for (const q of questions) define(q.id, q.feature);
   for (const inc of incompleteness) define(inc.id, inc.feature);
+  for (const { id, feature } of drafts) {
+    if (!owners.has(normalizeId(id))) define(id, feature);
+  }
   design.defeaters?.forEach(({ id }) => define(id, plan.featureId));
   // 決裁は履歴なので、廃止済みの Defeater も参照できる。
   plan.retired?.defeaters?.forEach((id) => define(id, plan.featureId));

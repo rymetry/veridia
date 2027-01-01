@@ -14,27 +14,27 @@ type Request = {
 };
 
 export type ReviewInput = Request & (
-  | { readonly snapshot: GateSnapshot }
+  | { readonly snapshot: GateSnapshot; readonly previousWatch?: GateSnapshot['watch'] }
   | { readonly snapshot: undefined; readonly questions: GateInputs['questions'] }
 );
 
-type RecordedList = readonly string[] | '未記録' | '未確認';
+type RecordedList = readonly string[] | 'not_recorded' | 'unverified';
 type Link = {
   readonly kind: 'rule' | 'anchor' | 'mr';
   readonly id: string;
   readonly requirements: RecordedList;
   readonly questions: RecordedList;
   readonly function?: { readonly id: string; readonly requirements: RecordedList };
-  readonly basis: '明記' | '解釈' | '未確認';
+  readonly basis: 'explicit' | 'interpretation' | 'unverified';
 };
 
 /** 評価器が返す数値は正確な表記を保ち、表示側で再計算しない。 */
 export interface ReviewEvidence {
-  readonly links: readonly Link[] | '未記録';
+  readonly links: readonly Link[] | 'not_recorded';
   readonly assumptions: RecordedList;
-  readonly omissions: readonly string[] | '未確認';
-  readonly counterexamples: readonly string[] | '未確認';
-  readonly calculations: '未確認' | readonly {
+  readonly omissions: readonly string[] | 'unverified';
+  readonly counterexamples: readonly string[] | 'unverified';
+  readonly calculations: 'unverified' | readonly {
     readonly functionId: string;
     readonly input: readonly string[];
     readonly expansion: string;
@@ -48,7 +48,7 @@ export interface ReviewEvidence {
     readonly result: string;
     readonly alternatives: readonly {
       readonly assumption: string; readonly result: string; readonly difference: string;
-    }[] | '未記録';
+    }[] | 'not_recorded';
   }[];
 }
 
@@ -63,13 +63,13 @@ export interface ReviewResult extends Request, Selection, Partial<Materials> {
   readonly incompleteness?: readonly Located<GateInputs['incompleteness'][number]['value']>[];
   readonly charters?: readonly Located<GateInputs['charters'][number]['value']>[];
   readonly previous?: {
-    readonly gate1: GateResult | { readonly validity: '一括レビューで確認'; readonly decision: DecisionRecord };
+    readonly gate1: GateResult;
     readonly gate2?: GateResult;
   };
   readonly previousPlans?: readonly Pick<DecisionRecord, 'id' | 'formalTargets' | 'policyReview'>[];
   readonly comparison?: ReturnType<typeof compare>;
   readonly evidence?: ReviewEvidence;
-  readonly guidance: readonly string[];
+  readonly guidance: readonly ('few_anchors' | 'few_mrs')[];
   readonly reviewHash?: string;
 }
 
@@ -84,8 +84,8 @@ function presentQuestion({ path, value }: GateInputs['questions'][number]) {
 function recordedEvidence(model: Readonly<Record<string, unknown>> = {}): ReviewEvidence {
   const links: Link[] = [];
   function recordedList(value: unknown): RecordedList {
-    if (value === undefined) return '未記録';
-    return Array.isArray(value) && value.every(id => typeof id === 'string') ? value : '未確認';
+    if (value === undefined) return 'not_recorded';
+    return Array.isArray(value) && value.every(id => typeof id === 'string') ? value : 'unverified';
   }
   const functions = new Map<unknown, Link['function']>();
   function append(kind: Link['kind'], items: unknown, parent?: Link['function']) {
@@ -96,7 +96,8 @@ function recordedEvidence(model: Readonly<Record<string, unknown>> = {}): Review
       links.push({
         ...(owner && { function: owner }),
         kind, id: item.id, requirements: recordedList(item.requirements), questions: recordedList(item.questions),
-        basis: item.basis === '明記' || item.basis === '解釈' ? item.basis : '未確認',
+        basis: item.basis === '明記' || item.basis === 'explicit' ? 'explicit'
+          : item.basis === '解釈' || item.basis === 'interpretation' ? 'interpretation' : 'unverified',
       });
     }
   }
@@ -111,34 +112,47 @@ function recordedEvidence(model: Readonly<Record<string, unknown>> = {}): Review
   append('anchor', model.anchors);
   append('mr', model.metamorphicRelations);
   return {
-    links: links.length ? links : '未記録', assumptions: recordedList(model.assumptions),
-    calculations: '未確認', omissions: '未確認', counterexamples: '未確認',
+    links: links.length ? links : 'not_recorded', assumptions: recordedList(model.assumptions),
+    calculations: 'unverified', omissions: 'unverified', counterexamples: 'unverified',
   };
 }
 
 function guidanceFor({ design, proofRequired }: GateReview, evidence?: ReviewEvidence) {
-  const guidance: string[] = [];
+  const guidance: ReviewResult['guidance'][number][] = [];
   const links = evidence?.links;
   const count = (kind: Link['kind']) => Array.isArray(links)
     ? new Set(links.filter(link => link.kind === kind).map(link => link.id)).size : 0;
   if (design?.formalModel || proofRequired) {
     if (count('anchor') < 2) {
-      guidance.push('Anchor の目安は2点以上です。不足の理由と残るリスクを確認してください。');
+      guidance.push('few_anchors');
     }
     if (count('mr') < 3) {
-      guidance.push('MR の目安は3本以上です。不足の理由と残るリスクを確認してください。');
+      guidance.push('few_mrs');
     }
   }
   return guidance;
 }
 
+function previousPlan(previous: GateResult, review: GateReview, { path, bytes }: GateInputs['feature']): GateResult {
+  const { decision } = previous;
+  if (decision?.gate !== 'gate1+2' || decision.outcome !== 'approved') return previous;
+  // 一括承認の正本はファイル全体の版。設計専用の資料を省いたこと自体を失効理由にしない。
+  const changed = decision.inputHashes[path] !== sha256(bytes) ||
+    Object.entries(review.inputHashes).some(([key, value]) => key !== path + '#plan' && decision.inputHashes[key] !== value);
+  const issues = previous.issues.filter(({ code, id }) =>
+    code === 'inputs_changed' ? changed : code === 'policy_snapshot_mismatch' ||
+      review.issues.some(issue => issue.code === code && issue.id === id));
+  return { decision, issues, validity: issues.length ? 'stale' : 'unverified' };
+}
+
 function compare({ inputHashes, plan, previousPlans }: GateReview, previous: GateResult) {
-  const inputs = previous.validity === 'none' ? '前回なし'
+  const inputs = previous.validity === 'none' ? 'none'
+    : previous.issues.some(issue => issue.code === 'decision_conflict') ? 'conflict'
     : canonicalJson([previous.decision?.inputHashes]) === canonicalJson([inputHashes])
-      ? '入力識別値が一致' : '旧正本の内容は比較不能';
+      ? 'match' : 'unavailable';
   const current = new Map(plan.formalTargets?.map(target => [targetId(target), target]));
   const policies = previousPlans.map(({ id, formalTargets }) => {
-    if (!formalTargets) return { decisionId: id, changes: '旧方針は比較不能' };
+    if (!formalTargets) return { decisionId: id, changes: 'unavailable' as const };
     const old = new Map(formalTargets.map(target => [targetId(target), target]));
     const changes = [];
     for (const key of new Set([...old.keys(), ...current.keys()])) {
@@ -148,7 +162,7 @@ function compare({ inputHashes, plan, previousPlans }: GateReview, previous: Gat
     }
     return { decisionId: id, changes };
   });
-  return { inputs, policies };
+  return { inputs, policies } as const;
 }
 
 /** 読み取り時点の入力を再利用する。提示する情報と承認用ハッシュの対象を同一に保つ。 */
@@ -168,7 +182,7 @@ export function calculateReview(
   }
 
   const review = reviewGate(snapshot, nowMs, gate, audit);
-  const { gate1, gate2 } = evaluateGateDecisions(snapshot, nowMs);
+  const { gate1, gate2 } = evaluateGateDecisions({ ...snapshot, watch: input.previousWatch ?? snapshot.watch }, nowMs);
   const { plan, questions, incompleteness, charters, previousPlans, ...assessment } = review;
   const { retired, ...active } = plan;
   const requirements = retired?.requirements;
@@ -181,10 +195,7 @@ export function calculateReview(
     questions: questions.map(presentQuestion),
     incompleteness: incompleteness.map(located),
     charters: charters.map(located),
-    previous: planOnly ? {
-      gate1: gate1.decision?.gate === 'gate1+2' && gate1.decision.outcome === 'approved'
-        ? { validity: '一括レビューで確認', decision: gate1.decision } : gate1,
-    } : { gate1, gate2 },
+    previous: planOnly ? { gate1: previousPlan(gate1, review, snapshot.feature) } : { gate1, gate2 },
     previousPlans: previousPlans.map(({ id, formalTargets, policyReview }) => ({ id, formalTargets, policyReview })),
     comparison: compare(review, planOnly ? gate1 : gate2),
     evidence: presented,

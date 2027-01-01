@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
-import type { ReviewResult } from '@veridia/core';
+import { expect, test, vi } from 'vitest';
+import { openArtifactReader, type ReviewResult } from '@veridia/core';
 import { formatReview } from '../src/review-command.ts';
 import { runCli } from '../src/index.ts';
 import { contextFor, emptyWorkspace, parseLine, snapshot } from './streams.ts';
+
+vi.mock('@veridia/core', async original => {
+  const core = await original<typeof import('@veridia/core')>();
+  return { ...core, openArtifactReader: vi.fn(core.openArtifactReader) };
+});
 
 const featureId = 'FEAT-order';
 const plan = [featureId, '--gate', 'gate1'];
@@ -107,6 +112,7 @@ test('reviews a plan with both audit formats and binds independent expectations 
   });
   expect(data).not.toHaveProperty('audit');
   expect(summary).toContain('承認を妨げる理由 0 件　正本の診断 0 件　注意 1 件\n注意　source_incomplete　REQ-order');
+  expect(summary).toContain('前回との比較　前回なし');
   expect(summary).toContain('証明　不要\nREQ-order　原文　未記録');
 
   const legacy = {
@@ -192,8 +198,9 @@ test('shows the prerequisite, original wording and non-Git comparison for a desi
   expect(ready.data).toMatchObject({
     gate: 'gate2', prerequisiteDecisionId: decision.id, previous: { gate1: { validity: 'valid', decision } },
     watch: { ok: true, matches: [], baseline: { method: 'raw', previousPaths: [], currentPaths: ['src/**'] } },
-    evidence: { calculations: '未確認', assumptions: '未記録' },
+    evidence: { calculations: 'unverified', assumptions: 'not_recorded' },
   });
+  expect(ready.summary).toContain('対応　未記録\n計算　未確認\n仮定　未記録\n原文にない点　未確認\n反例　未確認');
   expect(ready.summary).toContain('コードの比較　非 Git の生バイト\nREQ-order　原文　"一度に3点まで注文できる"');
 });
 
@@ -212,20 +219,92 @@ test('shows disconnected proof and recorded interpretation without issuing a has
   const { data, summary } = await review(cwd, 1, featureId, '--gate=gate1+2');
   expect(data.issues).toStrictEqual([{ code: 'proof_required' }]);
   expect(data.proof).toStrictEqual({ status: 'disconnected' });
-  expect(data.evidence.links).toStrictEqual([{ ...rule, kind: 'rule', questions: '未記録', function: { id: 'limit', requirements } }]);
+  expect(data.evidence.links).toStrictEqual([{ ...rule, kind: 'rule', basis: 'interpretation', questions: 'not_recorded', function: { id: 'limit', requirements } }]);
   expect(summary).toContain('証明　未接続');
   expect(summary).toContain('rule　RULE-order　解釈');
+  expect(summary!.indexOf('Anchor の目安')).toBeLessThan(summary!.indexOf('MR の目安'));
+  expect(summary).toContain('Anchor の目安は2点以上です。不足の理由と残るリスクを確認してください。');
+  expect(summary).toContain('MR の目安は3本以上です。不足の理由と残るリスクを確認してください。');
+  expect(summary).toContain('計算　未確認\n仮定　未記録');
 });
 
 test('labels Git comparisons and distinguishes a valid proof from an incomplete proof', () => {
   const digest = '1'.repeat(64);
   const data: ReviewResult = {
     featureId, version: 'review-v1', gate: 'gate1+2', issues: [], warnings: [], guidance: [], diagnostics: [],
-    watch: { ok: true, matches: [], baseline: { method: 'git', previousPaths: [], currentPaths: ['src/**'], digest } },
+    watch: { ok: true, matches: [], baseline: { method: 'git', previousPaths: [], currentPaths: ['src/**'], digest: '2'.repeat(64) } },
     inputHashes: {}, questions: [], audit: undefined,
   };
   const complete = formatReview({ ...data, proof: { status: 'valid', digest } });
   expect(complete).toContain('証明　有効\nコードの比較　Git 保存形式');
   expect(complete).toContain(digest);
+  expect(complete).toContain('2'.repeat(64));
   expect(formatReview({ ...data, proof: { status: 'incomplete' } })).toContain('証明　不完全\n');
+});
+
+test('keeps the error envelope for an unreadable decision after a readable answer', async () => {
+  const cwd = await workspace();
+  const path = 'qa/decisions/GATE1-old.yaml';
+  await mkdir(join(cwd, 'qa/questions'));
+  await mkdir(join(cwd, 'qa/decisions'));
+  await writeFile(join(cwd, path), 'draft');
+  await writeFile(join(cwd, 'qa/questions/Q-order.yaml'), JSON.stringify({
+    schemaVersion: 1, id: 'Q-order', feature: featureId, scope: 'plan', source: 'undefined_spec', question: '受付可否',
+    status: 'answered', answer: '可', rationale: '契約', decidedBy: '担当者', answeredAt: '2026-02-21T01:02:03Z',
+  }));
+  const before = await snapshot(cwd);
+  const reader = await openArtifactReader(cwd);
+  vi.mocked(openArtifactReader).mockResolvedValueOnce({
+    ...reader,
+    async read(file) {
+      if (file === path) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return reader.read(file);
+    },
+  });
+  const result = await run(cwd, ...plan, '--json');
+  expect(result.code).toBe(3);
+  expect(parseLine(result.stdout)).toStrictEqual({
+    command: 'review', ok: false, error: { code: 'READ_FAILED', message: 'qa/decisions/GATE1-old.yaml を読み取れません。', details: { path } },
+  });
+  expect(await snapshot(cwd)).toStrictEqual(before);
+});
+
+test('displays the full pricing evidence, fixed status labels and previous issues', () => {
+  const evidence = {
+    links: [{ kind: 'rule', id: 'RULE-fee', basis: 'explicit', questions: [], requirements: ['REQ-order'] }],
+    calculations: [{
+      functionId: 'fee', input: ['101'], expansion: 'floor(101 × 0.95)',
+      intermediateValues: [{ expression: '101 × 0.95', value: '95.95' }],
+      rounding: [{ at: '95.95', target: '残額', order: '送料加算前', direction: '切り捨て' }],
+      result: '95', alternatives: [{ assumption: '切り上げ', result: '96', difference: '1' }],
+    }],
+    assumptions: ['割引率は5%'], omissions: ['丸め方向の指定なし'], counterexamples: ['端数あり'],
+  } as const;
+  const result: ReviewResult = {
+    featureId, version: 'review-v1', gate: 'gate1+2', issues: [], warnings: [], guidance: [], diagnostics: [],
+    inputHashes: {}, questions: [], audit: undefined, evidence,
+    previous: { gate1: { validity: 'stale', issues: [{ code: 'inputs_changed' }] } },
+    comparison: { inputs: 'unavailable', policies: [{ decisionId: 'GATE1-a', changes: 'unavailable' }] },
+  };
+  const text = formatReview(result);
+  expect(text).toContain(JSON.stringify(evidence, null, 2));
+  expect(text).toContain('rule　RULE-fee　明記');
+  expect(text).toContain('前回のgate1　失効\n前回のgate1　inputs_changed');
+  expect(text).toContain('前回との比較　旧正本の内容は比較不能\nGATE1-a　旧方針は比較不能');
+  expect(formatReview({ ...result, comparison: { inputs: 'conflict', policies: [] } })).toContain('前回との比較　決裁競合');
+});
+
+test.each([
+  ['valid', '有効'], ['none', '前回なし'], ['invalid', '無効'], ['unverified', '未確認'],
+] as const)('labels a previous %s decision without claiming a known policy is unavailable', (validity, label) => {
+  const data: ReviewResult = {
+    featureId, version: 'review-v1', gate: 'gate1', issues: [], warnings: [], guidance: [], diagnostics: [],
+    inputHashes: {}, questions: [], audit: undefined,
+    previous: { gate1: { validity, issues: [] } },
+    comparison: { inputs: 'match', policies: [{ decisionId: 'GATE1-past', changes: [] }] },
+  };
+  const text = formatReview(data);
+  expect(text).toContain('前回のgate1　' + label);
+  expect(text).toContain('前回との比較　入力識別値が一致');
+  expect(text).not.toContain('旧方針は比較不能');
 });

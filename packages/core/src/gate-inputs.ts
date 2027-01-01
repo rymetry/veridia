@@ -32,6 +32,8 @@ export function filePaths() {
 
 /** 同じ読み取りから得た生バイトとスキーマ検証済みのプレーンオブジェクト。判定中に値が変わる getter 等は対象外。 */
 export interface GateInputs {
+  /** 設計の編集中に識別できる参照先。履歴の所属確認だけに使い、回答や受容の根拠にはしない。 */
+  readonly draftReferences?: readonly { readonly id: string; readonly feature: string }[];
   readonly project: ProjectConfig;
   readonly feature: SourceFile & { readonly plan: FeaturePlan; readonly design: FeatureDesign };
   readonly questions: readonly (SourceFile & { readonly value: QuestionRecord })[];
@@ -168,7 +170,7 @@ export function belongsToGate(record: QuestionRecord | IncompletenessRecord, fea
 }
 
 // 同一の読取結果を履歴・パス衝突・ハッシュ・監視の全検査で共有する。
-export function readGateInputs({ feature, project, questions, incompleteness, charters }: GateInputs, pathOf = filePaths()): GateInputs {
+export function readGateInputs({ feature, project, questions, incompleteness, charters, draftReferences }: GateInputs, pathOf = filePaths()): GateInputs {
   function readFile<T>(file: SourceFile & { readonly value: T }) {
     return { path: pathOf(file), bytes: file.bytes, value: file.value };
   }
@@ -176,7 +178,7 @@ export function readGateInputs({ feature, project, questions, incompleteness, ch
   const current = { ...plan };
   if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
   return {
-    project, feature: { path: pathOf(feature), bytes, plan: current, design },
+    project, draftReferences, feature: { path: pathOf(feature), bytes, plan: current, design },
     questions: questions.map(readFile), incompleteness: incompleteness.map(readFile), charters: charters.map(readFile),
   };
 }

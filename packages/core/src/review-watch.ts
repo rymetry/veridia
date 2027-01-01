@@ -6,11 +6,11 @@ import { decisionHistory, featureInputs } from './decision-history.ts';
 import type { GateSnapshot } from './gate-decisions.ts';
 import type { SourceFile } from './gate-inputs.ts';
 import { runGitBytes, type Environment } from './git-settings.ts';
-import { ATTRIBUTES_FILE, TIER1_DIRECTORIES } from './layout.ts';
+import { ATTRIBUTES_FILE, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 import { isManagedPath } from './managed-path.ts';
 import { glob } from './watch-glob.ts';
-import { previousScope, type WatchEnvironment, type WatchSnapshot } from './watch-paths.ts';
-import { isPlainRecord, parseArtifact } from './workspace-facts.ts';
+import { isWatchBaseline, previousScope, type WatchEnvironment, type WatchSnapshot } from './watch-paths.ts';
+import { isPlainRecord, parseArtifact, type Diagnostic } from './workspace-facts.ts';
 
 type Git = (args: readonly string[]) => ReturnType<typeof runGitBytes>;
 type PreviousPaths = Extract<WatchEnvironment, { kind: 'git' }>['previousPaths'];
@@ -40,10 +40,10 @@ async function fromHead(git: Git, head: string, prefix: string, featureId: strin
     const entries = await treeEntries(git, tree);
     if (!entries) return 'unknown';
     const matches = entries.filter(entry => entry.name.toLowerCase() === name.toLowerCase());
-    if (!matches.length) return 'new';
     const [match] = matches;
-    if (matches.length > 1 || match!.type !== 'tree') return 'unknown';
-    tree = match!.id;
+    if (!match) return 'new';
+    if (matches.length > 1 || match.type !== 'tree') return 'unknown';
+    tree = match.id;
   }
   const features = await treeEntries(git, tree);
   if (!features) return 'unknown';
@@ -66,17 +66,44 @@ async function fromHead(git: Git, head: string, prefix: string, featureId: strin
   return paths;
 }
 
-const unknown = { kind: 'unknown', prefix: undefined } as const;
+type Tracked = { path: string; tag: string; mode: string; fullPath: string };
+type Index = { prefix: string; entries: Tracked[]; key: (path: string) => string };
 
-async function environment(cwd: string, git: Git, featureId: string, confirmed: boolean): Promise<WatchEnvironment & { prefix?: string }> {
+async function locate(cwd: string, git: Git) {
   const reader = await openIndexReader(cwd);
   const marker = await reader.findUpward('.git');
   // Git は .git のほか、上位の Git ディレクトリに core.worktree がある構成も認識する。
-  if (!marker && !await reader.findUpward('HEAD', 'objects', 'refs')) return { kind: 'non_git' };
+  if (!marker && !await reader.findUpward('HEAD', 'objects', 'refs')) return 'non_git';
   const location = await git(['rev-parse', '--is-inside-work-tree', '--show-toplevel', '--show-prefix']);
-  if (location?.code !== 0) return unknown;
+  if (location?.code !== 0) return;
   const [inside, root, prefix, end] = location.output.toString().split('\n');
-  if (inside !== 'true' || !root || (marker && relative(dirname(marker), root)) || end !== '') return unknown;
+  if (inside !== 'true' || !root || (marker && relative(dirname(marker), root)) || end !== '') return;
+  return { prefix: prefix! };
+}
+
+async function readIndex(git: Git, prefix: string): Promise<Index | undefined> {
+  const config = await git(['config', '--type=bool', 'core.ignorecase']);
+  if (config?.code !== 0 && config?.code !== 1) return;
+  const fold = config.output.toString() === 'true\n';
+  const key = (path: string) => fold ? path.toLowerCase() : path;
+  const magic = fold ? ':(top,literal,icase)' : ':(top,literal)';
+  const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', magic + prefix]);
+  if (result?.code !== 0) return;
+  const rows = result.output.toString().split('\0');
+  if (rows.pop() !== '') return;
+  const entries = [];
+  for (const row of rows) {
+    const [metadata, ...parts] = row.split('\t');
+    const fullPath = parts.join('\t');
+    const [tag, mode] = metadata!.split(' ');
+    if (!tag || !mode || !fullPath || !key(fullPath).startsWith(key(prefix))) return;
+    entries.push({ tag, mode, fullPath, path: fullPath.slice(prefix.length) });
+  }
+  return { prefix, entries, key };
+}
+
+async function environment(git: Git, prefix: string, featureId: string, confirmed: boolean): Promise<WatchEnvironment> {
+  const unknown = { kind: 'unknown' } as const;
   const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (head?.code === 1) {
     // HEAD の解決失敗だけでは unborn と区別できない。指すブランチが存在しないことも確かめる。
@@ -84,12 +111,12 @@ async function environment(cwd: string, git: Git, featureId: string, confirmed: 
     const branch = ref?.output.toString().trimEnd();
     if (ref?.code !== 0 || !branch?.startsWith('refs/heads/')) return unknown;
     const found = await git(['show-ref', '--verify', '--quiet', branch]);
-    return found?.code === 1 ? { kind: 'unborn', prefix } : unknown;
+    return found?.code === 1 ? { kind: 'unborn' } : unknown;
   }
   const id = head?.output.toString().trimEnd();
   if (head?.code !== 0 || !id || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) return unknown;
-  const previousPaths = confirmed ? 'unknown' : await fromHead(git, id, prefix!, featureId);
-  return { kind: 'git', source: 'HEAD', previousPaths, prefix };
+  const previousPaths = confirmed ? 'unknown' : await fromHead(git, id, prefix, featureId);
+  return { kind: 'git', source: 'HEAD', previousPaths };
 }
 
 function blobId(bytes: Uint8Array, oid: string) {
@@ -97,7 +124,7 @@ function blobId(bytes: Uint8Array, oid: string) {
     .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-async function storedBytes(git: Git, { path, bytes }: SourceFile, prefix: string, source: string[]) {
+async function storedBytes(git: Git, { disk: path, bytes }: SourceFile & { disk: string }, fullPath: string, source: string[]) {
   // --all なら filter=unspecified も属性名が残る。-filter と filter=unset は同じ出力になる。
   const query = ['check-attr', '-z', '--all', '--', path];
   const attrs = await git(query);
@@ -127,23 +154,54 @@ async function storedBytes(git: Git, { path, bytes }: SourceFile, prefix: string
   const lf = Buffer.from(Buffer.from(bytes).toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
   if (blobId(lf, oid) !== oid) return;
   // hash-object は add と違い、既存の CRLF を自動判定時に保持する規則を適用しない。
-  const ignoreCase = await git(['config', '--type=bool', 'core.ignorecase']);
-  if (ignoreCase?.code !== 0 && ignoreCase?.code !== 1) return;
-  const magic = ignoreCase.output.toString() === 'true\n' ? ':(top,literal,icase)' : ':(top,literal)';
-  const eol = await git([...source, 'ls-files', '--format=%(eolinfo:index) %(eolattr)', '--', magic + prefix + path]);
+  const eol = await git([...source, 'ls-files', '--full-name', '-z',
+    '--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)', '--', ':(top,literal)' + fullPath]);
   if (eol?.code !== 0) return;
-  if (!eol.output.length) return lf;
-  const [line, end] = eol.output.toString().split('\n');
-  if (end !== '') return;
-  const [index, attr] = line!.split(' ');
+  const rows = eol.output.toString().split('\0');
+  if (rows.pop() !== '') return;
+  // 同名ディレクトリの旧ファイルは、新しい通常ファイルの改行判定に使わない。
+  const exact = rows.filter(row => row.slice(row.indexOf('\t') + 1) === fullPath);
+  if (!exact.length) return lf;
+  const [stage, index, attr] = exact[0]!.split('\t')[0]!.split(' ');
+  if (stage !== '0' || exact.length !== 1) return;
   if (attr !== '' && attr !== 'text=auto') return lf;
   return index === 'crlf' || index === 'mixed' ? bytes : lf;
 }
 
-async function collect(cwd: string, git: Git, prefix: string | undefined, paths: readonly string[]) {
+async function collect(cwd: string, git: Git, index: Index | undefined, paths: readonly string[]) {
   const patterns = paths.map(glob);
-  const files = await readCodeFiles(cwd, (path, prefix) => patterns.some(match => match?.(path, prefix)));
-  if (files === 'unavailable' || prefix === undefined || !files.length) return files;
+  const matches = (path: string, prefix: boolean) => patterns.some(match => match?.(path, prefix));
+  const names = new Map<string, string>();
+  const fullPaths = new Map<string, string>();
+  const required = new Set<string>();
+  if (index) {
+    for (const { tag, mode, path, fullPath } of index.entries) {
+      if (/^(qa|\.veridia)\//i.test(path)) continue;
+      if (mode === '160000' && matches(path, true)) return 'unavailable';
+      if (tag !== 'H' && matches(path, false)) required.add(path);
+      fullPaths.set(path, fullPath);
+      // 大小文字だけが違うディレクトリでも、子を調べる前に Git の表記で照合する。
+      let name = path;
+      while (name) {
+        const key = index.key(name);
+        const prior = names.get(key);
+        if (prior && prior !== name && (matches(prior, true) || matches(name, true))) return 'unavailable';
+        names.set(key, name);
+        name = name.substring(0, name.lastIndexOf('/'));
+      }
+    }
+  }
+  async function ignored(path: string) {
+    if (!index) return false;
+    const answer = await git(['check-ignore', '-q', '--', './' + path]);
+    if (answer?.code === 0) return true;
+    if (answer?.code === 1) return false;
+  }
+  const files = await readCodeFiles(cwd, matches, disk => index && names.get(index.key(disk)), ignored);
+  if (!files) return 'unavailable';
+  for (const { path } of files) required.delete(path);
+  if (required.size) return 'unavailable';
+  if (!index || !files.length) return files.map(({ path, bytes }) => ({ path, bytes }));
   // 属性ファイルが作業ツリーにないと、check-attr はインデックスに遡るが hash-object は遡らない。
   // 削除・sparse-checkout 等では有効な属性と照合した HEAD を変換にも指定する。
   const attrs = await git(['ls-files', '-t', '-z', '--cached', '--deleted', '--', ':(top,glob)**/' + ATTRIBUTES_FILE]);
@@ -151,32 +209,55 @@ async function collect(cwd: string, git: Git, prefix: string | undefined, paths:
   const source = /(?:^|\0)[^H]/.test(attrs.output.toString()) ? ['--attr-source=HEAD'] : [];
   const stored = [];
   for (const file of files) {
-    const bytes = await storedBytes(git, file, prefix, source);
+    const bytes = await storedBytes(git, file, fullPaths.get(file.path) ?? index.prefix + file.path, source);
     if (!bytes) return 'unavailable';
     stored.push({ path: file.path, bytes });
   }
   return stored;
 }
 
-export async function readWatchSnapshot(
-  cwd: string, env: Environment, input: Omit<GateSnapshot, 'watch'>,
-): Promise<WatchSnapshot> {
+export async function readReviewWorkspace(
+  cwd: string, env: Environment, planOnly: boolean, files: readonly SourceFile[], diagnostics: Diagnostic[],
+) {
   const git: Git = async args => {
     const result = await runGitBytes(cwd, env, [
       '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args,
     ]);
     if (!result?.stderr?.length) return result;
   };
-  const { prior, gate2 } = decisionHistory(input.decisions, featureInputs(input), input);
-  const { featureId, watchPaths } = input.feature.plan;
-  const confirmed = prior.watch !== 'unrecoverable' && prior.watch.confirmed;
-  const { prefix, ...place } = await environment(cwd, git, featureId, confirmed).catch(() => unknown);
-  const snapshot = { environment: place, files: [] };
-  const scope = previousScope(snapshot, prior.watch);
-  if (!scope || place.kind === 'unknown') return snapshot;
-  const saved = gate2 && !gate2.conflict ? gate2.decision.baseline : undefined;
-  const paths = [...scope.previousPaths, ...watchPaths];
-  if (saved?.previousPaths) paths.push(...saved.previousPaths);
-  const files = await collect(cwd, git, prefix, paths).catch(() => 'unavailable' as const);
-  return { environment: place, files };
+  const location = await locate(cwd, git).catch(() => undefined);
+  const index = location && location !== 'non_git' ? await readIndex(git, location.prefix) : undefined;
+  if (index) {
+    const present = new Set(files.map(file => file.path));
+    for (const { tag, path } of index.entries) {
+      if (tag === 'H' || present.has(path)) continue;
+      if (path !== PROJECT_FILE && !TIER1_DIRECTORIES.some(({ category, directory, pattern }) =>
+        category !== 'defects' && !(planOnly && category === 'exploratory') &&
+        path.startsWith(directory + '/') && pattern.test(path.slice(directory.length + 1)))) continue;
+      diagnostics.push({ path, code: 'unexpected_file', pointer: '', line: null, message: 'Git の追跡対象が未展開です' });
+    }
+  } else if (location !== 'non_git') {
+    diagnostics.push({ path: 'qa', code: 'unexpected_file', pointer: '', line: null, message: 'Git の追跡状態を確認できません' });
+  }
+
+  return async (input: Omit<GateSnapshot, 'watch'>): Promise<{ watch: WatchSnapshot; previousWatch?: WatchSnapshot }> => {
+    const unknown = { kind: 'unknown' } as const;
+    if (planOnly || !location) return { watch: { environment: unknown, files: 'unavailable' } };
+    const { prior, gate2 } = decisionHistory(input.decisions, featureInputs(input), input);
+    const { featureId, watchPaths } = input.feature.plan;
+    const confirmed = prior.watch !== 'unrecoverable' && prior.watch.confirmed;
+    const place = location === 'non_git' ? { kind: 'non_git' } as const
+      : await environment(git, location.prefix, featureId, confirmed);
+    const watch: WatchSnapshot = { environment: place, files: 'unavailable' };
+    const scope = previousScope(watch, prior.watch);
+    if (!scope || place.kind === 'unknown' || (location !== 'non_git' && !index)) return { watch };
+    const read = (paths: readonly string[]) => collect(cwd, git, index, paths).catch(() => 'unavailable' as const);
+    const paths = [...scope.previousPaths, ...watchPaths];
+    const current = { ...watch, files: await read(paths) };
+    const saved = gate2 && !gate2.conflict ? gate2.decision.baseline : undefined;
+    if (!isWatchBaseline(saved)) return { watch: current };
+    const comparison = [...saved.previousPaths, ...saved.currentPaths];
+    if (current.files !== 'unavailable' && comparison.every(path => paths.includes(path))) return { watch: current };
+    return { watch: current, previousWatch: { ...watch, files: await read(comparison) } };
+  };
 }

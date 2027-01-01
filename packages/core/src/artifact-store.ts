@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import paths, { basename, dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
-import { nodeFileOps, type Attributes, type FileOps } from './file-ops.ts';
+import { nodeFileOps, pointsToFile, type Attributes, type FileOps } from './file-ops.ts';
 import { STANDARD_DIRECTORIES, TEMPORARY_PREFIX, type ArtifactDirectory } from './layout.ts';
 import { directoryOf, isManagedPath, type ManagedPath } from './managed-path.ts';
 import { interrupted, OperationError } from './operation-error.ts';
@@ -533,26 +533,43 @@ export async function inspectWorkspaceSolverPaths(
   });
 }
 
-export async function readCodeFiles(cwd: string, matches: (path: string, prefix: boolean) => boolean) {
+export async function readCodeFiles(
+  cwd: string, matches: (path: string, prefix: boolean) => boolean,
+  tracked: (path: string) => string | undefined,
+  ignored: (path: string) => Promise<boolean | undefined>,
+) {
   const root = await nodeFileOps.resolve(cwd);
   const files = [];
-  const directories = [''];
+  const directories = [{ disk: '', canonical: '' }];
   for (const directory of directories) {
-    for (const name of await nodeFileOps.names(join(root, directory))) {
-      if (name === '.git') continue;
-      const path = directory + name;
-      if (path === 'qa' || path === '.veridia' || !matches(path, true)) continue;
-      const absolute = join(root, path);
+    for (const name of await nodeFileOps.names(join(root, directory.disk))) {
+      const disk = directory.disk + name;
+      if (name.toLowerCase() === '.git') continue;
+      if (/^(qa|\.veridia)$/i.test(disk)) continue;
+      const indexed = tracked(disk);
+      const path = indexed ?? directory.canonical + name;
+      if (!matches(path, true)) continue;
+      const absolute = join(root, disk);
       const kind = await nodeFileOps.kind(absolute);
       if (kind === 'directory') {
-        directories.push(path + '/');
+        if (await nodeFileOps.kind(join(absolute, '.git')) !== 'absent') return;
+      } else if (kind !== 'file') {
+        if (!matches(path, false) && await pointsToFile(absolute)) continue;
+        return;
+      } else if (!matches(path, false)) continue;
+
+      if (!indexed) {
+        const skip = await ignored(disk);
+        if (skip === undefined) return;
+        if (skip) continue;
+      }
+      if (kind === 'directory') {
+        directories.push({ disk: disk + '/', canonical: path + '/' });
         continue;
       }
-      if (kind !== 'file') return 'unavailable';
-      if (!matches(path, false)) continue;
       const bytes = await nodeFileOps.read(absolute);
-      if (!bytes) return 'unavailable';
-      files.push({ path, bytes });
+      if (!bytes) return;
+      files.push({ path, disk, bytes });
     }
   }
   return files;

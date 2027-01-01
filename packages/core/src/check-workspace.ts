@@ -368,6 +368,19 @@ function inboundDiagnosticPointers(doc: FileFacts, targetsScope: (id: string) =>
   return pointers;
 }
 
+export function reviewReferences(docs: readonly FileFacts[], scope: string) {
+  const included = new Set(docs.filter(d => d.category === 'project' || d.ownerFeatureId === scope).map(d => d.path));
+  const { diagnostics, byExact, targetsScope } = collectDefinitions(docs, scope, included);
+  for (const doc of docs) {
+    if (included.has(doc.path)) continue;
+    const pointers = inboundDiagnosticPointers(doc, targetsScope);
+    for (const problem of [...doc.diagnostics, ...judgeCrossReferences(doc, byExact, new Set())]) {
+      if (pointers.has(problem.pointer)) diagnostics.push(problem);
+    }
+  }
+  return diagnostics;
+}
+
 export function checkScope(scope: string | undefined): string | null {
   if (scope === undefined) return null;
   if (typeof scope !== 'string' || !isValidId(scope, 'feature')) {
