@@ -7,7 +7,7 @@ export function checkContracts(solver: SolverCandidateInfo) {
   const failed = { passed: false, reason: 'protocol_error', message: '失敗' } as const;
   const error = { status: 'solver_error', exitCode: null, signal: null, message: '失敗' } as const;
   const committed = { value: 1 };
-  const verified = { ...solver, version: '4.15.4' };
+  const verified = { ...solver, version: '5.5.0' };
   type Session = SessionRunResult<string, number>;
 
   // @ts-expect-error 自動導入には書き込み前の保護検査が必須。

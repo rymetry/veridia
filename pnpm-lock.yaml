@@ -217,8 +217,8 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1(patch_hash=b68190d1279835dcee340c3c1ed1697533c95698a979a534bbc44f733c3bdcee)))
       z3-solver:
-        specifier: 4.15.4
-        version: 4.15.4
+        specifier: 5.5.0
+        version: 5.5.0
 
   packages/cli:
     dependencies:
@@ -1721,8 +1721,8 @@ packages:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
 
-  z3-solver@4.15.4:
-    resolution: {integrity: sha512-Tcv55+k5VsPQEX7R3gIu5ieUeLp9fP1r+8+c85dQORj/v4Fy+LvOzVzZZtg4mJjUgfIhGCg6ZfAeiUiUxDPRVg==}
+  z3-solver@5.5.0:
+    resolution: {integrity: sha512-veHTRw8nhnR/oTEUofs1w5/VlKSsyMTI0BVC4afAJPQXPJPTerZrru8uAtOmNRW8snSEdKiTKrAm3qWFhgbEFg==}
     engines: {node: '>=16'}
 
   zod@4.6.7:
@@ -2921,7 +2921,7 @@ snapshots:
 
   yocto-queue@0.1.0: {}
 
-  z3-solver@4.15.4:
+  z3-solver@5.5.0:
     dependencies:
       async-mutex: 0.3.2
 

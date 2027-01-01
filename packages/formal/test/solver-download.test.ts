@@ -56,7 +56,7 @@ async function start(status = 200) {
 async function expectFailure(done: ReturnType<typeof installSolver>, message: string) {
   // ダウンロードの完了を待つ前に、失敗を検知した時点で切断したことを確かめる。
   await vi.advanceTimersByTimeAsync(0);
-  expect(get).toHaveBeenCalledExactlyOnceWith('https://registry.npmjs.org/z3-solver/-/z3-solver-4.15.4.tgz');
+  expect(get).toHaveBeenCalledExactlyOnceWith('https://registry.npmjs.org/z3-solver/-/z3-solver-5.5.0.tgz');
   expect(request.destroy).toHaveBeenCalledOnce();
   expect(response.destroy).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);

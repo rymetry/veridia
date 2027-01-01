@@ -18,7 +18,7 @@ const options: RunnerOptions = {
   solver: { kind: 'native', stage: 'native', source: 'env', location: '/bin/z3', version: null },
   timeoutMs: 2_000, env: {}, cwd: process.cwd(), tempDir: process.cwd(),
 };
-const hello = '(:name "Z3")\n(:version "4.15.4")\n';
+const hello = '(:name "Z3")\n(:version "5.5.0")\n';
 const query = { id: 'check', script: '(assert true)' };
 const model: SmtQuery = {
   id: 'model', script: '(declare-const x Int)', outputs: [{ name: 'x', sort: { kind: 'int' } }],
@@ -130,7 +130,7 @@ test('waits for buffered stdout and close after exit, even beyond the live proce
   child.close();
   expect(await settled(result)).toStrictEqual({
     status: 'completed', value: [{ id: 'check', status: 'sat', values: {} }],
-    solver: { ...options.solver, version: '4.15.4' }, committed: undefined,
+    solver: { ...options.solver, version: '5.5.0' }, committed: undefined,
   });
   expect(child.kill).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
@@ -327,7 +327,7 @@ test.each(['timeout', 'protocol_error'])('discards snapshots on unconfirmed %s a
     message: event === 'timeout'
       ? 'ソルバの終了を確認できません。初期異常は solver_timeout です。'
       : expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat/),
-    exitCode: null, signal: null, solver: { ...options.solver, version: '4.15.4' },
+    exitCode: null, signal: null, solver: { ...options.solver, version: '5.5.0' },
     ...(event === 'timeout' ? { timeoutMs: options.timeoutMs } : {}),
   });
   const before = structuredClone(outcome);
@@ -553,7 +553,7 @@ test('decodes split UTF-8 and split markers without accepting unframed data', as
   const result = runQueryBatch(options, []);
   child.emit('spawn');
   const marker = child.marker('handshake');
-  const reply = Buffer.from(hello.replace('4.15.4', '版') + marker);
+  const reply = Buffer.from(hello.replace('5.5.0', '版') + marker);
   for (const byte of reply) child.stdout.emit('data', Buffer.of(byte));
   await flush();
   await child.reply('exit');
@@ -648,7 +648,7 @@ test.each(['handshake', 'before_checkpoint', 'shutdown'])(
     expect(await settled(result)).toStrictEqual({
       status: 'solver_error', reason: 'termination_unconfirmed', phase, timeoutMs: 50,
       signal: null, exitCode: null, message: expect.stringContaining('solver_timeout'),
-      solver: { ...options.solver, version: phase === 'handshake' ? null : '4.15.4' },
+      solver: { ...options.solver, version: phase === 'handshake' ? null : '5.5.0' },
     });
   },
 );

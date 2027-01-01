@@ -21,6 +21,6 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.79.0",
     "vitest": "5.1.2",
-    "z3-solver": "4.15.4"
+    "z3-solver": "5.5.0"
   }
 }
