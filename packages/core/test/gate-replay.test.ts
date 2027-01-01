@@ -227,6 +227,34 @@ test('retains an applied policy and scope after a legitimate project settings ch
   expect(reviewedPaths(retry(updated, second, [])).matches).toStrictEqual(['src/a.ts']);
 });
 
+test('checks a design mapping against the recorded targets without accepting an invalid prerequisite', () => {
+  const from = { modelId: 'MODEL-order', functionId: 'total' };
+  const to = { ...from, functionId: 'sum' };
+  const policyReview = { ...downgrade, mappings: [{ from, to: [to] }] };
+  const renamed = withFeature(narrowed, {
+    formalTargets: [{ ...to, requirements: ['REQ-a'], policy: 'required' }],
+    formalModel: { functions: { sum: { requirements: ['REQ-a'] } } },
+    policyReview,
+  });
+  const plan = approval(renamed, 'gate1', 2);
+  const planned = { ...renamed, decisions: [first, plan] };
+  const design = approval(planned, 'gate2', 3);
+  expect(both(planned, design).validity).toBe('valid');
+  const invalid = { ...renamed, decisions: [first, unsupportedProjectVersion(plan)] };
+  const result = both(invalid, design);
+  expect(result.validity).toBe('stale');
+  expect(result.issues).toStrictEqual([{ code: 'prerequisite_changed' }]);
+  expect(reviewedPaths({ ...invalid, decisions: [...invalid.decisions, design] }, 'gate2').matches).toStrictEqual(allFiles);
+  const wrong = parsed({ ...design, policyReview: { ...downgrade, mappings: [{ from, to: [from] }] } });
+  expect(both(invalid, wrong).issues).toStrictEqual([
+    { code: 'policy_mapping_invalid', id: 'MODEL-order/total' }, { code: 'prerequisite_changed' },
+  ]);
+  const missing = parsed({ ...design, prerequisiteDecisionId: 'GATE1-missing' });
+  const unresolved = both(invalid, missing).issues;
+  expect(unresolved).toContainEqual({ code: 'undefined_reference', id: 'GATE1-missing' });
+  expect(unresolved).toContainEqual({ code: 'policy_review_required', id: plan.id });
+});
+
 test('keeps a recovered undeclared charter decisive when a declared charter changes', () => {
   const out = charter('SES-out');
   const rogue = charter('SES-rogue');
