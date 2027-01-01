@@ -9,7 +9,7 @@ import type { GateSnapshot } from './gate-decisions.ts';
 import { covers, type SourceFile } from './gate-inputs.ts';
 import { runGitBytes, type Environment } from './git-settings.ts';
 import { ATTRIBUTES_FILE, outsideCodeScope, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
-import { isManagedPath } from './managed-path.ts';
+import { isManagedPath, managedPathKey } from './managed-path.ts';
 import { glob } from './watch-glob.ts';
 import { isWatchBaseline, previousScope, type WatchEnvironment, type WatchSnapshot } from './watch-paths.ts';
 import { isPlainRecord, parseArtifact, type Diagnostic } from './workspace-facts.ts';
@@ -39,6 +39,7 @@ type Workspace = { root: string; prefix: string; isWorkspace(path: string): Prom
 async function fromHead(git: Git, head: string, workspace: Workspace, featureId: string, key: PathKey): Promise<PreviousPaths> {
   const { directory, pattern } = TIER1_DIRECTORIES[0];
   let tree = head;
+  let folder = workspace.root;
   // Git のパス指定は大文字小文字だけの改名を追わない。各階層で旧名を特定してから子を読む。
   const parents = workspace.prefix.split('/').slice(0, -1);
   for (const [depth, name] of [...parents, ...directory.split('/')].entries()) {
@@ -50,9 +51,9 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
     for (const entry of entries) {
       // 通常ファイルなら旧定義はない。リンクやサブモジュールの先にある定義は、この木からは確認できない。
       if (depth <= parents.length && entry.mode?.startsWith('100')) continue;
-      // Git が同じ名前とみなすディレクトリがあれば、別の表記のリンクはワークスペースの旧名ではない。
-      if (sameName(entry) || (depth < parents.length && !(resolved && entry.type === 'blob') &&
-          await workspace.isWorkspace(parents.with(depth, entry.name).join('/')))) {
+      // Git が同じ名前とみなすディレクトリがあれば、別の表記のファイルやリンクは旧名ではない。
+      if (sameName(entry) || (!(resolved && entry.type === 'blob') &&
+          await isSameEntry(join(folder, entry.name), join(folder, name)))) {
         matches.push(entry);
       }
     }
@@ -60,6 +61,7 @@ async function fromHead(git: Git, head: string, workspace: Workspace, featureId:
     if (!match) return 'new';
     if (matches.length > 1 || match.type !== 'tree') return 'unknown';
     tree = match.id;
+    folder = join(folder, name);
   }
   const features = await treeEntries(git, tree);
   if (!features) return 'unknown';
@@ -326,18 +328,16 @@ async function findIncompleteSources(
   const foldsCase = index.key('QA') === 'qa' || await isSameEntry(join(cwd, 'QA'), join(cwd, 'qa'));
   const present = new Set(listed.map(({ path }) => path));
   for (const { tag, path, gitlink, unmerged } of index.entries) {
-    const lower = path.toLowerCase();
-    const directory = directories.find(name => covers(name, lower));
+    const directory = directories.find(name => covers(name, managedPathKey(path)));
     if (!directory || !(foldsCase || path.startsWith(directory))) continue;
     const child = path.split('/')[directory.split('/').length];
     const name = child ? directory + '/' + child : directory;
     // 一覧は直下の隠しファイル以外をすべて正本として調べ、規則に合わない名前も診断する。
-    const inspected = directory === 'qa' ? name.toLowerCase() === PROJECT_FILE : !child?.startsWith('.');
-    if (!child && gitlink) problems.set(name, separate);
-    else if (!child || inspected) {
-      if (unmerged) problems.set(name, 'Git の競合が未解決です');
-      else if (tag !== 'H' && !present.has(name)) problems.set(name, 'Git の追跡対象が未展開です');
-    }
+    const inspected = directory === 'qa' ? managedPathKey(name) === PROJECT_FILE : !child?.startsWith('.');
+    if (child && !inspected) continue;
+    if (gitlink) problems.set(name, separate);
+    else if (unmerged) problems.set(name, 'Git の競合が未解決です');
+    else if (tag !== 'H' && !present.has(name)) problems.set(name, 'Git の追跡対象が未展開です');
   }
   return problems;
 }

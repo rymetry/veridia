@@ -8,6 +8,7 @@ import { reviewReferences, scanSources, type Diagnostic, type FileFacts } from '
 import { covers, type GateInputs, type UnparsedSource } from './gate-inputs.ts';
 import type { Environment } from './git-settings.ts';
 import { PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
+import { managedPathKey } from './managed-path.ts';
 import { OperationError } from './operation-error.ts';
 import type { ReviewInput } from './review.ts';
 import { readReviewWorkspace } from './review-watch.ts';
@@ -22,9 +23,10 @@ export interface ReviewRequest {
 
 function unreadSourcesAt({ path }: Diagnostic) {
   const sources: UnparsedSource[] = [];
+  const key = managedPathKey(path);
   for (const { category, directory } of [{ category: 'project', directory: PROJECT_FILE }, ...TIER1_DIRECTORIES] as const) {
-    const inside = covers(directory, path);
-    if (inside || covers(path, directory)) {
+    const inside = covers(directory, key);
+    if (inside || covers(key, directory)) {
       sources.push({ path: inside ? path : directory, category, ownerFeatureId: null, scope: null });
     }
   }

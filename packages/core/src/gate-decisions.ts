@@ -13,6 +13,7 @@ import type { GateDecisionValidity, GateIssue } from './gate-issue.ts';
 import { checkGateTime } from './gate-plan.ts';
 import { assessGatePlan, type GatePlanEvaluation } from './gate-conditions.ts';
 import { decisionHistory, featureInputs, policyMatches, readAudit, type PriorDecisions, type Slot } from './decision-history.ts';
+import { managedPathKey } from './managed-path.ts';
 import { policyDecisionIds } from './policy-review.ts';
 import { checkMonitoring, reviewWatch, type MonitoringResult, type WatchSnapshot, type WatchReview } from './watch-paths.ts';
 
@@ -56,7 +57,7 @@ type PreparedGate = ReturnType<typeof readGate>;
 export function unreadSources({ feature, unparsed = [] }: GateInputs, gate: GateKind) {
   return unparsed.filter(({ path, category, ownerFeatureId, scope }) => {
     if (ownerFeatureId && ownerFeatureId !== feature.plan.featureId) return false;
-    if (category === 'features') return covers(path, feature.path);
+    if (category === 'features') return covers(managedPathKey(path), managedPathKey(feature.path));
     return gate !== 'gate1' || (category !== 'exploratory' && !(ownerFeatureId && scope === 'design'));
   });
 }
