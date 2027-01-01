@@ -347,6 +347,26 @@ describe('policy review against the previous plan approval', () => {
       .toStrictEqual([{ ...required, id: accepted.id }]);
   });
 
+  test('checks new requirement assignments on known functions across a tied approval', () => {
+    const extra = { ...formal, id: 'REQ-extra' };
+    const other = { ...target, ...tax };
+    const peer = { ...decision('gate1', 1), formalTargets: [other] };
+    const existing = { ...target, ...priced, requirements: [extra.id] };
+    const mixed = { ...existing, requirements: [extra.id, formal.id] };
+    const check = (before: ApprovedTarget, after: ApprovedTarget, to: (typeof key)[]) => {
+      const original = { ...approval, formalTargets: [target, before] };
+      const next = {
+        ...planned, requirements: [formal, extra], formalTargets: [diagnostic, other, after],
+        policyReview: { ...policyReview, mappings: [{ from: tax, to }] },
+      };
+      return evaluateGatePlan({ ...input, decisionHistory: [peer, original], plan: next }).issues;
+    };
+    expect(check(existing, existing, [tax])).toStrictEqual([]);
+    expect(check(mixed, mixed, [tax])).toStrictEqual([]);
+    expect(check(existing, mixed, [tax])).toStrictEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
+    expect(check(existing, mixed, [tax, priced])).toStrictEqual([]);
+  });
+
   test('binds downgrades to the last decision but does not block upgrades or independent Gate 2', () => {
     const downgraded = { ...planned, formalTargets: [diagnostic] };
     const assess = (plan: FeaturePlan) => evaluateGatePlan({ ...input, decisionHistory, plan }).issues;

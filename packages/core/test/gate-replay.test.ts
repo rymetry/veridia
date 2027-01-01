@@ -319,6 +319,47 @@ test.each(['single', 'tied'])('checks a retained function alongside a rename aft
   }
 });
 
+test('checks an uncited peer before a tied plan or its mapping can be reused', () => {
+  const fee = { ...total, functionId: 'fee' };
+  const peer = approval(withTargets(watched(['src/**'], 'required'), [fee]), 'gate1', 1);
+  const rename = transfer([sum, fee]);
+  const failure = [{ code: 'policy_mapping_invalid', id: 'MODEL-order/fee' }];
+  for (const decisions of [[first, peer], [peer, first]]) {
+    const input = { ...withTargets(narrowed, [sum, fee], rename), decisions };
+    const accepted = approval(input, 'gate1', 2);
+    expect(both(input, accepted).validity).toBe('valid');
+    const planned = { ...input, decisions: [...decisions, accepted] };
+    for (const to of [[fee, sum], [fee]]) {
+      const policyReview = { ...rename, mappings: [...rename.mappings, { from: fee, to }] };
+      const changed = withFeature(input, { policyReview });
+      const complete = to.includes(sum);
+      const issues = complete ? [] : failure;
+      const validity = complete ? 'valid' : 'stale';
+      for (const gate of ['gate1', 'gate1+2'] as const) {
+        expect(evaluateGatePlan({ ...changed, gate, nowMs: now }).issues).toStrictEqual(issues);
+        expect(reviewGate(changed, now, gate).issues).toStrictEqual(issues);
+        const record = approval(changed, gate, 2);
+        const result = both(changed, record);
+        expect(result.issues).toStrictEqual(issues);
+        expect(result.validity).toBe(validity);
+        const next = { ...changed, decisions: [...decisions, record] };
+        expect(reviewGate(next, now, 'gate1').issues).toStrictEqual(issues);
+        if (gate === 'gate1+2') {
+          expect(reviewedPaths(next).matches).toStrictEqual(complete ? ['src/a.ts'] : allFiles);
+        } else {
+          expect(reviewGate(next, now, 'gate2').prerequisiteDecisionId).toBe(complete ? record.id : undefined);
+        }
+      }
+      const design = parsed({ ...approval(planned, 'gate2', 2), policyReview });
+      expect(both(planned, design).issues).toStrictEqual(issues);
+      const next = { ...planned, decisions: [...planned.decisions, design] };
+      expect(reviewedPaths(next).matches).toStrictEqual(complete ? ['src/a.ts'] : allFiles);
+      const later = parsed({ ...approval(planned, 'gate2', 3), policyReview });
+      expect(both(planned, later).issues).toStrictEqual(failure);
+    }
+  }
+});
+
 test('checks a design mapping against the recorded targets without accepting an invalid prerequisite', () => {
   const planned = approvedTransfer([sum]);
   const plan = planned.decisions[1];
