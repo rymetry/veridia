@@ -53,7 +53,7 @@ function database<T>(root: string, action: (db: DatabaseSync) => T): T {
   }
 }
 
-function rowSeal(db: DatabaseSync, path: string, version = '3'): string {
+function rowSeal(db: DatabaseSync, path: string, version = '4'): string {
   const row = db.prepare('SELECT * FROM files WHERE path=?').get(path)!;
   delete row.seal_sha256;
   const statement = db.prepare('SELECT * FROM definitions WHERE path=? ORDER BY ordinal');
@@ -81,7 +81,7 @@ async function expectPublished(root: string): Promise<void> {
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
     expect(db.prepare('PRAGMA integrity_check(1)').get()).toEqual({ integrity_check: 'ok' });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '4' }]);
     const schema = db.prepare("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name");
     expect(schema.all().map(({ name }) => name)).toEqual([
       'definitions', 'files', 'idx_definitions_feature', 'idx_definitions_id',
@@ -492,7 +492,7 @@ test('recovers the original inline charter diagnostic from a sealed first-versio
   expect(rebuilt).not.toBe(old);
   database(root, (db) => {
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
-    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '4' }]);
     expect(db.prepare('SELECT seal_sha256 FROM files').get()).toEqual({ seal_sha256: rowSeal(db, FEATURE) });
   });
   await expect(checkWorkspaceWithIndex(root, { now })).resolves.toEqual(direct);
@@ -612,7 +612,7 @@ test.each([
   const rebuilt = (await stat(index, { bigint: true })).ino;
   expect(rebuilt).not.toBe(old);
   database(root, (db) => {
-    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '3' }]);
+    expect(db.prepare('SELECT * FROM meta').all()).toEqual([{ key: 'EXTRACTOR_VERSION', value: '4' }]);
     for (const path of Object.keys(files)) {
       expect(db.prepare('SELECT seal_sha256 FROM files WHERE path=?').get(path))
         .toEqual({ seal_sha256: rowSeal(db, path) });

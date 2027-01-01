@@ -19,8 +19,8 @@ export type ReviewInput = Request & (
   | {
       readonly snapshot: GateSnapshot;
       readonly previousWatch?: GateSnapshot['watch'];
-      /** 設計の編集中で解析できない資料も含む、正本の列挙結果。 */
-      readonly listedPaths?: readonly string[];
+      /** 対象機能の資料である可能性が残る、解析できなかった正本。 */
+      readonly unparsedPaths?: readonly string[];
     }
   | {
       readonly snapshot: undefined;
@@ -176,12 +176,13 @@ export function calculateReview(
     const owner = (snapshot?.feature.plan ?? partial?.plan)?.featureId;
     const questions = (input.snapshot ? input.snapshot.questions : input.questions)
       .filter(({ value }) => belongsToGate(value, featureId, planOnly));
-    const result: ReviewResult = {
+    const result = {
       version, featureId, gate, diagnostics, audit, inputHashes: {}, warnings: [], guidance: [],
-      issues: owner && owner !== featureId ? [{ code: 'foreign_reference', id: owner }] : [],
       questions: questions.map(presentQuestion),
     };
-    if (!partial || owner !== featureId) return result;
+    if (!partial || owner !== featureId) {
+      return { ...result, issues: owner ? [{ code: 'foreign_reference', id: owner }] : [] };
+    }
     checkGateTime(nowMs);
     const incompleteness = partial.incompleteness.filter(({ value }) => belongsToGate(value, featureId, planOnly));
     const { issues } = assessArtifacts({
@@ -192,7 +193,7 @@ export function calculateReview(
 
   const review = reviewGate(snapshot, nowMs, gate, audit);
   const previous = planOnly
-    ? { gate1: evaluatePreviousPlan(snapshot, nowMs, input.listedPaths) }
+    ? { gate1: evaluatePreviousPlan(snapshot, nowMs, input.unparsedPaths) }
     : evaluateGateDecisions({ ...snapshot, watch: input.previousWatch ?? snapshot.watch }, nowMs);
   const { plan, questions, incompleteness, charters, previousPlans, ...assessment } = review;
   const { retired, ...active } = plan;

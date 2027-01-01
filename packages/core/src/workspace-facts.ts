@@ -209,8 +209,10 @@ function schemaProblems(category: Category, value: unknown): readonly SchemaProb
     return result.ok ? [] : result.problems;
   }
 
-  const plan = parsePlan(value);
-  const design = parseDesign(value);
+  return featureProblems(parsePlan(value), parseDesign(value));
+}
+
+export function featureProblems(plan: Parsed<unknown>, design: Parsed<unknown>): readonly SchemaProblem[] {
   const problems = plan.ok ? [] : plan.problems;
   if (design.ok) return problems;
   const seen = new Set(problems.map(({ code, pointer }) => `${code}\0${pointer}`));

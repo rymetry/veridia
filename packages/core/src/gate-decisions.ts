@@ -197,9 +197,12 @@ export function evaluateGateDecisions(input: GateSnapshot, nowMs: number): GateD
   return evaluate(snapshot, nowMs, history(snapshot));
 }
 
-export function evaluatePreviousPlan(input: GateSnapshot, nowMs: number, paths?: readonly string[]) {
+export function evaluatePreviousPlan(input: GateSnapshot, nowMs: number, unparsedPaths?: readonly string[]) {
   const snapshot = readGate(input);
-  const listedPaths = new Set(paths ?? [...snapshot.questions, ...snapshot.incompleteness].map(item => item.path));
+  const listedPaths = new Set(unparsedPaths);
+  for (const { path, value } of [...snapshot.questions, ...snapshot.incompleteness]) {
+    if (value.feature === snapshot.feature.plan.featureId) listedPaths.add(path);
+  }
   return latest(snapshot, nowMs, history(snapshot).gate1, { listedPaths });
 }
 

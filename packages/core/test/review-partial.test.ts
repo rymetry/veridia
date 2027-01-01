@@ -226,3 +226,19 @@ test('reports invalid plan and design fields together without repeating shared d
   expect(combined).not.toHaveProperty('reviewHash');
   expect((await review('gate1')).diagnostics.map(d => d.pointer).sort()).toStrictEqual(['/title', '/unknown']);
 });
+
+test('reserves a previous path only while the draft can still belong to this feature', async () => {
+  const design = { ...question, scope: 'design' as const };
+  const joint = approval({ ...snapshot, questions: [source(questionPath, design)] }, 'gate1+2', 1);
+  const { cwd, review } = await workspace({
+    [questionPath]: 'answer: [', [jointPath]: JSON.stringify({ ...joint, audit: audit(joint.inputHashes) }),
+    'qa/features/other.yaml': featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'),
+  });
+  const unknown = await review('gate1');
+  expect(unknown.diagnostics).toMatchObject([{ code: 'yaml_syntax', path: questionPath }]);
+  expect(unknown.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  await put(cwd, { [questionPath]: JSON.stringify({ ...design, answer: '', feature: 'FEAT-other' }) });
+  expect((await review('gate1')).previous?.gate1).toMatchObject({
+    validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
+  });
+});

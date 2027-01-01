@@ -1,7 +1,7 @@
 import {
   parseDecision, parseDesign, parseExternalCharter, parseIncompleteness,
   parsePlan, parseProject, parseQuestion,
-  type DecisionRecord, type GateKind, type Parsed,
+  type DecisionRecord, type GateKind, type Parsed, type SchemaProblem,
 } from '@veridia/schema';
 import type { ArtifactReader } from './artifact-store.ts';
 import { reviewReferences, scanSources, type Diagnostic, type FileFacts } from './check-workspace.ts';
@@ -10,7 +10,7 @@ import type { Environment } from './git-settings.ts';
 import { OperationError } from './operation-error.ts';
 import type { ReviewInput } from './review.ts';
 import { readReviewWorkspace } from './review-watch.ts';
-import { documentFacts, isPlainRecord, parseArtifact, resolveLine } from './workspace-facts.ts';
+import { documentFacts, featureProblems, isPlainRecord, parseArtifact, resolveLine } from './workspace-facts.ts';
 
 export interface ReviewRequest {
   readonly cwd: string;
@@ -47,11 +47,13 @@ export async function readReviewInput(
   let feature: GateInputs['feature'] | Pick<GateInputs['feature'], 'plan'> | undefined;
   const docs: (FileFacts & { ownerLine: number })[] = [];
   const draftReferences: { id: string; feature: string }[] = [];
+  const unparsedPaths: string[] = [];
 
   for (const input of files) {
     const { path, category, bytes } = input;
     const yaml = parseArtifact(category, bytes);
     if (!yaml.ok) {
+      unparsedPaths.push(path);
       diagnostics.push({ code: 'yaml_syntax', path, pointer: '', line: yaml.line, message: yaml.message });
       continue;
     }
@@ -63,15 +65,20 @@ export async function readReviewInput(
       isPlainRecord(raw) && raw.scope === 'design';
     docs.push({ ...facts, ownerLine: resolveLine(lines, '/feature') });
 
+    function report(problems: readonly SchemaProblem[]) {
+      for (const problem of problems) {
+        (related ? diagnostics : facts.diagnostics).push({ ...problem, path, line: resolveLine(lines, problem.pointer) });
+      }
+    }
+
     function validated<T>(parsed: Parsed<T>) {
       if (parsed.ok) return parsed.value;
+      if (related) unparsedPaths.push(path);
       if (designOnly && owner === featureId) {
         for (const { id } of facts.definitions) draftReferences.push({ id, feature: owner });
         return;
       }
-      for (const problem of parsed.problems) {
-        (related ? diagnostics : facts.diagnostics).push({ ...problem, path, line: resolveLine(lines, problem.pointer) });
-      }
+      report(parsed.problems);
     }
 
     switch (category) {
@@ -79,8 +86,12 @@ export async function readReviewInput(
         project = validated(parseProject(raw));
         break;
       case 'features': {
-        const plan = validated(parsePlan(raw));
-        if (!plan) break;
+        const planned = parsePlan(raw);
+        if (!planned.ok) {
+          report(planOnly ? planned.problems : featureProblems(planned, parseDesign(raw)));
+          break;
+        }
+        const plan = planned.value;
         const parsed = parseDesign(raw);
         let design;
         if (planOnly && !parsed.ok) {
@@ -134,5 +145,5 @@ export async function readReviewInput(
   }
   const sources = { project, feature, questions, incompleteness, charters, decisions, draftReferences };
   const { watch, previousWatch } = await readWatch(sources);
-  return { ...request, snapshot: { ...sources, watch }, previousWatch, listedPaths: files.map(file => file.path) };
+  return { ...request, snapshot: { ...sources, watch }, previousWatch, unparsedPaths };
 }

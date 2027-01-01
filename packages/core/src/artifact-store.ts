@@ -547,9 +547,11 @@ export async function readCodeFiles(
       const disk = directory.disk + name;
       if (name.toLowerCase() === '.git') continue;
       // 同じ実体の別表記だけを除く。大小文字を区別する場所の QA/ はコードになり得る。
-      const lower = disk.toLowerCase();
-      if (outsideCodeScope(lower + '/') &&
-          (disk === lower || await nodeFileOps.actualName(join(root, lower)) === name)) continue;
+      if (!directory.disk) {
+        const lower = name.toLowerCase();
+        if (outsideCodeScope(lower + '/') &&
+            (name === lower || await nodeFileOps.actualName(join(root, lower)) === name)) continue;
+      }
       const indexed = tracked(disk);
       const addition = directory.canonical + spelling(name);
       if (!matches(indexed?.path ?? addition, true) && !matches(addition, true)) continue;

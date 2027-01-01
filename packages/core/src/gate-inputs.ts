@@ -101,7 +101,7 @@ export function projectInputHashes(project: ProjectConfig, target: InputTarget) 
   ]));
 }
 
-function categoryOf(path: string) {
+export function categoryOf(path: string) {
   const directory = directoryOf(path);
   const spec = TIER1_DIRECTORIES.find(item => item.directory === directory);
   return spec?.pattern.test(path.slice(spec.directory.length + 1)) ? spec.category : undefined;

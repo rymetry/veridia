@@ -4,7 +4,7 @@ import { isValidId, normalizeId, parsePlan } from '@veridia/schema';
 import { openIndexReader, readCodeFiles } from './artifact-store.ts';
 import { decisionHistory, featureInputs } from './decision-history.ts';
 import type { GateSnapshot } from './gate-decisions.ts';
-import type { SourceFile } from './gate-inputs.ts';
+import { categoryOf, type SourceFile } from './gate-inputs.ts';
 import { runGitBytes, type Environment } from './git-settings.ts';
 import { ATTRIBUTES_FILE, outsideCodeScope, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 import { isManagedPath } from './managed-path.ts';
@@ -242,10 +242,10 @@ export async function readReviewWorkspace(
     const present = new Set(files.map(file => file.path));
     for (const { tag, path, unmerged } of index.entries) {
       if (!unmerged && (tag === 'H' || present.has(path))) continue;
-      if (!isManagedPath(path)) continue;
-      if (path !== PROJECT_FILE && !TIER1_DIRECTORIES.some(({ category, directory, pattern }) =>
-        category !== 'defects' && !(planOnly && category === 'exploratory') &&
-        path.startsWith(directory + '/') && pattern.test(path.slice(directory.length + 1)))) continue;
+      if (path !== PROJECT_FILE) {
+        const category = categoryOf(path);
+        if (!category || category === 'defects' || (planOnly && category === 'exploratory')) continue;
+      }
       diagnostics.push({ path, code: 'unexpected_file', pointer: '', line: null,
         message: unmerged ? 'Git の競合が未解決です' : 'Git の追跡対象が未展開です' });
     }
@@ -265,12 +265,15 @@ export async function readReviewWorkspace(
     const scope = previousScope(watch, prior.watch);
     if (place.kind === 'unknown' || (location !== 'non_git' && !index)) return { watch };
     const read = (paths: readonly string[]) => collect(cwd, git, index, paths).catch(() => 'unavailable' as const);
-    const paths = scope ? [...scope.previousPaths, ...watchPaths] : [];
-    const current = scope ? { ...watch, files: await read(paths) } : watch;
     const saved = gate2 && !gate2.conflict ? gate2.decision.baseline : undefined;
-    if (!isWatchBaseline(saved)) return { watch: current };
-    const comparison = [...saved.previousPaths, ...saved.currentPaths];
-    if (current.files !== 'unavailable' && comparison.every(path => paths.includes(path))) return { watch: current };
+    const comparison = isWatchBaseline(saved) ? [...saved.previousPaths, ...saved.currentPaths] : undefined;
+    let current = watch;
+    if (scope) {
+      const paths = [...scope.previousPaths, ...watchPaths];
+      current = { ...watch, files: await read(paths) };
+      if (current.files !== 'unavailable' && comparison?.every(path => paths.includes(path))) return { watch: current };
+    }
+    if (!comparison) return { watch: current };
     return { watch: current, previousWatch: { ...watch, files: await read(comparison) } };
   };
 }
