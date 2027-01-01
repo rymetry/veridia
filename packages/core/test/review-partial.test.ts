@@ -194,7 +194,7 @@ test('a pure plan reassessment checks both document sets and the audit from the 
   expect(result.previous?.gate1).toMatchObject({ validity: 'stale', issues: [{ code: 'audit_invalid' }] });
 });
 
-test.each([questionPath, waiverPath])('confirms a change of owner at %s without an explicit decision reference', async path => {
+test.each([questionPath, waiverPath])('confirms a change of owner or scope at %s without an explicit decision reference', async path => {
   const joint = approval({
     ...snapshot, questions: [source(questionPath, question)], incompleteness: [source(waiverPath, waiver)],
   }, 'gate1+2', 1);
@@ -204,13 +204,15 @@ test.each([questionPath, waiverPath])('confirms a change of owner at %s without 
     'qa/features/other.yaml': featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b'),
   });
   expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
-  await put(cwd, { [path]: JSON.stringify({ ...(path === questionPath ? question : waiver), feature: 'FEAT-other' }) });
-  for (const gate of ['gate1', 'gate1+2'] as const) {
-    const result = await review(gate);
-    expect(result.diagnostics).toStrictEqual([]);
-    expect(result.previous?.gate1).toMatchObject({
-      validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
-    });
+  for (const change of [{ feature: 'FEAT-other' }, { scope: 'design' }]) {
+    await put(cwd, { [path]: JSON.stringify({ ...(path === questionPath ? question : waiver), ...change }) });
+    for (const gate of ['gate1', 'gate1+2'] as const) {
+      const result = await review(gate);
+      expect(result.diagnostics).toStrictEqual([]);
+      expect(result.previous?.gate1).toMatchObject({
+        validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
+      });
+    }
   }
 });
 

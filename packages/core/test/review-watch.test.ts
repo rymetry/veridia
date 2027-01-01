@@ -662,6 +662,37 @@ test('uses the Git spelling and attributes of a decomposed name without folding 
   expect(issued(await review(cwd, env))).not.toBe(issued(before));
 });
 
+test('keeps Git’s spelling of a compatibility ideograph before and after staging', async () => {
+  const path = 'src/\ufa19.ts';
+  const { cwd, env, git, init } = await workspace({ [featurePath]: feature([path]), [path]: 'one' });
+  init();
+  git('config', 'core.precomposeUnicode', 'true');
+  expect(git('ls-files', '--others', '-z', '--', 'src').toString()).toBe(path + '\0');
+  const before = await review(cwd, env);
+  expect(before.watch).toMatchObject({ matches: [path] });
+  await put(cwd, { [path]: 'two' });
+  const after = await review(cwd, env);
+  expect(issued(after)).not.toBe(issued(before));
+  git('add', '--', path);
+  expect(git('ls-files', '-z', '--', 'src').toString()).toBe(path + '\0');
+  expect((await review(cwd, env)).watch).toStrictEqual(after.watch);
+});
+
+test('keeps a new non-ASCII spelling that Git treats as untracked despite ignorecase', async () => {
+  const path = 'src/ö.ts';
+  const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature([path]), 'src/Ö.ts': 'one' });
+  init();
+  git('config', 'core.ignorecase', 'true');
+  commit();
+  await rename(join(cwd, 'src/Ö.ts'), join(cwd, 'src/tmp'));
+  await rename(join(cwd, 'src/tmp'), join(cwd, path));
+  expect(git('ls-files', '--others', '-z', '--', 'src').toString()).toBe(path + '\0');
+  const before = await review(cwd, env);
+  expect(before.watch).toMatchObject({ matches: [path] });
+  await put(cwd, { [path]: 'edited' });
+  expect(issued(await review(cwd, env))).not.toBe(issued(before));
+});
+
 test('matches a case-only rename against the tracked name before applying a literal glob', async () => {
   const path = 'src/order.ts';
   const { cwd, env, git, init, commit } = await workspace({ [featurePath]: feature([path]), [path]: 'old' });

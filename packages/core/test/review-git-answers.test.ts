@@ -388,11 +388,25 @@ test('rejects canonical collisions only when Git precomposes paths', async () =>
   const names = ['src/café.ts', 'src/cafe\u0301.ts'];
   const rows = names.map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
   const entries: Answer = [0, rows];
-  await expect(probe({ '--stage': entries, 'core.precomposeunicode': [0, 'true\n'] }))
-    .resolves.toMatchObject({ result: { watch: { ok: false, reason: 'code_unavailable' } } });
+  const composed = await probe({
+    '--stage': entries, 'core.precomposeunicode': [0, 'true\n'], 'check-attr': [0, 'src/café.ts\0text\0unspecified\0'],
+  });
+  expect(composed.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(composed.commands.find(args => args.includes('check-attr'))?.slice(5))
+    .toStrictEqual(['check-attr', '-z', 'text', '--', names[1]]);
   const separate = await probe({ '--stage': entries, 'core.precomposeunicode': [0, 'false\n'] });
   expect(separate.result.watch).toMatchObject({ ok: true, matches: [path] });
 });
+
+test.each<Answer>([[128, 'src/café.ts\0text\0unspecified\0'], [0, 'another.ts\0text\0unspecified\0']])(
+  'does not guess a Git spelling when its query fails (%i, %j)', async (code, output) => {
+    const { result } = await probe({
+      'core.precomposeunicode': [0, 'true\n'], 'check-attr': [code, output],
+    }, false, { 'src/cafe\u0301.ts': source });
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(result).not.toHaveProperty('reviewHash');
+  },
+);
 
 test('does not merge tracked names with distinct lowercase spellings', async () => {
   const entries = ['src/straße.ts', 'src/strasse.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
