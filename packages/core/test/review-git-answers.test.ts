@@ -398,13 +398,19 @@ test('rejects canonical collisions only when Git precomposes paths', async () =>
   expect(separate.result.watch).toMatchObject({ ok: true, matches: [path] });
 });
 
-test.each<Answer>([[128, 'src/café.ts\0text\0unspecified\0'], [0, 'another.ts\0text\0unspecified\0']])(
+test.each<[number, string]>([[128, 'src/café.ts\0text\0unspecified\0'], [0, 'another.ts\0text\0unspecified\0']])(
   'does not guess a Git spelling when its query fails (%i, %j)', async (code, output) => {
     const { result } = await probe({
       'core.precomposeunicode': [0, 'true\n'], 'check-attr': [code, output],
     }, false, { 'src/cafe\u0301.ts': source });
     expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
     expect(result).not.toHaveProperty('reviewHash');
+    const tracked = await probe({
+      'core.precomposeunicode': [0, 'true\n'], 'check-attr': [code, output],
+      '--stage': [0, 'H 100644 ' + id + ' 0\tsrc/cafe\u0301.ts\0'],
+    }, false, {});
+    expect(tracked.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(tracked.result).not.toHaveProperty('reviewHash');
   },
 );
 

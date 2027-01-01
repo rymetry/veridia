@@ -239,6 +239,15 @@ test('reserves a previous path only while the draft can still belong to this fea
   const unknown = await review('gate1');
   expect(unknown.diagnostics).toMatchObject([{ code: 'yaml_syntax', path: questionPath }]);
   expect(unknown.previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  await put(cwd, { [questionPath]: JSON.stringify(design) });
+  expect((await review('gate1')).previous?.gate1).toMatchObject({ validity: 'unverified', issues: [] });
+  await put(cwd, { [questionPath]: JSON.stringify({ ...design, answer: '別の回答' }) });
+  const edited = await review('gate1');
+  expect(edited.reviewHash).toBeDefined();
+  expect(edited.questions).toStrictEqual([]);
+  expect(edited.previous?.gate1).toMatchObject({
+    validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],
+  });
   await put(cwd, { [questionPath]: JSON.stringify({ ...design, answer: '', feature: 'FEAT-other' }) });
   expect((await review('gate1')).previous?.gate1).toMatchObject({
     validity: 'stale', issues: [{ code: 'audit_inputs_changed' }, { code: 'inputs_changed' }],

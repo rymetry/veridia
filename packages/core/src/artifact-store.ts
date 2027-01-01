@@ -537,7 +537,7 @@ export async function readCodeFiles(
   cwd: string, matches: (path: string, prefix: boolean) => boolean,
   tracked: (path: string) => { path: string; directory: boolean } | undefined,
   ignored: (path: string) => Promise<boolean | undefined>,
-  spelling: (path: string) => string = path => path,
+  spelling: (path: string) => string | Promise<string | undefined> = path => path,
 ) {
   const root = await nodeFileOps.resolve(cwd);
   const files = [];
@@ -552,8 +552,10 @@ export async function readCodeFiles(
         if (outsideCodeScope(lower + '/') &&
             (name === lower || await nodeFileOps.actualName(join(root, lower)) === name)) continue;
       }
-      const indexed = tracked(disk);
-      const addition = directory.canonical + spelling(name);
+      const gitPath = await spelling(disk);
+      if (!gitPath) return;
+      const indexed = tracked(gitPath);
+      const addition = directory.canonical + posix.basename(gitPath);
       if (!matches(indexed?.path ?? addition, true) && !matches(addition, true)) continue;
       const absolute = join(root, disk);
       const kind = await nodeFileOps.kind(absolute);
@@ -562,7 +564,7 @@ export async function readCodeFiles(
       if (!matches(path, true)) continue;
       if (kind === 'file' && !matches(path, false)) continue;
       if (!recorded) {
-        const skip = await ignored(disk);
+        const skip = await ignored(gitPath);
         if (skip === undefined) return;
         if (skip) continue;
       }
@@ -577,7 +579,7 @@ export async function readCodeFiles(
       }
       const bytes = await nodeFileOps.read(absolute);
       if (!bytes) return;
-      files.push({ path, disk, bytes });
+      files.push({ path, disk: gitPath, bytes });
     }
   }
   return files;

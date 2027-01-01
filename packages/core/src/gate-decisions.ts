@@ -116,21 +116,29 @@ function withReferences(
 }
 
 function combinedPlanInputsChanged(
-  { path, bytes }: GateInputs['feature'], current: SelectedGateInputs['inputHashes'],
-  previous: DecisionRecord['inputHashes'], listedPaths: ReadonlySet<string>,
+  snapshot: GateInputs, current: SelectedGateInputs['inputHashes'],
+  previous: DecisionRecord['inputHashes'], unparsedPaths?: readonly string[],
 ) {
   // 一括承認は計画だけの版を持たない。未読のチャーターや設計専用の追加はここでは比較しない。
+  const { path, bytes } = snapshot.feature;
   if (previous[path] !== sha256(bytes)) return true;
   for (const [key, value] of Object.entries(current)) {
     if (key !== path + '#plan' && previous[key] !== value) return true;
   }
   const recorded = recordedInputs(previous, 'gate1+2');
-  return !recorded || [...recorded.questions.keys(), ...recorded.incompleteness.keys()].some(key => !listedPaths.has(key));
+  if (!recorded) return true;
+  // 過去の入力に限り、所属や scope が変わっても同じパスの生バイトで失効を確定できる。
+  const files = new Map([...snapshot.questions, ...snapshot.incompleteness].map(file => [file.path, file.bytes]));
+  for (const [key, digest] of [...recorded.questions, ...recorded.incompleteness]) {
+    const content = files.get(key);
+    if (content ? sha256(content) !== digest : !unparsedPaths?.includes(key)) return true;
+  }
+  return false;
 }
 
 function latest(
   snapshot: PreparedGate, nowMs: number, slot: Slot | undefined,
-  scope: 'gate1' | 'gate2' | { readonly listedPaths: ReadonlySet<string> }, candidate?: DecisionRecord,
+  scope: 'gate1' | 'gate2' | { readonly unparsedPaths: readonly string[] | undefined }, candidate?: DecisionRecord,
 ): GateResult {
   if (!slot) return { validity: 'none', issues: [] };
   if (slot.conflict) return { validity: 'invalid', issues: [{ code: 'decision_conflict' }] };
@@ -143,7 +151,7 @@ function latest(
   const selected = selectSnapshotInputs(snapshot, gate);
   const { issues: assessed, proof, audit } = assess(snapshot, gate, nowMs, prior, slot.audit, selected, decision.decidedAt);
   const changed = partial
-    ? combinedPlanInputsChanged(snapshot.feature, selected.inputHashes, decision.inputHashes, scope.listedPaths)
+    ? combinedPlanInputsChanged(snapshot, selected.inputHashes, decision.inputHashes, scope.unparsedPaths)
     : canonicalJson(decision.inputHashes) !== canonicalJson(selected.inputHashes);
   if (changed) {
     if (audit && !assessed.some(({ code }) => code === 'audit_inputs_changed')) assessed.push({ code: 'audit_inputs_changed' });
@@ -199,11 +207,7 @@ export function evaluateGateDecisions(input: GateSnapshot, nowMs: number): GateD
 
 export function evaluatePreviousPlan(input: GateSnapshot, nowMs: number, unparsedPaths?: readonly string[]) {
   const snapshot = readGate(input);
-  const listedPaths = new Set(unparsedPaths);
-  for (const { path, value } of [...snapshot.questions, ...snapshot.incompleteness]) {
-    if (value.feature === snapshot.feature.plan.featureId) listedPaths.add(path);
-  }
-  return latest(snapshot, nowMs, history(snapshot).gate1, { listedPaths });
+  return latest(snapshot, nowMs, history(snapshot).gate1, { unparsedPaths });
 }
 
 /** 候補も履歴と同様に parseDecision で検証した、判定中に変化しないプレーンオブジェクトを渡す。 */

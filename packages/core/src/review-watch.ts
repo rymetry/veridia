@@ -68,7 +68,7 @@ async function fromHead(git: Git, head: string, prefix: string, featureId: strin
 
 type PathKey = (path: string) => string;
 type Tracked = { path: string; tag: string; mode: string; fullPath: string; unmerged: boolean };
-type Index = { prefix: string; entries: Tracked[]; key: PathKey; spelling: PathKey };
+type Index = { prefix: string; entries: Tracked[]; key: PathKey; spelling(path: string): Promise<string | undefined> };
 
 async function locate(cwd: string, git: Git) {
   const reader = await openIndexReader(cwd);
@@ -91,9 +91,16 @@ async function readIndex(git: Git, prefix: string): Promise<Index | undefined> {
   const fold = await enabled('core.ignorecase');
   const compose = await enabled('core.precomposeunicode');
   if (fold === undefined || compose === undefined) return;
-  const spelling = (path: string) => compose ? path.normalize('NFC') : path;
-  const key = (path: string) => fold ? spelling(path).toLowerCase() : spelling(path);
-  prefix = spelling(prefix);
+  // Git の macOS 向け変換には NFC と異なる文字がある。候補のパスは Git が返す表記を使う。
+  async function spelling(path: string) {
+    if (!compose || path === path.normalize()) return path;
+    const answer = await git(['check-attr', '-z', 'text', '--', path]);
+    if (answer?.code !== 0) return;
+    const [name] = answer.output.toString().split('\0');
+    if (name?.normalize() === path.normalize()) return name;
+  }
+  // Git の icase は Ö と ö など、ASCII 外の大小文字を同一視しない。
+  const key = (path: string) => fold ? path.replace(/[A-Z]/g, letter => letter.toLowerCase()) : path;
   const magic = fold ? ':(top,literal,icase)' : ':(top,literal)';
   const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', magic + prefix]);
   if (result?.code !== 0) return;
@@ -193,7 +200,9 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
       // 大小文字だけが違うディレクトリでも、子を調べる前に Git の表記で照合する。
       let name = path;
       while (name) {
-        const key = index.key(name);
+        const spelling = await index.spelling(name);
+        if (!spelling) return 'unavailable';
+        const key = index.key(spelling);
         const prior = names.get(key);
         if (prior && prior.path !== name && (matches(prior.path, true) || matches(name, true))) return 'unavailable';
         names.set(key, { path: name, directory: name !== path });
@@ -203,7 +212,7 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
   }
   async function ignored(path: string) {
     if (!index) return false;
-    const answer = await git(['check-ignore', '--no-index', '-q', '--', './' + index.spelling(path)]);
+    const answer = await git(['check-ignore', '--no-index', '-q', '--', './' + path]);
     if (answer?.code === 0) return true;
     if (answer?.code === 1) return false;
   }
@@ -219,7 +228,7 @@ async function collect(cwd: string, git: Git, index: Index | undefined, paths: r
   const source = /(?:^|\0)[^H]/.test(attrs.output.toString()) ? ['--attr-source=HEAD'] : [];
   const stored = [];
   for (const file of files) {
-    const bytes = await storedBytes(git, { ...file, disk: index.spelling(file.disk) },
+    const bytes = await storedBytes(git, file,
       fullPaths.get(file.path) ?? index.prefix + file.path, source);
     if (!bytes) return 'unavailable';
     stored.push({ path: file.path, bytes });
