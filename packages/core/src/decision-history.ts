@@ -220,11 +220,13 @@ export function decisionHistory(
   function resolve({ source, decision, audit }: Entry, conflict: boolean): Slot {
     if (conflict) return { conflict: true, decidedAt: decision.decidedAt };
     const { prerequisiteDecisionId } = decision;
-    const formalTargets = decision.gate === 'gate2' ? appliedPlan?.formalTargets : decision.formalTargets;
-    const { issues: artifacts, duplicateDocuments } = references(decision);
-    const policy = decision.policyReview && assessPolicy({ formalTargets, policyReview: decision.policyReview }, prior.policies);
     const target = prerequisiteDecisionId === undefined ? undefined : resolvePlan(prerequisiteDecisionId, true);
     const prerequisite = target && 'code' in target ? target : undefined;
+    // 不成立でも直近の前提に記録された対象で対応表を照合する。履歴の採用には appliedPlan を使う。
+    const plan = gate1 && !gate1.conflict && gate1.source === target ? gate1.decision : appliedPlan;
+    const formalTargets = decision.gate === 'gate2' ? plan?.formalTargets : decision.formalTargets;
+    const { issues: artifacts, duplicateDocuments } = references(decision);
+    const policy = decision.policyReview && assessPolicy({ formalTargets, policyReview: decision.policyReview }, prior.policies);
     // 一括決裁の採用には基準点の連続性も必要。旧形式と値だけの計画検査では既存の方針を引き継ぐ。
     const { gate, baseline } = decision;
     const watchEligible = gate !== 'gate1+2' || (baseline === undefined && !sources) ||
