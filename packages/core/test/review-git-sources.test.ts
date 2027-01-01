@@ -384,6 +384,42 @@ test.each(['true', 'false'])('recognizes omitted sources under another spelling 
   issued(await review('gate1'));
 });
 
+test.each([
+  ['qa/questions', 'qa/que\u017ftions'], ['qa/incompleteness', 'qa/incompletene\u00df'],
+])('refuses a submodule of %s tracked as %s where the disk takes both for one directory', async (directory, tracked) => {
+  const { root, git, review } = await repository({ ...code, [directory + '/.gitkeep']: '' });
+  git('add', 'src');
+  git('commit', '-qm', 'code');
+  const oid = git('rev-parse', 'HEAD').toString().trim();
+  git('update-index', '--add', '--cacheinfo', ['160000', oid, tracked].join());
+  const same = existsSync(join(root, tracked));
+  for (const gate of gates) {
+    const result = await review(gate);
+    expect.soft(result.diagnostics, gate).toStrictEqual(same ? [separate(directory)] : []);
+    expect.soft(result.reviewHash === undefined, gate).toBe(same);
+  }
+  git('update-index', '--force-remove', tracked);
+  git('update-index', '--add', '--cacheinfo', ['160000', oid, tracked + '-old'].join());
+  issued(await review('gate1'));
+});
+
+test('diagnoses a submodule that cannot be told apart from a source directory', async () => {
+  const { root, git, review } = await repository({ ...code, 'qa/questions/.gitkeep': '' });
+  git('add', 'src');
+  git('commit', '-qm', 'code');
+  const tracked = 'qa/que\u017ftions';
+  git('update-index', '--add', '--cacheinfo', ['160000', git('rev-parse', 'HEAD').toString().trim(), tracked].join());
+  const identity = fileOps.entryIdentity;
+  const spy = vi.spyOn(fileOps, 'entryIdentity').mockImplementation(async path => {
+    if (path === join(root, tracked)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return identity(path);
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  const result = await review('gate1');
+  expect(result.diagnostics).toStrictEqual([unknown]);
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
 test('does not overlook an omitted link in place of a source directory', async () => {
   const { root, git, commit, review } = await repository({ ...code, 'other/Q-open.yaml': openQuestion });
   await symlink('../other', join(root, 'qa/questions'), 'dir');
