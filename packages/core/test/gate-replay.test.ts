@@ -93,6 +93,28 @@ test('does not revive a matching older plan or use it to approve a new design af
   }
 });
 
+test('only an approval of the same feature at or before design approval can restore its prerequisite', () => {
+  const plan = approval(snapshot, 'gate1', 1);
+  const design = approval({ ...snapshot, decisions: [plan] }, 'gate2', 2);
+  const broken = { ...snapshot, decisions: [design] };
+  const issues = [{ code: 'policy_review_required', id: plan.id }];
+  const future = parsed({ ...plan, decidedAt: '2026-03-01T00:00:00.0020001Z' });
+  expect(both(broken, future)).toStrictEqual({ validity: 'stale', decision: future, issues });
+  for (const substitute of [
+    future, parsed({ ...plan, feature: 'FEAT-other' }), parsed({ ...plan, outcome: 'rejected' }),
+    parsed({ ...plan, id: 'GATE1-other' }),
+  ]) {
+    const input = { ...snapshot, decisions: [design, substitute] };
+    expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(issues);
+    expect(both(input, approval(input, 'gate1+2', 4)).issues).toStrictEqual(issues);
+  }
+  const simultaneous = parsed({ ...plan, decidedAt: '2026-03-01T09:00:00.0020+09:00' });
+  expect(both(broken, simultaneous).validity).toBe('valid');
+  const restored = { ...snapshot, decisions: [design, simultaneous] };
+  expect(evaluateGateDecisions(restored, now).gate2.validity).toBe('valid');
+  expect(reviewGate(restored, now, 'gate1').issues).toStrictEqual([]);
+});
+
 test('keeps every missing prerequisite across design conflicts and a later rejection', () => {
   const plan = approval(snapshot, 'gate1', 1);
   const design = approval({ ...snapshot, decisions: [plan] }, 'gate2', 2);
