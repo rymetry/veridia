@@ -1230,3 +1230,26 @@ test('checks raw tracked basenames below a parent with a composed Git spelling',
     issued(result);
   }
 });
+
+test('matches Git add for automatic and forced text with explicit EOL attributes', async () => {
+  const paths = ['src/forced-lf.ts', 'src/forced-crlf.ts', 'src/auto-lf.ts', 'src/auto-crlf.ts'];
+  const contents = (value: string) => Object.fromEntries(paths.map(path => [path, value + '\r\n']));
+  const { cwd, env, git, init, commit } = await workspace({ ...contents('old'), [featurePath]: feature(paths) });
+  init();
+  commit();
+  await put(cwd, {
+    ...contents('new'),
+    '.gitattributes': [
+      'src/forced-lf.ts text eol=lf', 'src/forced-crlf.ts text eol=crlf',
+      'src/auto-lf.ts text=auto eol=lf', 'src/auto-crlf.ts text=auto eol=crlf',
+    ].join('\n'),
+  });
+  const result = await review(cwd, env);
+  issued(result);
+  git('add', '--', 'src');
+  const files = paths.map(path => ({ path, bytes: git('show', ':' + path) }));
+  expect(files.map(file => file.bytes.toString())).toStrictEqual(['new\n', 'new\n', 'new\r\n', 'new\r\n']);
+  expect(result.watch).toStrictEqual(reviewWatchPaths({
+    environment: { kind: 'git', source: 'HEAD', previousPaths: paths }, files,
+  }, paths));
+});

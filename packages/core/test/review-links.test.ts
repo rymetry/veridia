@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { rename, rm, symlink } from 'node:fs/promises';
+import { chmod, link, rename, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput, type ReviewResult } from '../src/index.ts';
@@ -133,4 +133,67 @@ test.each(['app', 'app/sub'])('excludes sibling links at any depth when locating
     available(result);
     expect.soft(result.watch, phase).toMatchObject({ baseline: { previousPaths: [keep] } });
   }
+});
+
+test('stops at an unrelated sibling before examining its inaccessible descendants', async () => {
+  const { root, review, watch } = await workspace('app/sub');
+  await watch(keep);
+  await put(root, { 'docs/sub/readme': 'unrelated' });
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'siblings');
+  const before = await review();
+  const docs = join(root, 'docs');
+  await chmod(docs, 0);
+  try {
+    expect((await review('gate1')).reviewHash).toBeDefined();
+    expect(await review()).toStrictEqual(before);
+  } finally {
+    await chmod(docs, 0o755);
+  }
+});
+
+test.each(['true', 'false'])('separates hard links from a case alias with ignorecase=%s', async fold => {
+  const { root, review, watch } = await workspace();
+  await watch(keep);
+  git(root, 'config', 'core.ignorecase', fold);
+  await link(join(root, keep), join(root, 'src/Other.txt'));
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'hard links');
+  const before = await review();
+  available(before);
+  await rename(join(root, 'src/Other.txt'), join(root, 'temp'));
+  await rename(join(root, 'temp'), join(root, 'src/other.txt'));
+  expect(await review()).toStrictEqual(before);
+  await put(root, { 'src/other.txt': 'changes both names' });
+  const changed = await review();
+  available(changed);
+  expect(changed.reviewHash).not.toBe(before.reviewHash);
+  git(root, 'add', '-A');
+  expect(await review()).toStrictEqual(changed);
+});
+
+test('keeps a precomposed hard link distinct from its separately watched sibling', async () => {
+  const { root, review, watch } = await workspace();
+  await watch(keep);
+  git(root, 'config', 'core.precomposeunicode', 'true');
+  await link(join(root, keep), join(root, 'src/タグ.ts'.normalize('NFD')));
+  git(root, 'add', '--all');
+  git(root, 'commit', '-qm', 'two entries');
+  expect(git(root, 'status', '--short')).toBe('');
+  available(await review());
+});
+
+test('does not count an old sibling blob as a second tree at the workspace path', async () => {
+  const { root, review, watch } = await workspace('app');
+  await watch(keep);
+  git(root, 'config', 'core.ignorecase', 'false');
+  git(root, 'add', '--all');
+  const oid = git(root, 'rev-parse', ':app/' + keep).trim();
+  git(root, 'update-index', '--add', '--cacheinfo', '120000,' + oid + ',APP');
+  git(root, 'commit', '-qm', 'sibling link');
+  git(root, 'update-index', '--force-remove', 'APP');
+  await watch('src/new.ts');
+  const result = await review();
+  available(result);
+  expect(result.watch).toMatchObject({ baseline: { previousPaths: [keep] } });
 });

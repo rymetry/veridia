@@ -133,7 +133,7 @@ test.each<[string, Record<string, Answer>]>([
 test.each<[string, Record<string, Answer>]>([
   ['case collision', { 'core.ignorecase': [0, 'true\n'],
     'ls-tree': [0, entry('QA', '040000 tree', qa) + entry('qa', '040000 tree', qa)] }],
-  ['features is a file', { [qa]: [0, entry('features')] }],
+  ['features is a file', { [qa]: [0, entry('features', '100644 blob', features)] }],
   ['missing tree', { [qa]: [128, ''] }],
   ['missing features', { [features]: [128, ''] }],
   ['missing name', { 'ls-tree': [0, entry('')] }],
@@ -233,6 +233,16 @@ test('needs no conversion attributes for zero matches', async () => {
   expect(result.watch).toMatchObject({ ok: true, matches: [] });
   expect(commands.flat()).toContain('--stage');
   expect(commands.flat()).not.toContain(':(top,glob)**/.gitattributes');
+});
+
+test('retains sparse records under a tracked case variant of the workspace prefix', async () => {
+  const { result } = await probe({
+    '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], HEAD: [1, ''],
+    'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'S 100644 ' + id + ' 0\tapp/src/omitted.ts\0'],
+  });
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
 });
 
 test('uses one verified attribute source for conversion and the line-ending lookup', async () => {
