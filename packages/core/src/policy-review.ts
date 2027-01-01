@@ -76,8 +76,10 @@ export function assessPolicy(
       if (!current || old.requirements.some((id) => !current.requirements.includes(id))
           || (old.policy === 'required' && current.policy !== 'required')) {
         affected.add(decision.id);
-        transfers.push({ old, before });
       }
+    }
+    if (affected.has(decision.id)) {
+      for (const old of before.values()) transfers.push({ old, before });
     }
   }
   const issues: GateIssue[] = [];
@@ -116,7 +118,8 @@ export function assessPolicy(
     for (const { from, to } of review.mappings) {
       const id = targetId(from);
       const destinations = new Set(to.map(targetId));
-      if ((!canReusePriorMappings && !sources.has(id)) || mappings.has(id) || to.some((target) => !after.has(targetId(target)))) {
+      const invalidSource = !sources.has(id) || (after.has(id) && !destinations.has(id));
+      if ((!canReusePriorMappings && invalidSource) || mappings.has(id) || to.some((target) => !after.has(targetId(target)))) {
         invalid.add(id);
       } else {
         mappings.set(id, destinations);
@@ -128,10 +131,10 @@ export function assessPolicy(
       const destinations = mappings.get(id);
       const sameScope = current && old.requirements.every((r) => current.requirements.includes(r));
       if (!destinations && (sameScope || outstanding.size)) continue;
-      const missingDestination = [...after].some(([key, target]) => !destinations?.has(key) && (
-        key === id || target.requirements.some((r) =>
+      const missingDestination = [...after].some(([key, target]) => !destinations?.has(key) &&
+        target.requirements.some((r) =>
           old.requirements.includes(r) && !before.get(key)?.requirements.includes(r))
-      ));
+      );
       if (!destinations || missingDestination) invalid.add(id);
     }
     for (const id of invalid) issues.push({ code: 'policy_mapping_invalid', id });
