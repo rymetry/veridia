@@ -114,13 +114,28 @@ test.each(['questions', 'incompleteness'] as const)('reports conflicting %s spel
     expect(reviewGate(input, now, 'gate1').issues).toStrictEqual(expected);
     for (const ref of [id, a.value.id]) {
       const record = parsed({ ...approval(input, 'gate1', 1), [kind]: [ref] });
-      expect(both(input, record).issues).toStrictEqual(expected);
+      expect(both(input, record).issues).toStrictEqual([{ code: 'duplicate_id', id: ref }]);
     }
     for (const refs of [[id, a.value.id], [a.value.id, id]]) {
       const record = parsed({ ...approval(input, 'gate1', 1), [kind]: refs });
       const check = () => both(input, record);
       expect(check).not.toThrow();
-      expect(check().issues).toStrictEqual([...expected, { code: 'duplicate_id', id: a.value.id }]);
+      expect(check().issues).toStrictEqual(refs.map(id => ({ code: 'duplicate_id', id })));
+    }
+  }
+});
+
+test.each(['questions', 'incompleteness'] as const)('retains each referenced %s spelling when a third definition collides', kind => {
+  const files = references('plan')[kind];
+  const prefix = kind === 'questions' ? 'Q-' : 'INC-';
+  const ids = ['AA', 'Aa', 'aa'].map(suffix => prefix + suffix);
+  const sources = files.map((item, i) => source(item.path, { ...item.value, id: ids[i] }));
+  for (const order of [sources, sources.toReversed()]) {
+    const input = { ...snapshot, [kind]: order };
+    const record = approval(input, 'gate1+2', 1);
+    for (const refs of [ids.slice(1), ids.slice(1).reverse(), [ids[1], ids[1]]]) {
+      const decision = parsed({ ...record, [kind]: refs });
+      expect(both(input, decision).issues).toStrictEqual(refs.map(id => ({ code: 'duplicate_id', id })));
     }
   }
 });
