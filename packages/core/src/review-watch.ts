@@ -90,7 +90,7 @@ async function locate(cwd: string, git: Git) {
   if (location?.code !== 0) return;
   const [inside, root, prefix, end] = location.output.toString().split('\n');
   if (inside !== 'true' || !root || (marker && relative(dirname(marker), root)) || end !== '') return;
-  return { prefix: prefix!, isWorkspace: (path: string) => isWorkspaceDirectory(root, path, cwd) };
+  return { prefix: prefix!, isWorkspace: (path: string) => isWorkspaceDirectory(root, path, prefix!) };
 }
 
 async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<Index | undefined> {
@@ -131,8 +131,9 @@ async function readIndex(git: Git, { prefix, isWorkspace }: Workspace): Promise<
     const alias = !key(fullPath).startsWith(key(prefix));
     if (alias) {
       const other = partsOfPath.slice(0, depth).join('/');
-      if (!siblings.has(other)) siblings.set(other, await isWorkspace(other));
-      if (!siblings.get(other)) continue;
+      const same = siblings.get(other) ?? await isWorkspace(other);
+      siblings.set(other, same);
+      if (!same) continue;
     }
     const prior = entries.get(fullPath);
     const unmerged = stage !== '0' || tag === 'M' || !!prior;
