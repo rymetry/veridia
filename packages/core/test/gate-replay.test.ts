@@ -140,6 +140,35 @@ test.each(['questions', 'incompleteness'] as const)('retains each referenced %s 
   }
 });
 
+test.each(['gate2', 'gate1+2'] as const)('preserves every duplicate defeater definition for %s', gate => {
+  for (const ids of [['DEF-AA', 'DEF-Aa', 'DEF-aa'], ['DEF-a', 'DEF-a', 'DEF-a']]) {
+    const defeaters = ids.map(id => ({ id, requirements: ['REQ-a'], doubt: '取消条件' }));
+    const base = withFeature(snapshot, { defeaters });
+    const input = gate === 'gate2' ? { ...base, decisions: [approval(base, 'gate1', 1)] } : base;
+    const approved = approval(input, gate, 2);
+    const expected = ids.slice(1).map(id => ({ code: 'duplicate_id', id }));
+    for (const id of ids.slice(1)) {
+      const record = parsed({ ...approved, defeaters: [id] });
+      const check = () => both(input, record);
+      expect(check).not.toThrow();
+      expect(check().issues).toStrictEqual(expected);
+    }
+  }
+});
+
+test('keeps a deadline diagnostic when a referenced ledger ID is ambiguous', () => {
+  const [a, b] = references('plan').incompleteness;
+  const overdue = source(a!.path, { ...a!.value, revisitAt: '2026-02-01' });
+  const alias = source(b!.path, { ...b!.value, id: 'INC-A' });
+  const input = { ...snapshot, incompleteness: [overdue, alias] };
+  const record = parsed({ ...approval(input, 'gate1', 1), incompleteness: ['INC-a'] });
+  const check = () => both(input, record);
+  expect(check).not.toThrow();
+  expect(check().issues).toStrictEqual([
+    { code: 'revisit_at_due', id: 'INC-a' }, { code: 'duplicate_id', id: 'INC-a' },
+  ]);
+});
+
 test('uses the plain decision returned by the schema for aliased patterns and formal targets', () => {
   let pathsRead = 0;
   const shared = ['src/**'];
