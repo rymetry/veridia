@@ -353,18 +353,19 @@ describe('policy review against the previous plan approval', () => {
     const peer = { ...decision('gate1', 1), formalTargets: [other] };
     const existing = { ...target, ...priced, requirements: [extra.id] };
     const mixed = { ...existing, requirements: [extra.id, formal.id] };
-    const check = (before: ApprovedTarget, after: ApprovedTarget, to: (typeof key)[]) => {
+    const check = (before: ApprovedTarget, after: ApprovedTarget, to: (typeof key)[], siblings = [other]) => {
       const original = { ...approval, formalTargets: [target, before] };
       const next = {
         ...planned, requirements: [formal, extra], formalTargets: [diagnostic, other, after],
         policyReview: { ...policyReview, mappings: [{ from: tax, to }] },
       };
-      return evaluateGatePlan({ ...input, decisionHistory: [peer, original], plan: next }).issues;
+      return evaluateGatePlan({ ...input, decisionHistory: [{ ...peer, formalTargets: siblings }, original], plan: next }).issues;
     };
     expect(check(existing, existing, [tax])).toStrictEqual([]);
     expect(check(mixed, mixed, [tax])).toStrictEqual([]);
     expect(check(existing, mixed, [tax])).toStrictEqual([{ ...invalid, id: 'MODEL-bill/tax' }]);
     expect(check(existing, mixed, [tax, priced])).toStrictEqual([]);
+    expect(check(existing, mixed, [tax], [other, { ...target, ...priced }])).toStrictEqual([]);
   });
 
   test('binds downgrades to the last decision but does not block upgrades or independent Gate 2', () => {

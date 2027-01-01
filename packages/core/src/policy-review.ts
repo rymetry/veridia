@@ -3,6 +3,7 @@ import {
   type FeaturePlan, type FormalTarget, type PolicyReview,
 } from '@veridia/schema';
 import { canonicalJson } from './gate-inputs.ts';
+import { decisionRounds } from './decision-rounds.ts';
 import type { GateIssue } from './gate-issue.ts';
 import { isPlainRecord } from './workspace-facts.ts';
 
@@ -53,8 +54,17 @@ export function policyDecisionIds(review: PolicyReview) {
   return [review.previousDecisionId, ...(review.additionalDecisionIds ?? [])];
 }
 
-function targetsById(targets: FeaturePlan['formalTargets']) {
-  return new Map(targets?.map((target) => [targetId(target), target]));
+function assignments(plans: readonly DecisionRecord[]) {
+  const byTarget = new Map<string, Set<string>>();
+  for (const plan of plans) {
+    for (const target of plan.formalTargets ?? []) {
+      const key = targetId(target);
+      const requirements = byTarget.get(key) ?? new Set<string>();
+      for (const id of target.requirements) requirements.add(id);
+      byTarget.set(key, requirements);
+    }
+  }
+  return byTarget;
 }
 
 export function assessPolicy(
@@ -62,7 +72,7 @@ export function assessPolicy(
   { previousPlans, resolvePlan, unknown, lastReview }: PolicyHistory,
 ) {
   const review = plan.policyReview;
-  const after = targetsById(plan.formalTargets);
+  const after = new Map(plan.formalTargets?.map((target) => [targetId(target), target]));
   const known = new Set<string>();
   const affected = new Set<string>();
   const requiredMappings = new Set<string>();
@@ -119,14 +129,17 @@ export function assessPolicy(
     if (!outstanding.size) {
       for (const id of requiredMappings) if (!mappings.has(id)) invalid.add(id);
     }
-    // 別の決裁で既に割り当てられた要求でも、各決裁からの移転は独立に検査する。
-    for (const decision of comparisonPlans) {
-      const before = targetsById(decision.formalTargets);
-      for (const [id, old] of before) {
+    // 変更元と参照先は個別に照合する。未参照の対応元には同刻の既知の配分を使い、
+    // 後から加わった不成立の決裁で移転先の不足を隠さない。
+    const comparisons = [...comparisonPlans].map(decision => [decision]);
+    if (affected.size) comparisons.push(...decisionRounds(previousPlans));
+    for (const source of comparisons) {
+      const before = assignments(source);
+      for (const [id, requirements] of before) {
         const destinations = mappings.get(id);
         if (!destinations) continue;
         const missingDestination = [...after].some(([key, target]) => !destinations.has(key) &&
-          target.requirements.some(r => old.requirements.includes(r) && !before.get(key)?.requirements.includes(r))
+          target.requirements.some(r => requirements.has(r) && !before.get(key)?.has(r))
         );
         if (missingDestination) invalid.add(id);
       }
