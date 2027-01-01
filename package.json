@@ -14,10 +14,11 @@
   "devDependencies": {
     "@mizchi/mutator": "0.5.15",
     "@types/node": "24.19.5",
+    "@typescript/native": "npm:typescript@7.1.2",
     "dependency-cruiser": "18.9.1",
     "esbuild": "0.28.2",
     "eslint": "10.17.0",
-    "typescript": "6.0.3",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.79.0",
     "vitest": "5.1.2",
     "z3-solver": "4.15.4"
