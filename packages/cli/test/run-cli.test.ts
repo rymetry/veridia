@@ -873,7 +873,7 @@ test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as co
   },
 );
 
-test('explains in text and JSON why an older Z3 on PATH is not used', async () => {
+async function placeOldZ3() {
   const cwd = await emptyWorkspace();
   const location = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
   await writeFile(location, '', { mode: 0o755 });
@@ -886,12 +886,27 @@ test('explains in text and JSON why an older Z3 on PATH is not used', async () =
       if (line.startsWith('(get-value ')) console.log('((x 42) (ok true) (tag "veridia"))');
       if (line === '(get-info :name)') console.log('(:name "Z3")');
       if (line === '(get-info :version)') console.log('(:version "4.15.4")');
+      if (line.includes('max_power_expansion')) console.log('(error "unknown parameter")');
       if (line.startsWith('(echo ')) console.log(line.slice(7, -2));
       if (line === '(exit)') process.exit();
     });
   `;
   onTestFinished(() => { vi.mocked(spawn).mockReset(); });
   vi.mocked(spawn).mockImplementation((_file, _args, opts) => cp.spawn(process.execPath, ['-e', stub], opts));
+  return { cwd, location, env };
+}
+
+test('uses an older Z3 selected explicitly without sending options it does not know', async () => {
+  const { cwd, location, env } = await placeOldZ3();
+  const context = contextFor(cwd);
+  expect(await runCli(['setup-solver'], { ...context, env: { ...env, VERIDIA_Z3_PATH: location } })).toBe(0);
+  expect(context.stdout.text).toBe(
+    `ソルバ診断\tready\nキャッシュ\tnot_needed\nZ3\tnative\t4.15.4\t${location}\n`,
+  );
+});
+
+test('explains in text and JSON why an older Z3 on PATH is not used', async () => {
+  const { cwd, location, env } = await placeOldZ3();
   const json = contextFor(cwd);
   expect(await runCli(['setup-solver', '--json'], { ...json, env })).toBe(1);
   const reason = '固定版 5.5.0 と異なる版の Z3 です（4.15.4）。';
