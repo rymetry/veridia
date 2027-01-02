@@ -2,9 +2,11 @@ import { expect, test, vi } from 'vitest';
 import {
   executeQuery,
   exitFrame,
+  expandModelValues,
   handshakeFrame,
   NonZ3Error,
   parseHandshake,
+  releaseOf,
   SMOKE_QUERIES,
   stepFrame,
   verifySmokeAnswers,
@@ -29,6 +31,30 @@ test('sends one JSON line per wasm frame, including an empty checkpoint', () => 
   expect(stepFrame('wasm', 'n:checkpoint', '', false))
     .toBe('{"op":"step","reset":false,"smt":"","marker":"n:checkpoint"}\n');
   expect(exitFrame('wasm', 'n:exit')).toBe('{"op":"exit","marker":"n:exit"}\n');
+});
+
+test.each([
+  ['0.0.0', '0.0.0'], ['0.1.0', '0.1.0'], ['5.0.0', '5.0.0'], ['4.15.4', '4.15.4'],
+  ['5.5.0', '5.5.0'], ['5.5.0 - build hashcode 1234567890ab', '5.5.0'], ['5.5.10', '5.5.10'],
+  ['5.10.0', '5.10.0'], ['10.0.0', '10.0.0'],
+  ['5.5.0.1', undefined], ['5.5.0.1 - build fake', undefined], ['5.5.0-rc1', undefined],
+  ['5.5.0alpha', undefined], ['5.5.0\n4.15.4', undefined], ['5.5.0\tbuild', undefined],
+  ['05.5.0', undefined], ['5.05.0', undefined], ['5.5.00', undefined], ['5.5.01', undefined],
+  ['5x5.0', undefined], ['5.5x0', undefined], ['v5.5.0', undefined], ['5.5', undefined],
+])('extracts a strict x.y.z release prefix from %j', (version, expected) => {
+  expect(releaseOf(version)).toBe(expected);
+});
+
+test.each([
+  ['4.15.4', false], ['v4.15.4', false], ['v5.5.0', false], ['unknown', false], ['0xabcdef', false],
+  ['20240131', false], ['5.5.x', false], ['5.4.2', false], ['5.4.10', false],
+  ['5.5.0.1', false], ['5.5.0-rc1', false], ['5.5.0alpha', false], ['5.5.0\n4.15.4', false],
+  ['05.5.0', false], ['5.05.0', false], ['5.5.00', false], ['5x5.0', false], ['5.5x0', false],
+  ['5.5.0', true], ['5.5.0 - build hashcode 1234567890ab', true], ['5.10.0', true], ['6.0.0', true], ['10.0.0', true],
+])('expands repeated strings only while reading values, from Z3 5.5: %s', (version, expands) => {
+  expect(expandModelValues('(get-value (x))', version)).toBe(expands
+    ? '(set-option :rewriter.max_power_expansion 16777216)\n(get-value (x))\n(set-option :rewriter.max_power_expansion 2)'
+    : '(get-value (x))');
 });
 
 test('distinguishes the solver name from malformed handshake frames', () => {

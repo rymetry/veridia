@@ -19,6 +19,26 @@ export function stepFrame(kind: SolverKind, marker: string, smt: string, reset: 
   return (reset ? '(reset)\n' : '') + (smt ? smt + '\n' : '') + `(echo "${marker}")\n`;
 }
 
+export const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
+
+/** 先頭の `x.y.z`（先頭ゼロなし、直後は末尾または半角スペース）。この形でなければ `undefined`。 */
+export function releaseOf(version: string): string | undefined {
+  return /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?=$| )/.exec(version)?.[0];
+}
+
+/**
+ * Z3 5.5 からは、文字列の中の繰り返しを畳んだまま値にし、それを使う Bool や Int の値も式のまま返す。
+ * 検算に影響しないよう、値を読む間だけ展開させ、取得後に Z3 5.5.0 の既定値 2 へ戻す。
+ * 出力上限と展開コストの両面から上限を 16 MiB とする（Bool・Int のみの取得でも 16 MiB 超の繰り返し展開は対象外）。
+ * 4.15.4 のようにこの設定を知らずエラーを返す版があるので、5.5 以降と分かるときだけ送る。
+ */
+export function expandModelValues(getValue: string, version: string): string {
+  const [major = 0, minor = 0] = releaseOf(version)?.split('.').map(Number) ?? [];
+  if (major < 5 || (major === 5 && minor < 5)) return getValue;
+  const limit = (count: number) => `(set-option :rewriter.max_power_expansion ${count})`;
+  return [limit(MAX_STDOUT_BYTES), getValue, limit(2)].join('\n');
+}
+
 export function exitFrame(kind: SolverKind, marker: string): string {
   return kind === 'native'
     ? `(echo "${marker}")\n(exit)\n`

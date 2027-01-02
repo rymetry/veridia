@@ -74,9 +74,9 @@ flowchart TB
 
 ### 前提環境
 
-- Node.js 24.15.0 以上の 24 系（CI 標準。CLI 自体は Node.js `^24.15.0 || >=26.0.0` で動く）
+- Node.js 24.24.0 以上の 24 系（開発・CI 標準。CI のテストは 24・26 の各系列で検証し、CLI 自体は Node.js `^24.24.0 || >=26.0.0` で動く）
 - `pnpm@12.31.0`（`package.json` の `packageManager` で固定）
-- 実ソルバテストには `PATH` 上のネイティブ Z3 が必要です。Linux x64、Windows x64、macOS arm64 では `node tooling/install-z3.mjs` で公式配布物の SHA-256 を確認して一時ディレクトリに展開できます。表示されたディレクトリを `PATH` の先頭に追加してください。
+- 実ソルバテストには `PATH` 上に固定版（5.5.0）のネイティブ Z3 が必要です。Linux x64、Windows x64、macOS arm64 では `node tooling/install-z3.mjs` で公式配布物の SHA-256 を確認して一時ディレクトリに展開できます。表示されたディレクトリを `PATH` の先頭に追加してください。
 - WASM の配布物を検証するテストは初回に npm レジストリからアーカイブを取得し、ロックファイルの SHA-512 と照合します。再実行時は `node_modules/.cache/solver-archives/` の検証済みファイルを使います。
 
 ### セットアップと検証コマンド
@@ -133,7 +133,7 @@ bash .github/scripts/install-pre-push.sh --check
 node packages/cli/dist/veridia.mjs setup-solver --json
 ```
 
-`PATH` 上の Z3、ワークスペースの `z3-solver`、ユーザーキャッシュの順に探し、最初の候補でモデル値とクエリ間の分離を検査します。`VERIDIA_Z3_PATH` に実行ファイルの絶対パスを指定すると、そのファイルだけを使います。検査時間の上限は既定で 10 秒です。`VERIDIA_SOLVER_TIMEOUT_MS` でミリ秒単位に変更できます。
+`PATH` 上の Z3、ワークスペースの `z3-solver`、ユーザーキャッシュの順に探し、最初の候補でモデル値とクエリ間の分離を検査します。`PATH` 上の Z3 とワークスペースの `z3-solver` は固定版（5.5.0）と同じ版のときだけ使い、違う版なら使わなかった理由を示して次の候補へ進みます。`VERIDIA_Z3_PATH` に実行ファイルの絶対パスを指定すると、版を問わず、そのファイルだけを使います。検査時間の上限は、Z3 の起動1回につき既定で 10 秒です。`VERIDIA_SOLVER_TIMEOUT_MS` でミリ秒単位に変更できます。
 
 候補がない場合は、固定版の WASM と依存パッケージを npm から取得し、既定ではホーム直下の `.veridia/solver/generations/` に保存します。`VERIDIA_CACHE_DIR` で `.veridia` に代わる絶対パスを指定できます。自動導入を止めるには `VERIDIA_SOLVER_INSTALL=0` を設定します。
 

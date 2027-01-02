@@ -30,13 +30,14 @@ export interface VerifiedSolverInfo extends SolverCandidateInfo {
   readonly version: string;
 }
 
-export interface SolverStageAttempt {
+export type SolverStageAttempt = {
   readonly stage: SolverStage;
   readonly source: SolverSource;
-  readonly status: 'selected' | 'not_found' | 'unusable';
-  readonly location?: string;
-  readonly reason?: string;
-}
+} & (
+  | { readonly status: 'not_found' }
+  | { readonly status: 'selected'; readonly location: string }
+  | { readonly status: 'unusable'; readonly location: string; readonly reason: string }
+);
 
 export type SetupSolverStatus =
   | 'ready'

@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
-export const PINNED_Z3_SOLVER_VERSION = '4.15.4';
+export const PINNED_Z3_SOLVER_VERSION = '5.5.0';
 export const PINNED_SOLVER_ARCHIVES = [
   {
     name: 'z3-solver',
     version: PINNED_Z3_SOLVER_VERSION,
-    url: 'https://registry.npmjs.org/z3-solver/-/z3-solver-4.15.4.tgz',
-    integrity: 'sha512-Tcv55+k5VsPQEX7R3gIu5ieUeLp9fP1r+8+c85dQORj/v4Fy+LvOzVzZZtg4mJjUgfIhGCg6ZfAeiUiUxDPRVg==',
+    url: 'https://registry.npmjs.org/z3-solver/-/z3-solver-5.5.0.tgz',
+    integrity: 'sha512-veHTRw8nhnR/oTEUofs1w5/VlKSsyMTI0BVC4afAJPQXPJPTerZrru8uAtOmNRW8snSEdKiTKrAm3qWFhgbEFg==',
   },
   {
     name: 'async-mutex',
@@ -28,9 +28,9 @@ export function sha256(data: string | Buffer): string {
 }
 
 export const PINNED_ARCHIVES_MANIFEST_HASH =
-  '416a479e4bd15ea1acc2a4aad3d241b005d53a0d880d1a09427a2836e92d8440';
+  '74cb195c0791cff4e2876db4b458cf36d06d24940084d4ac983f3cf20c1cd2c7';
 export const PINNED_STAGE3_TREE_SHA256 =
-  '5a3dda1af2f3d17ba63e86b6b109a24594b5ec716e2dff712772177bad7ca149';
+  '3a74b3d775da0f598cf4f529da1930a9980b69c85d183a95827d1a9162a3bf5c';
 export const GENERATION_PREFIX =
   `v${PINNED_Z3_SOLVER_VERSION}-${PINNED_ARCHIVES_MANIFEST_HASH.slice(0, 12)}-`;
 

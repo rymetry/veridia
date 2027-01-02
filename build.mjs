@@ -37,7 +37,7 @@ export const CLI_BUILD_OPTIONS = {
   metafile: true,
   platform: 'node',
   format: 'esm',
-  target: 'node24.15',
+  target: 'node24.24',
   logOverride: { 'unsupported-require-call': 'error' },
   banner: { js: '#!/usr/bin/env node' },
   plugins: [yamlEsmPlugin],

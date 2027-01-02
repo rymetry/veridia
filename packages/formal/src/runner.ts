@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  executeQuery, exitFrame, handshakeFrame, NonZ3Error, parseHandshake, stepFrame,
+  executeQuery, exitFrame, expandModelValues, handshakeFrame, NonZ3Error, parseHandshake, stepFrame,
 } from './smt-protocol.ts';
 import { ProtocolError } from './sexpr.ts';
 import { runSolverProcess } from './solver-process.ts';
@@ -104,7 +104,7 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
         let operation = '入力検証';
         return executeQuery(query, (smt, reset, suffix) => {
           operation = QUERY_OPERATIONS[suffix];
-          return step(smt, reset, `${prefix}:${suffix}`);
+          return step(suffix === 'value' ? expandModelValues(smt, version) : smt, reset, `${prefix}:${suffix}`);
         })
           .then((answer) => {
             transport.check();

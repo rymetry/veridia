@@ -1,6 +1,7 @@
 import { access, constants, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { platform } from 'node:process';
+import { releaseOf } from './smt-protocol.ts';
 import {
   GENERATION_PREFIX,
   PINNED_ARCHIVES_MANIFEST_HASH,
@@ -11,16 +12,33 @@ import {
   type SolverGeneration,
 } from './solver-archives.ts';
 import { cacheEntry, inPackage, workspaceSolverPaths, type parseSolverConfig } from './solver-paths.ts';
-import type { SolverCandidateInfo, SolverConfigInvalid, SolverStageAttempt } from './types.ts';
+import type {
+  SolverCandidateInfo,
+  SolverConfigInvalid,
+  SolverSource,
+  SolverStageAttempt,
+} from './types.ts';
 
 export { platform };
 
-type SolverConfig = Extract<ReturnType<typeof parseSolverConfig>, { ok: true }>;
-type Resolution = SolverConfigInvalid | {
-  ok: true;
-  solver: SolverCandidateInfo | null;
-  attempts: SolverStageAttempt[];
+export type SolverConfig = Extract<ReturnType<typeof parseSolverConfig>, { ok: true }>;
+export type PathSolverCandidate = SolverCandidateInfo & { readonly stage: 'native'; readonly source: 'path' };
+export type NonPathSolverCandidate = SolverCandidateInfo & {
+  readonly source: Exclude<SolverSource, 'path'>;
 };
+
+type Resolution =
+  | SolverConfigInvalid
+  | {
+      readonly ok: true;
+      readonly solver: PathSolverCandidate;
+      readonly attempts: SolverStageAttempt[];
+    }
+  | {
+      readonly ok: true;
+      readonly solver: NonPathSolverCandidate | null;
+      readonly attempts: SolverStageAttempt[];
+    };
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -52,7 +70,8 @@ async function readMetadata(path: string): Promise<unknown> {
 
 function unusableReason(error: unknown): string {
   // 候補の欠落・破損と、探索自体ができなかった障害を区別する。
-  if (error instanceof InvalidCandidate || hasErrorCode(error, PACKAGE_ERRORS)) return String(error);
+  if (error instanceof InvalidCandidate) return error.message;
+  if (hasErrorCode(error, PACKAGE_ERRORS)) return String(error);
   throw error;
 }
 
@@ -75,7 +94,7 @@ async function containedFile(root: string, path: string): Promise<string> {
   return physical;
 }
 
-async function workspaceSolver(root: string): Promise<SolverCandidateInfo> {
+async function workspaceSolver(root: string): Promise<NonPathSolverCandidate> {
   const directory = await realpath(root);
   const manifest = await containedFile(directory, join(directory, 'package.json'));
   const pkg = await readMetadata(manifest);
@@ -84,6 +103,10 @@ async function workspaceSolver(root: string): Promise<SolverCandidateInfo> {
       typeof pkg.version !== 'string' || !pkg.version.trim() ||
       typeof pkg.main !== 'string' || pkg.main.includes('\0') || !jsExtension.test(pkg.main)) {
     throw new InvalidCandidate('z3-solver の package.json が不正です。');
+  }
+  if (pkg.version !== PINNED_Z3_SOLVER_VERSION) {
+    const shown = releaseOf(pkg.version) === pkg.version ? pkg.version : JSON.stringify(pkg.version);
+    throw new InvalidCandidate(`固定版 ${PINNED_Z3_SOLVER_VERSION} と異なる版の z3-solver です（${shown}）。`);
   }
   const location = await containedFile(directory, join(directory, pkg.main));
   if (!jsExtension.test(location)) {
@@ -99,7 +122,7 @@ async function workspaceSolver(root: string): Promise<SolverCandidateInfo> {
   };
 }
 
-export function cacheCandidate(directory: string): SolverCandidateInfo {
+export function cacheCandidate(directory: string): NonPathSolverCandidate {
   return {
     kind: 'wasm', stage: 'cache', source: 'cache-wasm',
     location: cacheEntry(directory, platform),
@@ -117,7 +140,7 @@ function isGeneration(value: unknown): value is SolverGeneration {
       !/[\0\n]/.test(path) && typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest));
 }
 
-export async function verifyStage3Generation(directory: string): Promise<SolverCandidateInfo> {
+export async function verifyStage3Generation(directory: string): Promise<NonPathSolverCandidate> {
   const ready = join(directory, 'ready.json');
   if (!(await lstat(directory)).isDirectory() || !(await lstat(ready)).isFile()) {
     throw new InvalidCandidate('ソルバ世代のディレクトリまたは ready.json が不正です。');
@@ -149,30 +172,16 @@ export async function verifyStage3Generation(directory: string): Promise<SolverC
   return cacheCandidate(directory);
 }
 
-export async function resolveSolver(cwd: string, config: SolverConfig): Promise<Resolution> {
+export async function resolveWorkspaceAndCache(
+  cwd: string,
+  cacheDirectory: string | null,
+): Promise<{ readonly solver: NonPathSolverCandidate | null; readonly attempts: SolverStageAttempt[] }> {
   const attempts: SolverStageAttempt[] = [];
-  function selected(solver: SolverCandidateInfo): Resolution {
+  function selected(solver: NonPathSolverCandidate) {
     const { stage, source, location } = solver;
     attempts.push({ stage, source, status: 'selected', location });
-    return { ok: true, solver, attempts };
+    return { solver, attempts };
   }
-  const { nativePath, directories, cacheDirectory } = config;
-  if (nativePath !== null) {
-    if (!(await executable(nativePath))) {
-      return {
-        ok: false, code: 'SOLVER_CONFIG_INVALID', variable: 'VERIDIA_Z3_PATH',
-        externalPath: nativePath, message: '指定された Z3 は実行できません。',
-      };
-    }
-    return selected({ kind: 'native', stage: 'native', source: 'env', location: nativePath, version: null });
-  }
-  for (const directory of directories) {
-    const location = join(directory, platform === 'win32' ? 'z3.exe' : 'z3');
-    if (await executable(location)) {
-      return selected({ kind: 'native', stage: 'native', source: 'path', location, version: null });
-    }
-  }
-  attempts.push({ stage: 'native', source: 'path', status: 'not_found' });
 
   const workspace = { stage: 'workspace', source: 'workspace' } as const;
   for (const location of workspaceSolverPaths(cwd, platform)) {
@@ -212,6 +221,42 @@ export async function resolveSolver(cwd: string, config: SolverConfig): Promise<
       }
     }
   }
-  if (attempts.at(-1)?.stage !== 'cache') attempts.push({ ...cache, status: 'not_found' });
-  return { ok: true, solver: null, attempts };
+  if (!attempts.some(({ stage }) => stage === 'cache')) attempts.push({ ...cache, status: 'not_found' });
+  return { solver: null, attempts };
+}
+
+export async function resolveSolver(cwd: string, config: SolverConfig): Promise<Resolution> {
+  const { nativePath, directories, cacheDirectory } = config;
+  if (nativePath !== null) {
+    if (!(await executable(nativePath))) {
+      return {
+        ok: false, code: 'SOLVER_CONFIG_INVALID', variable: 'VERIDIA_Z3_PATH',
+        externalPath: nativePath, message: '指定された Z3 は実行できません。',
+      };
+    }
+    const solver: NonPathSolverCandidate = {
+      kind: 'native', stage: 'native', source: 'env', location: nativePath, version: null,
+    };
+    return {
+      ok: true, solver,
+      attempts: [{ stage: 'native', source: 'env', status: 'selected', location: nativePath }],
+    };
+  }
+  for (const directory of directories) {
+    const location = join(directory, platform === 'win32' ? 'z3.exe' : 'z3');
+    if (await executable(location)) {
+      const solver: PathSolverCandidate = {
+        kind: 'native', stage: 'native', source: 'path', location, version: null,
+      };
+      return {
+        ok: true, solver,
+        attempts: [{ stage: 'native', source: 'path', status: 'selected', location }],
+      };
+    }
+  }
+  const next = await resolveWorkspaceAndCache(cwd, cacheDirectory);
+  return {
+    ok: true, solver: next.solver,
+    attempts: [{ stage: 'native', source: 'path', status: 'not_found' }, ...next.attempts],
+  };
 }
