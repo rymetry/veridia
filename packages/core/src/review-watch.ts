@@ -209,10 +209,13 @@ async function convertibleAttributes(git: GitRunner, path: string) {
   return values.sort().join('\0');
 }
 
-async function hashWith(git: GitRunner, names: ReadonlySet<string>, disk: string, options: readonly string[] = []) {
+/** check-attr に渡す名前ごとの、hash-object の実行場所と引数。 */
+type Spellings = ReadonlyMap<string, { readonly at: readonly string[]; readonly path: string; readonly disk: string }>;
+
+async function hashWith(git: GitRunner, names: Spellings, options: readonly string[] = []) {
   const ids = new Set<string>();
-  for (const name of names) {
-    const converted = await git([...options, 'hash-object', '--path=' + name, '--', disk]);
+  for (const { at, path, disk } of names.values()) {
+    const converted = await git([...at, ...options, 'hash-object', '--path=' + path, '--', disk]);
     if (converted?.code !== 0) return;
     ids.add(converted.output.toString().trimEnd());
   }
@@ -221,15 +224,15 @@ async function hashWith(git: GitRunner, names: ReadonlySet<string>, disk: string
 }
 
 async function storedBytes(
-  git: GitRunner, bytes: Uint8Array, names: ReadonlySet<string>, disk: string, fullPath: string,
+  git: GitRunner, bytes: Uint8Array, names: Spellings, fullPath: string,
 ) {
   // Git は属性ファイルの記録をディレクトリ名の大小文字まで区別して探す。
   const answers = new Set<string | undefined>();
-  for (const name of names) answers.add(await convertibleAttributes(git, name));
+  for (const name of names.keys()) answers.add(await convertibleAttributes(git, name));
   // hash-object は filter を実行し得るため、属性の確認がすべて終わるまで始めない。
   if (answers.size !== 1 || answers.has(undefined)) return;
   // check-attr --all は真偽値と同名の文字列を区別しない。表記ごとに変換し、結果の一致も確認する。
-  const oid = await hashWith(git, names, disk);
+  const oid = await hashWith(git, names);
   if (!oid) return;
   if (blobId(bytes, oid) === oid) return bytes;
   const lf = Buffer.from(Buffer.from(bytes).toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
@@ -247,7 +250,7 @@ async function storedBytes(
   if (stage !== '0' || exact.length !== 1) return;
   // core.autocrlf 有効下では text と text=set の差が通常の hash-object に現れないため、早期 return より前に確認する。
   if ((index === 'crlf' || index === 'mixed') && names.size > 1 &&
-      !await hashWith(git, names, disk, ['-c', 'core.autocrlf=false'])) return;
+      !await hashWith(git, names, ['-c', 'core.autocrlf=false'])) return;
   const attr = attributes.join(' ');
   if (['text', 'text eol=lf', 'text eol=crlf'].includes(attr)) return lf;
   if (!['', 'text=auto', 'text=auto eol=lf', 'text=auto eol=crlf'].includes(attr)) return;
@@ -321,6 +324,12 @@ async function collect(cwd: string, git: GitRunner, index: Index | undefined, pa
     return false;
   }
   let attrTree: boolean | undefined;
+  let sameRepository: boolean | undefined;
+  // core.worktree で外側を作業ツリーにした構成では、最上位から別のリポジトリが見つかり得る。
+  async function findsSameRepository() {
+    const [here, there] = await Promise.all([[], ['-C', root]].map(at => git([...at, 'rev-parse', '--absolute-git-dir'])));
+    return here?.code === 0 && there?.code === 0 && here.output.equals(there.output);
+  }
   const up = '../'.repeat(ancestorsOf(prefix).length - 1);
   const stored = [];
   for (const file of files) {
@@ -332,9 +341,14 @@ async function collect(cwd: string, git: GitRunner, index: Index | undefined, pa
       attrTree ??= (await git(['config', 'attr.tree']))?.code !== 1;
       if (attrTree) return 'unavailable';
     }
-    // hash-object --path は .. を正規化せずに属性を探すため、ワークスペース内の名前には付けない。
-    const local = new Set(Array.from(candidates, name => name.startsWith(prefix) ? name.slice(prefix.length) : up + name));
-    const bytes = await storedBytes(git, file.bytes, local, file.disk, fullPath ?? prefix + file.path);
+    // hash-object --path は .. を正規化せずに属性を探すため、ワークスペースの外側の表記は最上位から調べる。
+    const spellings: Spellings = new Map(Array.from(candidates, name => {
+      const path = name.slice(prefix.length);
+      return name.startsWith(prefix) ? [path, { at: [], path, disk: file.disk }]
+        : [up + name, { at: ['-C', root], path: name, disk: diskPath }];
+    }));
+    if ([...spellings.values()].some(({ at }) => at.length) && !(sameRepository ??= await findsSameRepository())) return 'unavailable';
+    const bytes = await storedBytes(git, file.bytes, spellings, fullPath ?? prefix + file.path);
     if (!bytes) return 'unavailable';
     stored.push({ path: file.path, bytes });
   }

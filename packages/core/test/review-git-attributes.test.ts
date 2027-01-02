@@ -1,9 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { calculateReview, openArtifactReader, readReviewInput } from '../src/index.ts';
 import { expectStored, feature, featurePath, issued, move, refused, repository } from './review-git-fixtures.ts';
-import { put } from './workspace.ts';
+import { now, plan } from './gate-fixtures.ts';
+import { put, type Files } from './workspace.ts';
 
 const code = 'src/a.ts';
 
@@ -472,4 +475,68 @@ test.each([
     git('add', '--', 'App/' + code);
     expect(git('show', ':App/' + code).toString()).toBe(stored);
   }
+});
+
+test.each<[string, Files, Readonly<Record<string, string>>, string]>([
+  ['an unrelated root macro', { '.gitattributes': '[attr]generated -diff\n*.ts text\n' }, {}, 'v1\n'],
+  ['an unrelated root macro and an edit', { '.gitattributes': '[attr]generated -diff\n*.ts text\n' }, {}, 'v2\r\n'],
+  ['a repository-wide rule anchored to the recorded path', { '.git/info/attributes': 'App/src/*.ts text\n' }, {}, 'v2\r\n'],
+  ['a relative core.attributesFile anchored to the recorded path',
+    { 'shared/rules': 'App/src/*.ts text\n' }, { 'core.attributesFile': 'shared/rules' }, 'v2\r\n'],
+])('accepts a renamed workspace under %s', async (_, files, config, content) => {
+  const { root, git, commit, review } = await repository({ [featurePath]: feature(code), [code]: 'v1\n' }, 'App');
+  await put(root, files);
+  for (const [name, value] of Object.entries(config)) git('config', name, value);
+  commit();
+  await move(root, 'App', 'app');
+  const cwd = join(root, 'app');
+  await put(cwd, { [code]: content });
+  const stored = content.replace('\r\n', '\n');
+  expectStored(await review('gate1+2', cwd), [code], { [code]: Buffer.from(stored) });
+  if (existsSync(join(root, 'App', code))) {
+    git('add', '--', 'App/' + code);
+    expect(git('show', ':App/' + code).toString()).toBe(stored);
+  }
+});
+
+test('refuses a renamed workspace when its top directory belongs to another repository', async () => {
+  const { root, cwd, git, review } = await repository({ [featurePath]: feature(code), [code]: 'v1\n' }, 'inner/App');
+  const inner = join(root, 'inner');
+  git('init', '--bare', '--template=', '-q', inner);
+  for (const [name, value] of [
+    ['core.bare', 'false'], ['core.worktree', '..'], ['core.ignorecase', 'true'], ['core.autocrlf', 'false'],
+  ] as const) git('--git-dir=' + inner, 'config', name, value);
+  git('-C', cwd, 'add', '--', '.');
+  git('-C', cwd, 'commit', '-qm', 'fixture');
+  issued(await review('gate1+2'), [code]);
+
+  await move(inner, 'App', 'app');
+  const renamed = join(inner, 'app');
+  expect(git('-C', renamed, 'rev-parse', '--show-toplevel')).toStrictEqual(git('rev-parse', '--show-toplevel'));
+  expect(git('-C', renamed, 'rev-parse', '--absolute-git-dir')).not.toStrictEqual(git('rev-parse', '--absolute-git-dir'));
+  refused(await review('gate1+2', renamed), 'code_unavailable');
+});
+
+test.each(['link', 'link/app'])('matches git add when settings depend on the shell directory %s', async shell => {
+  const { home, root, git, env, commit } = await repository({ [featurePath]: feature(code), [code]: 'v1\n' }, 'App');
+  await put(root, { '.gitattributes': '[attr]generated -diff\n' });
+  commit();
+  await move(root, 'App', 'app');
+  const cwd = join(root, 'app');
+  await put(cwd, { [code]: 'v2\r\n' });
+  await symlink(root, join(home, 'link'), 'junction');
+  const portable = home.replaceAll('\\', '/');
+  await put(home, {
+    '.gitconfig': `[includeIf "gitdir:${portable}/link/"]\n\tpath = ${portable}/included\n`,
+    included: '[core]\n\tautocrlf = true\n',
+  });
+  git('config', '--unset', 'core.autocrlf');
+  const inShell = { ...env, PWD: join(home, shell) };
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: inShell, featureId: plan.featureId, gate: 'gate1+2' });
+  const added = 'src/added.ts';
+  await put(cwd, { [added]: 'v2\r\n' });
+  execFileSync('git', ['add', '--', added], { cwd, env: inShell, stdio: 'ignore' });
+  const stored = git('show', ':App/' + added);
+  if (process.platform !== 'win32') expect(stored.toString()).toBe(shell === 'link' ? 'v2\n' : 'v2\r\n');
+  expectStored(calculateReview(input, now), [code], { [code]: stored });
 });

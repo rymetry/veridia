@@ -37,6 +37,7 @@ const source = 'code\r\n';
 const blob = createHash('sha256').update('blob 5\0code\n').digest('hex');
 const answers: Record<string, Answer> = {
   '--is-inside-work-tree': [0, 'true\nROOT\n\n'],
+  '--absolute-git-dir': [0, 'ROOT/.git\n'],
   'HEAD': [0, head + '\n'],
   'symbolic-ref': [0, branch + '\n'],
   'show-ref': [1, ''],
@@ -350,22 +351,71 @@ test.each([
   expect(differing.commands.flat()).not.toContain('hash-object');
 });
 
-test('checks attributes and conversion under the recorded spelling of a renamed workspace', async () => {
-  const recorded = 'app/' + path;
-  const base: Record<string, Answer> = {
-    HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], 'core.ignorecase': [0, 'true\n'],
-    '--stage': [0, 'H 100644 ' + id + ' 0\t' + recorded + '\0'], 'ls-files': [0, '0 lf \t' + recorded + '\0'],
-  };
-  const attributes = (recordedValue: string) => (args: readonly string[]): Answer | undefined => {
-    if (!args.includes('check-attr')) return;
-    const name = args.at(-1)!;
-    return [0, `${name}\0text\0${name === '../' + recorded ? recordedValue : 'set'}\0`];
-  };
-  const agreed = await probe(base, false, undefined, attributes('set'));
-  expect(agreed.result.reviewHash).toBeDefined();
-  const differing = await probe(base, false, undefined, attributes('unset'));
-  expect(differing.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
-  expect(differing.result).not.toHaveProperty('reviewHash');
+const recorded = 'app/' + path;
+const renamed: Record<string, Answer> = {
+  HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], 'core.ignorecase': [0, 'true\n'],
+  '--stage': [0, 'H 100644 ' + id + ' 0\t' + recorded + '\0'], 'ls-files': [0, '0 crlf text\t' + recorded + '\0'],
+};
+const sameText = (args: readonly string[]): Answer | undefined =>
+  args.includes('check-attr') ? [0, `${args.at(-1)!}\0text\0set\0`] : undefined;
+
+test('converts the recorded spelling of a renamed workspace from the top directory and the local spelling in place', async () => {
+  const { input, result, commands } = await probe(renamed, false, undefined, sameText);
+  expect(result.reviewHash).toBeDefined();
+  expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from('code\n') }]);
+  const root = commands.find(args => args.includes('-C'))?.[6];
+  expect(commands.filter(args => args.includes('hash-object')).map(args => args.slice(5))).toStrictEqual([
+    ['hash-object', '--path=' + path, '--', path],
+    ['-C', root, 'hash-object', '--path=' + recorded, '--', 'App/' + path],
+    ['-c', 'core.autocrlf=false', 'hash-object', '--path=' + path, '--', path],
+    ['-C', root, '-c', 'core.autocrlf=false', 'hash-object', '--path=' + recorded, '--', 'App/' + path],
+  ]);
+  expect(commands.filter(args => args.includes('--absolute-git-dir')).map(args => args.slice(5))).toStrictEqual([
+    ['rev-parse', '--absolute-git-dir'], ['-C', root, 'rev-parse', '--absolute-git-dir'],
+  ]);
+});
+
+test('refuses different attributes under the recorded spelling of a renamed workspace', async () => {
+  const { result, commands } = await probe(renamed, false, undefined, args => args.includes('check-attr')
+    ? [0, `${args.at(-1)!}\0text\0${args.at(-1) === '../' + recorded ? 'unset' : 'set'}\0`] : undefined);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+  expect(commands.flat()).not.toContain('hash-object');
+});
+
+test.each([false, true])('refuses a different conversion of the recorded spelling alone (core.autocrlf=false: %s)', async recheck => {
+  const crlf = createHash('sha256').update('blob 6\0code\r\n').digest('hex');
+  const { result } = await probe(renamed, false, undefined, args =>
+    args.includes('hash-object') && args.includes('-C') && args.includes('core.autocrlf=false') === recheck
+      ? [0, crlf + '\n'] : sameText(args));
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each<[string, Answer, Answer]>([
+  ['the top directory belongs to another repository', [0, 'ROOT/inner\n'], [0, 'ROOT/.git\n']],
+  ['no repository is found from the top directory', [0, 'ROOT/.git\n'], [128, 'ROOT/.git\n']],
+  ['the current repository cannot be identified', [128, 'ROOT/.git\n'], [0, 'ROOT/.git\n']],
+])('refuses a renamed workspace before conversion when %s', async (_, here, there) => {
+  const { result, commands } = await probe(renamed, false, undefined, args =>
+    args.includes('--absolute-git-dir') ? (args.includes('-C') ? there : here) : sameText(args));
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+  expect(commands.flat()).not.toContain('hash-object');
+});
+
+test('identifies the repository once for several files and never without an outside spelling', async () => {
+  const names = ['src/a.ts', 'src/b.ts'];
+  const several = await probe({
+    ...renamed, '--stage': [0, names.map(name => 'H 100644 ' + id + ' 0\tapp/' + name + '\0').join('')],
+  }, false, { 'src/a.ts': source, 'src/b.ts': source }, args => args.some(arg => arg.startsWith('--format='))
+    ? [0, '0 lf text\t' + args.at(-1)!.replace(':(top,literal)', '') + '\0'] : sameText(args));
+  expect(several.result.watch).toMatchObject({ ok: true, matches: names });
+  expect(several.commands.filter(args => args.includes('--absolute-git-dir'))).toHaveLength(2);
+
+  const inside = await probe({ 'core.ignorecase': [0, 'true\n'] }, false, { 'Src/new.ts': source }, sameText);
+  expect(inside.result.reviewHash).toBeDefined();
+  expect(inside.commands.flat()).not.toContain('--absolute-git-dir');
 });
 
 test('checks attr.tree once only when multiple candidate paths exist and refuses when configured or unreadable', async () => {
@@ -374,7 +424,8 @@ test('checks attr.tree once only when multiple candidate paths exist and refuses
   expect(single.commands.filter(args => args.includes('attr.tree'))).toHaveLength(0);
 
   for (const answer of [[0, 'HEAD\n'], [128, '']] as Answer[]) {
-    const blocked = await probe({ 'core.ignorecase': [0, 'true\n'], config: answer }, false, { 'Src/new.ts': source });
+    const blocked = await probe({ 'core.ignorecase': [0, 'true\n'] }, false, { 'Src/new.ts': source }, args =>
+      args.includes('attr.tree') ? answer : sameText(args));
     expect(blocked.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
     expect(blocked.result).not.toHaveProperty('reviewHash');
     expect(blocked.commands.flat()).not.toContain('hash-object');
