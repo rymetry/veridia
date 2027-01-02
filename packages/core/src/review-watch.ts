@@ -108,9 +108,13 @@ async function readIndex(git: GitRunner, { root, prefix, isWorkspace }: Workspac
     if (config?.code === 1) return false;
     if (config?.code === 0) return config.output.toString() === 'true\n';
   }
-  const fold = await enabled('core.ignorecase');
-  const compose = await enabled('core.precomposeunicode');
-  if (fold === undefined || compose === undefined) return;
+  const [fold, compose, result] = await Promise.all([
+    enabled('core.ignorecase'),
+    enabled('core.precomposeunicode'),
+    // Git の icase では拾えない別名を見落とさないよう、全体を読んで選ぶ。
+    git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', ':(top,literal)']),
+  ]);
+  if (fold === undefined || compose === undefined || result?.code !== 0) return;
   // Git の macOS 向け変換には NFC と異なる文字がある。候補のパスは Git が返す表記を使う。
   async function spelling(path: string) {
     if (!compose || path === path.normalize()) return path;
@@ -121,10 +125,7 @@ async function readIndex(git: GitRunner, { root, prefix, isWorkspace }: Workspac
   }
   // Git の icase は Ö と ö など、ASCII 外の大小文字を同一視しない。
   const key = (path: string) => fold ? path.replace(/[A-Z]/g, letter => letter.toLowerCase()) : path;
-  // Git の icase では拾えない別名を見落とさないよう、全体を読んで選ぶ。
   const depth = prefix.split('/').length - 1;
-  const result = await git(['ls-files', '-v', '--stage', '--full-name', '-z', '--', ':(top,literal)']);
-  if (result?.code !== 0) return;
   const rows = result.output.toString().split('\0');
   if (rows.pop() !== '') return;
   const entries = new Map<string, Tracked>();
@@ -226,14 +227,16 @@ async function storedBytes(
   // Git は属性ファイルの記録をディレクトリ名の大小文字まで区別して探す。
   const origins = source.length ? [[], source] : [source];
   const answers = new Set<string | undefined>();
-  for (const origin of origins) {
-    for (const name of new Set([path, ...tracked])) answers.add(await convertibleAttributes(git, name, origin));
+  for (const name of new Set([path, ...tracked])) {
+    for (const answer of await Promise.all(origins.map(origin => convertibleAttributes(git, name, origin)))) answers.add(answer);
   }
+  // hash-object は filter を実行し得るため、属性の確認がすべて終わるまで始めない。
   if (answers.size !== 1 || answers.has(undefined)) return;
   // check-attr --all では -text と text=unset、text と text=set を区別できないため、実効的な改行属性も照合する。
   if (source.length) {
-    const currentEol = await effectiveEol(git, eolPath, []);
-    const recordedEol = await effectiveEol(git, eolPath, source);
+    const [currentEol, recordedEol] = await Promise.all([
+      effectiveEol(git, eolPath, []), effectiveEol(git, eolPath, source),
+    ]);
     if (currentEol === undefined || currentEol !== recordedEol) return;
   }
   const converted = await git([...source, 'hash-object', '--', path]);
