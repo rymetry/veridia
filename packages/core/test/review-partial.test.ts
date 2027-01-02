@@ -336,8 +336,8 @@ test('restricts the effect of unparsed documents to the affected gates and featu
   });
   for (const path of [questionPath, waiverPath, 'qa/exploratory/test.md']) {
     const draft = (feature: string) => path.endsWith('.md')
-      ? '---\nfeature: ' + feature + '\n---\n'
-      : JSON.stringify({ feature, scope: 'design' });
+      ? '---\nschemaVersion: 1\nfeature: ' + feature + '\n---\n'
+      : JSON.stringify({ schemaVersion: 1, feature, scope: 'design' });
     await put(cwd, { [path]: draft('FEAT-other') });
     const other = await review('gate2');
     expect(other.previous?.gate1.validity).toBe('valid');
@@ -359,7 +359,7 @@ test('restricts the effect of unparsed documents to the affected gates and featu
   expect(unknown.previous?.gate2).toMatchObject({ validity: 'unverified', issues: [] });
   expect(unknown.comparison?.inputs).toBe('unavailable');
   expect(unknown.issues).toContainEqual({ code: 'gate1_required' });
-  await put(cwd, { [questionPath]: JSON.stringify({ feature: plan.featureId, scope: 'unknown' }) });
+  await put(cwd, { [questionPath]: JSON.stringify({ schemaVersion: 1, feature: plan.featureId, scope: 'unknown' }) });
   const unspecified = await review('gate2');
   expect(unspecified.previous?.gate1.validity).toBe('unverified');
   expect(unspecified.previous?.gate2?.validity).toBe('stale');

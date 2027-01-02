@@ -192,6 +192,7 @@ export function checkFeatureReferences(
 export function decisionReferenceChecker(
   { plan, design, questions, incompleteness, charters }: FeatureInputs,
   drafts: readonly Pick<QuestionRecord, 'id' | 'feature'>[] = [], categoriesWithUnknownOwners: ReadonlySet<string> = new Set(),
+  duplicateIds?: readonly string[],
 ) {
   // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
   const foreignSessions = new Map<string, string | null>();
@@ -201,6 +202,7 @@ export function decisionReferenceChecker(
     foreignSessions.set(key, foreignSessions.has(key) ? null : id);
   }
   const owners = new Map<string, Pick<QuestionRecord, 'id' | 'feature'> | null>();
+  duplicateIds?.forEach(id => owners.set(normalizeId(id), null));
   function define(id: string, feature: string) {
     const key = normalizeId(id);
     owners.set(key, owners.has(key) ? null : { id, feature });

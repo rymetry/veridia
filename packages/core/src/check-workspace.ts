@@ -378,15 +378,13 @@ export function reviewReferences(docs: readonly FileFacts[], scope: string) {
     const pointers = inboundDiagnosticPointers(doc, targetsScope);
     if (declaredFeatureIds.has(scope) && !declaredFeatureIds.has(doc.ownerFeatureId)) {
       pointers.add('/feature');
-      pointers.add('/schemaVersion');
     }
     for (const problem of [...doc.diagnostics, ...judgeCrossReferences(doc, byExact, new Set())]) {
       if (pointers.has(problem.pointer)) diagnostics.push(problem);
     }
   }
-  // スキーマ検証で決裁本体が脱落しても、読み取れた ID の衝突は履歴の判定に残す。
-  const duplicateDecisionIds = duplicates.filter(d => d.kind.startsWith('decision')).map(d => d.id);
-  return { diagnostics, duplicateDecisionIds };
+  // スキーマ検証で資料の本体が脱落しても、読み取れた ID の衝突は履歴の判定に残す。
+  return { diagnostics, duplicateIds: duplicates.map(d => d.id) };
 }
 
 export function checkScope(scope: string | undefined): string | null {

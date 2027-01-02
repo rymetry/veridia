@@ -49,8 +49,8 @@ export function covers(path: string, target: string) {
 export interface GateInputs {
   /** 検証に失敗した資料でも識別できる参照先。履歴の所属確認だけに使い、回答や受容の根拠にはしない。 */
   readonly draftReferences?: readonly { readonly id: string; readonly feature: string }[];
-  /** スキーマ検証前の決裁を含めて重複が確定した ID。 */
-  readonly duplicateDecisionIds?: readonly string[];
+  /** スキーマ検証に失敗した資料も含めて重複が確定した ID。 */
+  readonly duplicateIds?: readonly string[];
   readonly unparsed?: readonly UnparsedSource[];
   readonly project: ProjectConfig;
   readonly feature: SourceFile & { readonly plan: FeaturePlan; readonly design: FeatureDesign };
@@ -189,7 +189,7 @@ export function belongsToGate(record: QuestionRecord | IncompletenessRecord, fea
 
 // 同一の読取結果を履歴・パス衝突・ハッシュ・監視の全検査で共有する。
 export function readGateInputs(
-  { feature, project, questions, incompleteness, charters, draftReferences, duplicateDecisionIds, unparsed }: GateInputs, pathOf = filePaths(),
+  { feature, project, questions, incompleteness, charters, draftReferences, duplicateIds, unparsed }: GateInputs, pathOf = filePaths(),
 ): GateInputs {
   function readFile<T>(file: SourceFile & { readonly value: T }) {
     return { path: pathOf(file), bytes: file.bytes, value: file.value };
@@ -198,7 +198,7 @@ export function readGateInputs(
   const current = { ...plan };
   if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
   return {
-    project, draftReferences, duplicateDecisionIds, unparsed, feature: { path: pathOf(feature), bytes, plan: current, design },
+    project, draftReferences, duplicateIds, unparsed, feature: { path: pathOf(feature), bytes, plan: current, design },
     questions: questions.map(readFile), incompleteness: incompleteness.map(readFile), charters: charters.map(readFile),
   };
 }

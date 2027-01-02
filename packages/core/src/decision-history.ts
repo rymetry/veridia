@@ -63,10 +63,10 @@ export function policyMatches(record: DecisionRecord, plan: FeaturePlan) {
 }
 
 function decisionIndex(
-  records: readonly DecisionRecord[], featureId: string, duplicateDecisionIds?: readonly string[],
+  records: readonly DecisionRecord[], featureId: string, duplicateIds?: readonly string[],
 ) {
   const index = new Map<string, DecisionRecord | null>();
-  duplicateDecisionIds?.forEach(id => index.set(normalizeId(id), null));
+  duplicateIds?.forEach(id => index.set(normalizeId(id), null));
   for (const record of records) {
     const key = normalizeId(record.id);
     index.set(key, index.has(key) ? null : record);
@@ -207,10 +207,10 @@ export function decisionHistory(
   records: readonly DecisionRecord[], input: FeatureInputs & { readonly bytes?: Uint8Array }, sources?: GateInputs,
 ) {
   const { featureId } = input.plan;
-  const { index, resolvePlan } = decisionIndex(records, featureId, sources?.duplicateDecisionIds);
+  const { index, resolvePlan } = decisionIndex(records, featureId, sources?.duplicateIds);
   const categoriesWithUnknownOwners = new Set(sources?.unparsed?.filter(item => !item.ownerFeatureId).map(item => item.category));
   const { references, duplicates: artifactDuplicates, foreignSessions } =
-    decisionReferenceChecker(input, sources?.draftReferences, categoriesWithUnknownOwners);
+    decisionReferenceChecker(input, sources?.draftReferences, categoriesWithUnknownOwners, sources?.duplicateIds);
   const consistent = historicalEvidence(input, sources);
   const related = records.filter((record) => record.feature === featureId);
   let gate1: Slot | undefined;
