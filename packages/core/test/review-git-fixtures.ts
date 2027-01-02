@@ -6,7 +6,7 @@ import { expect, onTestFinished } from 'vitest';
 import type { GateKind } from '@veridia/schema';
 import { calculateReview, openArtifactReader, readReviewInput, reviewWatchPaths, type ReviewResult } from '../src/index.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
-import { copyTemplateGit, gitEnvironment, removeTree } from './git.ts';
+import { copyTemplateGit, gitEnvironment, removeTree, touchesDotGit } from './git.ts';
 import { emptyWorkspace, put, type Files } from './workspace.ts';
 
 export const featurePath = 'qa/features/order.yaml';
@@ -26,8 +26,8 @@ export async function repository(files: Files = {}, path = '.', config: Readonly
   ], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const settings = { 'core.autocrlf': 'false', 'core.ignorecase': 'true', ...config };
   const contents = { 'qa/project.yaml': JSON.stringify(project), [featurePath]: featureText, ...files };
-  // .git がファイルなら複製先にできないので、実際の git init に任せる。
-  if (path === '.' && '.git' in files) {
+  // .git を複製すると、指定された内容と衝突するか、複製した設定を上書きされるので、実際の git init に任せる。
+  if (touchesDotGit(root, cwd, files)) {
     await put(cwd, contents);
     git('init', '-q', '--template=');
     for (const [name, value] of Object.entries(settings)) git('config', name, value);

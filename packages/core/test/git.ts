@@ -2,11 +2,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { readFile, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { openInitialStore } from '../src/artifact-store.ts';
 import { readGitState, type GitState } from '../src/git-state.ts';
 import type { Environment } from '../src/index.ts';
-import { emptyWorkspace, put, workspaceWith, type Files } from './workspace.ts';
+import { emptyWorkspace, put, type Files } from './workspace.ts';
 
 const searchPaths = new Map<string, string>();
 
@@ -57,7 +57,8 @@ export function git(cwd: string, ...args: readonly string[]): string {
 const templates = new Map<string, string>();
 
 function templateGit(config: Readonly<Record<string, string>>): string {
-  const settings = Object.entries(config).sort(([one], [other]) => (one < other ? -1 : 1));
+  // Git は設定名の大文字と小文字を区別しないので、並べ替えると、後の指定で上書きする順序が変わりうる。
+  const settings = Object.entries(config);
   const key = JSON.stringify(settings);
   const cached = templates.get(key);
   if (cached !== undefined) return cached;
@@ -96,17 +97,24 @@ export function removeTree(path: string): Promise<void> {
   return rm(path, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
 }
 
+/** cwd を基準とするファイルに、root 直下の .git か、その配下へ書き込むものがあるか。 */
+export function touchesDotGit(root: string, cwd: string, files: Files): boolean {
+  return Object.keys(files).some((file) => {
+    const path = relative(root, join(cwd, file)).replaceAll('\\', '/');
+    return path === '.git' || path.startsWith('.git/');
+  });
+}
+
 export async function repositoryWith(files: Files): Promise<string> {
-  // .git がファイルなら複製先にできないので、実際の git init に任せる。
-  if (Object.keys(files).some((path) => path === '.git')) {
-    const root = await workspaceWith(files);
-    git(root, 'init', '-q');
-    return root;
-  }
   const root = await emptyWorkspace();
-  copyTemplateGit(root);
-  // .git の中のファイルを指定できるよう、複製した後に置く。
-  await put(root, files);
+  // .git を複製すると、指定された内容と衝突するか、複製した設定を上書きされるので、実際の git init に任せる。
+  if (touchesDotGit(root, root, files)) {
+    await put(root, files);
+    git(root, 'init', '-q');
+  } else {
+    copyTemplateGit(root);
+    await put(root, files);
+  }
   return root;
 }
 
