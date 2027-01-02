@@ -324,14 +324,17 @@ async function findIncompleteSources(
     if (await entryKind(join(cwd, directory, '.git')) !== 'absent') problems.set(directory, separate);
   }
   if (!index) return problems;
+  const diskFoldsCase = await isSameEntry(join(cwd, 'QA'), join(cwd, 'qa'));
   // Git かファイルシステムが大小文字を区別しなければ、QA/ などの記録も同じ正本を指す。
-  const foldsCase = index.key('QA') === 'qa' || await isSameEntry(join(cwd, 'QA'), join(cwd, 'qa'));
-  // 大小文字以外の違いは文字から推測せず、実体が同じときだけ同じ置き場所とみなす。
+  const foldsCase = diskFoldsCase || index.key('QA') === 'qa';
   async function placeOf(name: string, places: readonly string[]) {
     const usual = foldsCase ? managedPathKey(name) : name;
     if (places.includes(usual)) return usual;
     for (const place of places) {
       if (await isSameEntry(join(cwd, name), join(cwd, place))) return place;
+      // 両方とも未展開なら実体を比べられないため、固定の正本名に対する単純な大小文字の違い（ſ と s など）だけ補う。
+      if (diskFoldsCase && new RegExp(`^${place}$`, 'iu').test(name) &&
+          await entryKind(join(cwd, name)) === 'absent' && await entryKind(join(cwd, place)) === 'absent') return place;
     }
   }
   const present = new Set(listed.map(({ path }) => path));

@@ -403,6 +403,20 @@ test.each([
   issued(await review('gate1'));
 });
 
+test.each(['true', 'false'])('refuses an alias of an absent source directory only where the disk ignores case (ignorecase=%s)', async fold => {
+  const { root, git, commit, review } = await repository(code, '.', { 'core.ignorecase': fold });
+  commit();
+  const oid = git('rev-parse', 'HEAD').toString().trim();
+  const same = foldsCase(root);
+  for (const [tracked, known] of [['qa/que\u017ftions', same], ['qa/dec\u0131sions', false], ['qa/資料', false]] as const) {
+    git('update-index', '--add', '--cacheinfo', ['160000', oid, tracked].join());
+    const result = await review('gate1');
+    expect.soft(result.diagnostics, tracked).toStrictEqual(known ? [separate('qa/questions')] : []);
+    expect.soft(result.reviewHash === undefined, tracked).toBe(known);
+    git('update-index', '--force-remove', tracked);
+  }
+});
+
 test('diagnoses a submodule that cannot be told apart from a source directory', async () => {
   const { root, git, review } = await repository({ ...code, 'qa/questions/.gitkeep': '' });
   git('add', 'src');
