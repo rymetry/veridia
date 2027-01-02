@@ -63,10 +63,11 @@ function withheld(result: Result, gate: typeof gates[number]) {
 }
 
 /** 参照先の重複だけを理由に前回の承認が失効し、設計の承認には前提の失効が加わる。設計を読めなければ計画の承認だけを示す。 */
-function dropped(result: Result, designRead: boolean, target: string, duplicate: object) {
-  const reviewsDesign = result.gate !== 'gate1';
+function dropped(result: Result, gate: typeof gates[number], designRead: boolean, target: string, duplicate: object) {
+  const reviewsDesign = gate !== 'gate1';
   const issue = { code: 'duplicate_id', id: target };
   const stale = (...issues: object[]) => expect.objectContaining({ validity: 'stale', issues });
+  expect.soft(result.gate).toBe(gate);
   expect.soft(result.previous).toStrictEqual({
     gate1: stale(issue),
     ...(reviewsDesign && designRead && { gate2: stale(issue, { code: 'prerequisite_changed' }) }),
@@ -265,7 +266,9 @@ test.each(collisions.flatMap(item => [
   await put(cwd, { [path]: JSON.stringify({ ...foreign, ...flaw }) });
   const unfinished = await inspect();
   expect(unfinished).toHaveLength(6);
-  for (const [index, result] of unfinished.entries()) dropped(result, index < gates.length, target, duplicate);
+  for (const [index, result] of unfinished.entries()) {
+    dropped(result, gates[index % gates.length]!, index < gates.length, target, duplicate);
+  }
 
   // 別機能の記入漏れを直しても、重複が残る限り同じ判定になる。
   await put(cwd, { [path]: JSON.stringify(foreign) });
@@ -300,6 +303,6 @@ test('drops approvals referring to a defeater of another feature only when revie
   for (const designRead of [true, false]) {
     await put(cwd, { [featurePath]: designRead ? text : JSON.stringify({ ...JSON.parse(text), designModes: 'draft' }) });
     expect(await review('gate1')).toStrictEqual(planning);
-    for (const gate of ['gate2', 'gate1+2'] as const) dropped(await review(gate), designRead, defeater.id, duplicate);
+    for (const gate of ['gate2', 'gate1+2'] as const) dropped(await review(gate), gate, designRead, defeater.id, duplicate);
   }
 });
