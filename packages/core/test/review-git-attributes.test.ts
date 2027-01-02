@@ -454,3 +454,22 @@ test.each(['HEAD', 'HEAD:./attrs'] as const)(
     expectStored(result, [code], { [code]: stored });
   },
 );
+
+test.each([
+  ['an unrelated root macro', '[attr]generated -diff\n*.ts text\n', '', 'v1\n'],
+  ['an unrelated root macro and an edit', '[attr]generated -diff\n*.ts text\n', '', 'v2\r\n'],
+  ['a repository-wide rule anchored to the recorded path', '', 'App/src/*.ts text\n', 'v2\r\n'],
+])('accepts a directory renamed inside a nested workspace under %s', async (_, attributes, info, content) => {
+  const { root, cwd, git, commit, review } = await repository({ [featurePath]: feature(code), [code]: 'v1\n' }, 'App');
+  await put(root, { '.gitattributes': attributes });
+  commit();
+  await put(root, { '.git/info/attributes': info });
+  await move(cwd, 'src', 'Src');
+  await put(cwd, { 'Src/a.ts': content });
+  const stored = content.replace('\r\n', '\n');
+  expectStored(await review('gate1+2'), [code], { [code]: Buffer.from(stored) });
+  if (existsSync(join(cwd, code))) {
+    git('add', '--', 'App/' + code);
+    expect(git('show', ':App/' + code).toString()).toBe(stored);
+  }
+});

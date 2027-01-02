@@ -186,14 +186,16 @@ async function convertibleAttributes(git: GitRunner, path: string) {
   // --all なら filter=unspecified も属性名が残る。-filter と filter=unset は同じ出力になる。
   const attrs = await git(['check-attr', '-z', '--all', '--', path]);
   if (attrs?.code !== 0) return;
-  const fields = attrs.output.toString().split('\0');
+  // 属性値は UTF-8 とは限らない。異なるバイトを同じ置換文字にしないよう、1バイトずつ文字にする。
+  const fields = attrs.output.toString('latin1').split('\0');
+  const reported = Buffer.from(path).toString('latin1');
   if (fields.pop() !== '') return;
   // mutator-disable-next-line ArrayDeclaration: 全組に同じ固定値を足しても、整列後の属性の一致・不一致は変わらない。
   const values = [];
   while (fields.length) {
     const value = fields.pop();
     const name = fields.pop();
-    if (fields.pop() !== path) return;
+    if (fields.pop() !== reported) return;
     if (name === 'filter') {
       if (value !== 'unset') return;
       const driver = await git(['config', '--name-only', '--get-regexp', '^filter\\.unset\\.']);
@@ -330,7 +332,8 @@ async function collect(cwd: string, git: GitRunner, index: Index | undefined, pa
       attrTree ??= (await git(['config', 'attr.tree']))?.code !== 1;
       if (attrTree) return 'unavailable';
     }
-    const local = new Set(Array.from(candidates, name => name === diskPath ? file.disk : up + name));
+    // hash-object --path は .. を正規化せずに属性を探すため、ワークスペース内の名前には付けない。
+    const local = new Set(Array.from(candidates, name => name.startsWith(prefix) ? name.slice(prefix.length) : up + name));
     const bytes = await storedBytes(git, file.bytes, local, file.disk, fullPath ?? prefix + file.path);
     if (!bytes) return 'unavailable';
     stored.push({ path: file.path, bytes });

@@ -10,7 +10,7 @@ import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
 import { workspaceWith } from './workspace.ts';
 
-type Answer = readonly [code: number, stdout: string, stderr?: string];
+type Answer = readonly [code: number, stdout: string | Buffer, stderr?: string];
 const respond = vi.hoisted(() => vi.fn<(args: readonly string[], options: ExecFileOptions) => Answer>());
 /** 返した Promise が解決するまで、その問いの答えを遅らせる。 */
 const hold = vi.hoisted(() => vi.fn<(args: readonly string[]) => Promise<void> | undefined>());
@@ -18,7 +18,7 @@ vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
   execFile(_file: string, args: readonly string[], options: ExecFileOptions, done: (error: unknown, stdout: Buffer, stderr: Buffer) => void) {
     const [code, text, stderr = ''] = respond(args, options);
-    const answer = () => done(code ? { code } : null, Buffer.from(text), Buffer.from(stderr));
+    const answer = () => done(code ? { code } : null, typeof text === 'string' ? Buffer.from(text) : text, Buffer.from(stderr));
     const held = hold(args);
     if (held) void held.then(answer);
     else answer();
@@ -67,16 +67,14 @@ async function probe(
     ...(approved && { [`qa/decisions/${prior.id}.yaml`]: JSON.stringify(prior) }),
   });
   onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const fill = ([code, output, stderr]: Answer, args: readonly string[]): Answer =>
+    [code, typeof output === 'string' ? output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!) : output, stderr];
   respond.mockReset().mockImplementation(args => {
     const override = custom?.(args);
-    if (override) {
-      const [code, output, stderr] = override;
-      return [code, output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!), stderr];
-    }
+    if (override) return fill(override, args);
     const command = [qa, features, ...Object.keys(answers)].find(key => args.includes(key) && !(key === 'HEAD' && args.includes('symbolic-ref')));
     if (!command) return [128, ''];
-    const [code, output, stderr] = changes[command] || answers[command]!;
-    return [code, output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!), stderr];
+    return fill(changes[command] || answers[command]!, args);
   });
   const env = { PATH: join(cwd, 'bin'), GIT_DIR: 'foreign', GIT_INDEX_FILE: 'foreign' };
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1+2', featureId: plan.featureId });
@@ -328,6 +326,46 @@ test('compares candidate attributes independent of order, preserves field bounda
 
   const emptyOid = await probe({ 'hash-object': [0, '\n'] });
   expect(emptyOid.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test.each([
+  ['src/new.ts', 'Src/new.ts'], ['src/変更.ts', 'Src/変更.ts'],
+])('distinguishes attribute values that are not UTF-8 for %s', async (tracked, disk) => {
+  const base: Record<string, Answer> = {
+    'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'H 100644 ' + id + ' 0\t' + tracked + '\0'], 'ls-files': [0, '0 lf \t' + tracked + '\0'],
+  };
+  const owners = (trackedOwner: number, diskOwner: number) => (args: readonly string[]): Answer | undefined => {
+    if (!args.includes('check-attr')) return;
+    const name = args.at(-1)!;
+    return [0, Buffer.concat([
+      Buffer.from(name + '\0owner\0'), Buffer.from([name === tracked ? trackedOwner : diskOwner, 0]),
+    ])];
+  };
+  const agreed = await probe(base, false, { [disk]: source }, owners(0xa6, 0xa6));
+  expect(agreed.result.reviewHash).toBeDefined();
+  const differing = await probe(base, false, { [disk]: source }, owners(0xa6, 0xa7));
+  expect(differing.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(differing.result).not.toHaveProperty('reviewHash');
+  expect(differing.commands.flat()).not.toContain('hash-object');
+});
+
+test('checks attributes and conversion under the recorded spelling of a renamed workspace', async () => {
+  const recorded = 'app/' + path;
+  const base: Record<string, Answer> = {
+    HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], 'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'H 100644 ' + id + ' 0\t' + recorded + '\0'], 'ls-files': [0, '0 lf \t' + recorded + '\0'],
+  };
+  const attributes = (recordedValue: string) => (args: readonly string[]): Answer | undefined => {
+    if (!args.includes('check-attr')) return;
+    const name = args.at(-1)!;
+    return [0, `${name}\0text\0${name === '../' + recorded ? recordedValue : 'set'}\0`];
+  };
+  const agreed = await probe(base, false, undefined, attributes('set'));
+  expect(agreed.result.reviewHash).toBeDefined();
+  const differing = await probe(base, false, undefined, attributes('unset'));
+  expect(differing.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(differing.result).not.toHaveProperty('reviewHash');
 });
 
 test('checks attr.tree once only when multiple candidate paths exist and refuses when configured or unreadable', async () => {
