@@ -261,10 +261,12 @@ test('uses one verified attribute source for conversion and the line-ending look
   expect(result.reviewHash).toBeDefined();
   const eolPaths = ['--', ':(top,literal)' + path, ':(top,literal).gitattributes', ':(top,literal)src/.gitattributes'];
   expect(commands.filter(args => args.includes('--eol')).map(args => args.slice(-4))).toStrictEqual([eolPaths, eolPaths]);
-  const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
-  expect(conversions.map(args => args.slice(5))).toStrictEqual([
-    ['check-attr', '-z', '--all', '--', path],
+  const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'))
+    .map(args => args.slice(5));
+  // 2つの check-attr は独立した問いなので、始まる順は問わない。
+  expect([...conversions.slice(0, 2).toSorted(), ...conversions.slice(2)]).toStrictEqual([
     ['--attr-source=HEAD', 'check-attr', '-z', '--all', '--', path],
+    ['check-attr', '-z', '--all', '--', path],
     ['--attr-source=HEAD', 'hash-object', '--', path],
   ]);
   expect(commands.findLast(args => args.includes('ls-files'))).toContain('--attr-source=HEAD');

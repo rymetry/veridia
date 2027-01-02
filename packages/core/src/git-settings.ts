@@ -74,6 +74,7 @@ export type GitRunner = (args: readonly string[]) => Promise<GitResult<Buffer> |
  * 名前だけで起動すると、Windows では作業ディレクトリが先に探され、ワークスペースに置かれた git.exe が動いてしまう。
  * 操作の途中で別の git に替わらないよう、最初に起動できたパスに固定し、後で起動できなくなっても探し直さない。
  * 最初から並列に呼ばれても、探すのは1回だけにする。後から来た問いは、その結果を待ち、見つかったパスで動かす。
+ * 見つからなければ、待っていた問いも undefined を返し、次の呼び出しで探し直す。
  */
 export function createGitRunner(cwd: string, env: Environment): GitRunner {
   // Windows では Path と書かれていることがある。
