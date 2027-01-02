@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, link, lstat, rm } from 'node:fs/promises';
+import { chmod, link, lstat, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import { openAs } from './git.ts';
@@ -181,18 +181,15 @@ test('refuses file-vs-directory collisions across case-variant parents with igno
   commit();
   await put(cwd, { '.gitignore': '/src/\n' });
   const oid = git('rev-parse', 'HEAD:app/src/a.ts').toString().trim();
-  // App/src/a.ts (ディレクトリ src) と app/src (ファイル src) が並存する状態を作る。
   git('update-index', '--force-remove', 'app/src/a.ts');
   git('update-index', '--add', '--cacheinfo', ['100644', oid, 'App/src/a.ts'].join());
   git('update-index', '--add', '--cacheinfo', ['100644', oid, 'app/src'].join());
   refused(await review('gate1+2'), 'code_unavailable');
 
-  // .gitignore なし＋ディレクトリ改名でも脱落させずに拒否する。
   await put(cwd, { '.gitignore': '' });
   await move(cwd, 'src', 'Src');
   refused(await review('gate1+2'), 'code_unavailable');
 
-  // 逆方向: App/src (ファイル) と app/src/other.md (ディレクトリ) でも拒否する。
   await move(cwd, 'Src', 'src');
   git('update-index', '--force-remove', 'App/src/a.ts');
   git('update-index', '--force-remove', 'app/src');
@@ -203,7 +200,6 @@ test('refuses file-vs-directory collisions across case-variant parents with igno
   await put(cwd, { [featurePath]: feature('src/*.ts') });
   refused(await review('gate1+2'), 'code_unavailable');
 
-  // 監視範囲外の衝突は拒否しない。
   git('update-index', '--force-remove', 'App/src');
   git('update-index', '--force-remove', 'app/src/other.md');
   git('update-index', '--add', '--cacheinfo', ['100644', oid, 'app/src/a.ts'].join());
@@ -225,4 +221,118 @@ test.each([
     cwd: root, env, input: `100644 ${oid} 2\t${ours}\n100644 ${oid} 3\t${theirs}\n`,
   });
   refused(await review('gate1+2'), 'code_unavailable');
+});
+
+test.each([
+  ['App/src', 'app/src'],
+  ['app/src', 'App/src'],
+] as const)('keeps unmerged status when %s (unmerged) coexists with %s (stage 0)', async (conflicted, settled) => {
+  const { root, env, git, commit, review } = await repository({
+    [featurePath]: feature('src/*.ts'), 'src/a.ts': 'export const a = 1;\n',
+  }, 'app', { 'core.ignorecase': 'true' });
+  commit();
+  const oid = git('rev-parse', 'HEAD:app/src/a.ts').toString().trim();
+  git('update-index', '--force-remove', 'app/src/a.ts');
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env, input: `100644 ${oid} 2\t${conflicted}\n100644 ${oid} 3\t${conflicted}\n100644 ${oid} 0\t${settled}\n`,
+  });
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  git('update-index', '--force-remove', conflicted, settled);
+  git('update-index', '--add', '--cacheinfo', `100644,${oid},app/src/a.ts`);
+  const docsConflicted = conflicted.replace(/src$/, 'docs');
+  const docsSettled = settled.replace(/src$/, 'docs');
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env, input: `100644 ${oid} 2\t${docsConflicted}\n100644 ${oid} 3\t${docsConflicted}\n100644 ${oid} 0\t${docsSettled}\n`,
+  });
+  await put(join(root, 'app'), { 'docs/readme.md': 'unrelated\n' });
+  issued(await review('gate1+2'), ['src/a.ts']);
+});
+
+test.each([
+  ['Src/*.ts', 'Src/a.ts', 'App/src/other.md', 'app/src', false],
+  ['Src/*.ts', 'Src/a.ts', 'App/src', 'app/src/other.md', false],
+  ['Src/*.ts', 'Src/a.ts', 'App/src', 'app/src/other.md', true],
+  ['Src/*.ts', 'Src/a.ts', 'App/src/other.md', 'app/src', true],
+  ['a/B/*.ts', 'a/B/c.ts', 'App/a/b/other.md', 'app/a/b', false],
+  ['a/B/*.ts', 'a/B/c.ts', 'App/a/b', 'app/a/b/other.md', false],
+  ['a/B/*.ts', 'a/B/c.ts', 'App/a/b', 'app/a/b/other.md', true],
+  ['a/B/*.ts', 'a/B/c.ts', 'App/a/b/other.md', 'app/a/b', true],
+] as const)(
+  'refuses case-variant watchPaths %s (%s) on D/F collision or unmerged conflict (%s vs %s, unmerged=%s)',
+  async (pattern, diskFile, first, second, withUnmerged) => {
+    const { root, cwd, env, git, commit, review } = await repository({
+      [featurePath]: feature(pattern), [diskFile]: 'export const x = 1;\n',
+    }, 'app', { 'core.ignorecase': 'true' });
+    commit();
+    const oid = git('rev-parse', 'HEAD:app/' + diskFile).toString().trim();
+    git('update-index', '--force-remove', 'app/' + diskFile);
+    const lines = [first, second].flatMap(entry => {
+      const isFileEntry = !entry.endsWith('/other.md');
+      return withUnmerged && isFileEntry
+        ? [`100644 ${oid} 2\t${entry}`, `100644 ${oid} 3\t${entry}`]
+        : [`100644 ${oid} 0\t${entry}`];
+    });
+    execFileSync('git', ['update-index', '--index-info'], { cwd: root, env, input: lines.join('\n') + '\n' });
+    refused(await review('gate1+2'), 'code_unavailable');
+
+    git('update-index', '--force-remove', first, second);
+    git('update-index', '--add', '--cacheinfo', `100644,${oid},app/${diskFile}`);
+    const outsideLines = [first, second].flatMap(entry => {
+      const moved = entry.replace(/\/(src|a\/b)/, '/docs');
+      const isFileEntry = !moved.endsWith('/other.md');
+      return withUnmerged && isFileEntry
+        ? [`100644 ${oid} 2\t${moved}`, `100644 ${oid} 3\t${moved}`]
+        : [`100644 ${oid} 0\t${moved}`];
+    });
+    execFileSync('git', ['update-index', '--index-info'], { cwd: root, env, input: outsideLines.join('\n') + '\n' });
+    await put(cwd, { 'Docs/x.ts': 'export const ok = 1;\n' });
+    issued(await review('gate1+2'), [diskFile]);
+  },
+);
+
+test('retains ambiguity across three conflicting entries, watched files, links, and case-variant gitlinks', async () => {
+  const { root, cwd, env, git, commit, review } = await repository({
+    [featurePath]: feature('Src/*.ts'), 'Src/a.ts': 'export const a = 1;\n',
+  }, 'app', { 'core.ignorecase': 'true' });
+  commit();
+  const oid = git('rev-parse', 'HEAD:app/Src/a.ts').toString().trim();
+  const headCommit = git('rev-parse', 'HEAD').toString().trim();
+
+  git('update-index', '--force-remove', 'app/Src/a.ts');
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env,
+    input: `100644 ${oid} 0\tApp/SRC/a.md\n100644 ${oid} 0\tapp/src/b.md\n100644 ${oid} 0\tapp/src/c.md\n`,
+  });
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  git('update-index', '--force-remove', 'App/SRC/a.md', 'app/src/b.md', 'app/src/c.md');
+  await rm(join(cwd, 'Src'), { recursive: true });
+  await put(cwd, { [featurePath]: feature('Src'), Src: 'file\n' });
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env,
+    input: `100644 ${oid} 2\tApp/src\n100644 ${oid} 3\tApp/src\n100644 ${oid} 0\tapp/src\n`,
+  });
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  await rm(join(cwd, 'Src'));
+  await put(cwd, { [featurePath]: feature('Src/*.ts'), 'notes.md': 'note\n', 'target/x.ts': 'x\n' });
+  await symlink(join(cwd, 'notes.md'), join(cwd, 'Src'), 'file');
+  issued(await review('gate1+2'), []);
+  await rm(join(cwd, 'Src'));
+  await openAs(cwd, 'Src', 'target');
+  refused(await review('gate1+2'), 'code_unavailable');
+  await rm(join(cwd, 'target'), { recursive: true });
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  await rm(join(cwd, 'Src'));
+  git('update-index', '--force-remove', 'App/src', 'app/src');
+  git('update-index', '--add', '--cacheinfo', `160000,${headCommit},app/src`);
+  await put(cwd, { 'Src/a.ts': 'export const a = 1;\n' });
+  refused(await review('gate1+2'), 'code_unavailable');
+  git('update-index', '--force-remove', 'app/src');
+  git('update-index', '--add', '--cacheinfo', `100644,${oid},app/Src/a.ts`);
+  git('update-index', '--add', '--cacheinfo', `160000,${headCommit},app/docs`);
+  await put(cwd, { 'Docs/ok.ts': 'export const ok = 1;\n' });
+  issued(await review('gate1+2'), ['Src/a.ts']);
 });

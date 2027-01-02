@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { lstat, rm, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
@@ -157,4 +158,33 @@ test('refuses a workspace placed inside an unexpanded submodule', async () => {
   git('update-index', '--force-remove', 'packages/other');
   git('update-index', '--add', '--cacheinfo', ['100644', git('hash-object', '-w', 'packages/app/src/a.ts').toString().trim(), 'packages/app'].join());
   issued(await review('gate1'));
+});
+
+test.each([
+  ['app', 'app'],
+  ['app', 'App'],
+  ['app/x', 'app'],
+  ['app/x', 'App'],
+  ['app/x', 'app/x'],
+] as const)('refuses an unresolved file-vs-directory conflict at %s for workspace %s', async (workspace, conflictPath) => {
+  const { root, env, git, review } = await repository(code, workspace);
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  const blob = git('hash-object', '-w', workspace + '/src/a.ts').toString().trim();
+  const sibling = conflictPath + '/docs.txt';
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env, input: `100644 ${blob} 3\t${conflictPath}\n100644 ${blob} 2\t${sibling}\n`,
+  });
+  for (const gate of ['gate1', 'gate1+2'] as const) {
+    const result = await review(gate);
+    expect(result.diagnostics, gate).toStrictEqual([unknown]);
+    expect(result, gate).not.toHaveProperty('reviewHash');
+  }
+  git('update-index', '--force-remove', conflictPath, sibling);
+
+  const unrelated = workspace.includes('/') ? 'app/other' : 'app-other';
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env, input: `100644 ${blob} 2\t${unrelated}\n100644 ${blob} 3\t${unrelated}\n`,
+  });
+  issued(await review('gate1'));
+  issued(await review('gate1+2'), ['src/a.ts', 'src/b.ts']);
 });

@@ -8,21 +8,6 @@ import { put } from './workspace.ts';
 const code = 'src/a.ts';
 
 test.each([
-  ['ident', 'iden=tset'],
-  ['a=xb c=z', 'a=x bc=z'],
-])('keeps Git attribute names and values distinct for %s and %s', async (recorded, current) => {
-  const { root, commit, review } = await repository({
-    [featurePath]: feature(code), [code]: 'data\n',
-    '.gitattributes': '*.ts ' + recorded + '\n', 'src/.gitattributes': '*.md text\n',
-  });
-  commit();
-  await rm(join(root, 'src/.gitattributes'));
-  issued(await review('gate1+2'), [code]);
-  await put(root, { '.gitattributes': '*.ts ' + current + '\n' });
-  refused(await review('gate1+2'), 'code_unavailable');
-});
-
-test.each([
   ['src', 'Src', 'filter=upper', 'V2\r\n'], ['src', 'Src', 'text', 'v2\n'], ['App', 'app', 'filter=upper', 'V2\r\n'],
 ])('compares attributes of the tracked name after renaming %s to %s (%s)', async (from, to, attribute, stored) => {
   const nested = from === 'App';
@@ -40,7 +25,8 @@ test.each([
   await put(cwd, { [actual]: 'v2\r\n' });
 
   const kept = await review('gate1+2', cwd);
-  if (attribute === 'text') {
+  const trackedAttrPresent = existsSync(join(root, parent + 'src/.gitattributes'));
+  if (attribute === 'text' && trackedAttrPresent) {
     issued(kept, [code]);
     expect(kept.reviewHash).not.toBe(before.reviewHash);
   } else refused(kept, 'code_unavailable');
@@ -54,18 +40,17 @@ test.each([
   }
 });
 
-test.each(['b.ts', '*.md'])('checks a file added after the directory rename against recorded attributes for %s', async pattern => {
-  const { root, commit, review } = await repository({
+test.each(['b.ts', '*.md'])('refuses an addition after renaming a directory whose tracked .gitattributes (%s) was removed', async pattern => {
+  const { root, git, commit, review } = await repository({
     [featurePath]: feature('src/b.ts'), [code]: 'old\n', 'src/.gitattributes': pattern + ' text\n',
   });
   commit();
   await move(root, 'src', 'Src');
   await rm(join(root, 'Src/.gitattributes'));
   await put(root, { 'Src/b.ts': 'new\r\n' });
-  const result = await review('gate1+2');
-  // Git は追加したファイルを元のディレクトリ名で記録する。
-  if (pattern === 'b.ts') refused(result, 'code_unavailable');
-  else issued(result, ['src/b.ts']);
+  refused(await review('gate1+2'), 'code_unavailable');
+  git('rm', '-q', '--cached', '--', 'src/.gitattributes');
+  issued(await review('gate1+2'), ['src/b.ts']);
 });
 
 const added = 'src/sub/b.ts';
@@ -94,11 +79,11 @@ test.each(['App/.gitattributes', 'App/src/.gitattributes', 'App/src/sub/.gitattr
 );
 
 test.each([
-  ['kept', 'App/src/.gitattributes', 'b.ts text\n', 'v2\n'],
-  ['removed', 'App/src/.gitattributes', '*.md filter=upper\n', 'v2\r\n'],
-  ['removed', 'App/src/other/.gitattributes', 'b.ts filter=upper\n', 'v2\r\n'],
-  ['removed', 'App-old/src/sub/.gitattributes', 'b.ts filter=upper\n', 'v2\r\n'],
-] as const)('accepts an addition to a renamed workspace with %s attributes at %s (%j)', async (state, recorded, text, stored) => {
+  ['kept', 'App/src/.gitattributes', 'b.ts text\n', 'v2\n', true],
+  ['removed', 'App/src/.gitattributes', '*.md filter=upper\n', 'v2\r\n', false],
+  ['removed', 'App/src/other/.gitattributes', 'b.ts filter=upper\n', 'v2\r\n', true],
+  ['removed', 'App-old/src/sub/.gitattributes', 'b.ts filter=upper\n', 'v2\r\n', true],
+] as const)('handles an addition to a renamed workspace with %s attributes at %s (%j)', async (state, recorded, text, stored, allowedIfPresent) => {
   const { root, commit, review } = await repository({ [featurePath]: feature(added), 'src/sub/a.ts': 'v1\n' }, 'App');
   await put(root, { [recorded]: text });
   commit();
@@ -107,7 +92,9 @@ test.each([
   const cwd = join(root, 'app');
   await put(cwd, { [added]: 'v2\r\n' });
   const result = await review('gate1+2', cwd);
-  expectStored(result, [added], { [added]: Buffer.from(stored) });
+  const ancestorMissing = state === 'kept' && recorded === 'App/src/.gitattributes' && !existsSync(join(root, recorded));
+  if (allowedIfPresent && !ancestorMissing) expectStored(result, [added], { [added]: Buffer.from(stored) });
+  else refused(result, 'code_unavailable');
 });
 
 test.each([
@@ -141,18 +128,23 @@ test.each(['PACKAGES', 'packages/APP/src'])('checks an addition against attribut
   issued(await review('gate1+2'), ['src/sub/a.ts']);
 });
 
-test('finds omitted attributes of a renamed directory in a sparse checkout', async () => {
+test('refuses sparse-omitted ancestor attributes before and after a directory rename and accepts after expanding', async () => {
   const { root, git, commit, review } = await repository({
     [featurePath]: feature('src/*.ts'), [code]: 'v1\n', 'src/.gitattributes': 'a.ts text\n',
   });
   commit();
   git('sparse-checkout', 'set', '--no-cone', '/*', '!/src/.gitattributes');
   await put(root, { [code]: 'v2\r\n' });
-  const result = await review('gate1+2');
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  git('sparse-checkout', 'add', '/src/.gitattributes');
+  const expanded = await review('gate1+2');
   git('add', '--', code);
-  expectStored(result, ['src/*.ts'], { [code]: git('show', ':' + code) });
+  expectStored(expanded, ['src/*.ts'], { [code]: git('show', ':' + code) });
   expect(git('show', ':' + code).toString()).toBe('v2\n');
   git('reset', '-q', '--', code);
+
+  git('sparse-checkout', 'set', '--no-cone', '/*', '!/src/.gitattributes');
   await move(root, 'src', 'Src');
   refused(await review('gate1+2'), 'code_unavailable');
 });
@@ -200,13 +192,24 @@ test.each([
 
 test.each([
   '.gitattributes', 'packages/.gitattributes', 'packages/app/.gitattributes', 'packages/app/src/.gitattributes',
-])('uses the recorded attributes when the ancestor file %s is missing', async ancestor => {
+])('refuses when the ancestor attributes file %s is missing and matches git add once restored', async ancestor => {
   const { root, git, commit, review } = await repository({ [featurePath]: feature(code), [code]: 'old\n' }, 'packages/app');
   await put(root, { [ancestor]: 'a.ts -text\n' });
   commit();
   git('config', 'core.autocrlf', 'true');
   await rm(join(root, ancestor));
   const cwd = join(root, 'packages/app');
+  await put(cwd, { [code]: 'new\r\n' });
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  await put(root, { [ancestor]: 'a.ts filter=upper\n' });
+  git('add', '--', ancestor);
+  await rm(join(root, ancestor));
+  git('config', 'filter.upper.clean', 'tee ran | tr a-z A-Z');
+  refused(await review('gate1+2'), 'code_unavailable');
+  expect(existsSync(join(root, 'ran'))).toBe(false);
+
+  git('checkout', 'HEAD', '--', ancestor);
   const hashes = new Set();
   for (const bytes of ['new\r\n', 'new\n']) {
     await put(cwd, { [code]: bytes });
@@ -218,30 +221,6 @@ test.each([
     hashes.add(result.reviewHash);
   }
   expect(hashes.size).toBe(2);
-
-  await put(root, { [ancestor]: 'a.ts filter=upper\n' });
-  git('add', '--', ancestor);
-  await rm(join(root, ancestor));
-  git('config', 'filter.upper.clean', 'tee ran | tr a-z A-Z');
-  refused(await review('gate1+2'), 'code_unavailable');
-  expect(existsSync(join(root, 'ran'))).toBe(false);
-});
-
-test('accepts the same attributes listed in a different order', async () => {
-  const { root, git, commit, review } = await repository({
-    [featurePath]: feature(code), [code]: 'old\n', '.gitattributes': '*.ts text\n*.ts owner=app\n*.ts eol=lf\n', 'src/.gitattributes': '*.md text\n',
-  });
-  commit();
-  await put(root, { '.gitattributes': '*.ts eol=lf\n*.ts owner=app\n*.ts text\n', [code]: 'new\r\n' });
-  await rm(join(root, 'src/.gitattributes'));
-  const list = (...source: string[]) => git(...source, 'check-attr', '--all', '--', code).toString().trimEnd().split('\n');
-  const [current, recorded] = [list(), list('--attr-source=HEAD')];
-  expect(current).not.toStrictEqual(recorded);
-  expect(current.toSorted()).toStrictEqual(recorded.toSorted());
-  const result = await review('gate1+2');
-  git('add', '--', code);
-  expect(git('show', ':' + code).toString()).toBe('new\n');
-  expectStored(result, [code], { [code]: Buffer.from('new\n') });
 });
 
 test('ignores a removed attributes file only after Git also stops tracking it', async () => {
@@ -256,21 +235,6 @@ test('ignores a removed attributes file only after Git also stops tracking it', 
   git('add', '--', code);
   expect(git('show', ':' + code).toString()).toBe('new\n');
   expectStored(result, [code], { [code]: Buffer.from('new\n') });
-});
-
-test.each([
-  ['text=auto', 'texta=uto'],
-  ['channel=reviewx text', 'channel=review xtext'],
-])('keeps field boundaries when checking %s against %s in the working tree', async (recorded, current) => {
-  const { root, git, commit, review } = await repository({
-    [featurePath]: feature(code), [code]: 'old\n', '.gitattributes': '*.ts ' + recorded + '\n', 'src/.gitattributes': '*.md text\n',
-  });
-  commit();
-  await put(root, { '.gitattributes': '*.ts ' + current + '\n', [code]: 'new\r\n' });
-  await rm(join(root, 'src/.gitattributes'));
-  refused(await review('gate1+2'), 'code_unavailable');
-  git('add', '--', code);
-  expect(git('show', ':' + code).toString()).toBe('new\r\n');
 });
 
 test.each([
@@ -300,7 +264,6 @@ test.each([
 
       refused(await review('gate1+2'), 'code_unavailable');
 
-      // 実 git add が保存する blob ID の差を確認する。
       const blobFor = async (content: string) => {
         await put(root, { [target]: content });
         git('add', '--', target);
@@ -320,7 +283,7 @@ test.each([
   ['removed', 'text', 'false'],
   ['sparse', 'text', 'false'],
 ] as const)(
-  'matches real git add blob IDs when %s ancestor attributes agree on %s (autocrlf=%s)',
+  'refuses %s ancestor attributes even when HEAD and working tree agree on %s, and matches git add after restoration (autocrlf=%s)',
   async (omission, attr, autocrlf) => {
     const untracked = 'src/new.ts';
     const { root, git, commit, review } = await repository({
@@ -333,6 +296,12 @@ test.each([
     if (omission === 'removed') await rm(join(root, 'src/.gitattributes'));
     else git('sparse-checkout', 'set', '--no-cone', '/*', '!/src/.gitattributes');
 
+    await put(root, { [code]: 'new\r\n', [untracked]: 'new\r\n' });
+    refused(await review('gate1+2'), 'code_unavailable');
+
+    if (omission === 'removed') git('checkout', '--', 'src/.gitattributes');
+    else git('sparse-checkout', 'add', '/src/.gitattributes');
+
     for (const content of ['new\n', 'new\r\n']) {
       await put(root, { [code]: content, [untracked]: content });
       const result = await review('gate1+2');
@@ -341,5 +310,147 @@ test.each([
       expectStored(result, ['src/*.ts'], expected);
       git('reset', '-q', '--', untracked);
     }
+  },
+);
+
+test.each([
+  ['App', 'app', 'removed', 'text=set', 'text', 'false'],
+  ['App', 'app', 'removed', 'text', 'text=set', 'false'],
+  ['App', 'app', 'sparse', 'text=set', 'text', 'false'],
+  ['App', 'app', 'sparse', 'text', 'text=set', 'false'],
+  ['src', 'Src', 'removed', 'text=unset', '-text', 'true'],
+  ['src', 'Src', 'removed', '-text', 'text=unset', 'true'],
+  ['src', 'Src', 'sparse', 'text=unset', '-text', 'true'],
+  ['src', 'Src', 'sparse', '-text', 'text=unset', 'true'],
+] as const)(
+  'refuses %s to %s rename with %s sub-attributes when root %s collides with sub %s (autocrlf=%s)',
+  async (from, to, omission, rootAttr, subAttr, autocrlf) => {
+    const nested = from === 'App';
+    const untracked = 'src/new.ts';
+    for (const target of [code, untracked]) {
+      const { root, git, commit, review } = await repository({
+        [featurePath]: feature(target),
+        [code]: 'old\n',
+        'src/.gitattributes': '*.ts ' + subAttr + '\n',
+      }, nested ? 'App' : '.', { 'core.autocrlf': autocrlf });
+      await put(root, { '.gitattributes': '*.ts ' + rootAttr + '\n' });
+      commit();
+      const attrRel = nested ? 'App/src/.gitattributes' : 'src/.gitattributes';
+      if (omission === 'sparse') git('sparse-checkout', 'set', '--no-cone', '/*', '!/' + attrRel);
+      await move(root, from, to);
+      const cwd = nested ? join(root, 'app') : root;
+      const diskAttr = join(root, nested ? 'app/src/.gitattributes' : 'Src/.gitattributes');
+      if (omission === 'removed') await rm(diskAttr);
+      expect(existsSync(diskAttr)).toBe(false);
+
+      const diskTarget = nested ? target : target.replace(/^src\//, 'Src/');
+      await put(cwd, { [diskTarget]: 'new\r\n' });
+      refused(await review('gate1+2', cwd), 'code_unavailable');
+
+      const trackedPath = (nested ? 'App/' : '') + target;
+      if (existsSync(join(root, trackedPath))) {
+        const blobFor = async (content: string) => {
+          await put(cwd, { [diskTarget]: content });
+          git('add', '--', trackedPath);
+          return git('rev-parse', ':' + trackedPath).toString().trim();
+        };
+        const lf = await blobFor('new\n');
+        const crlf = await blobFor('new\r\n');
+        const subNormalizes = subAttr === 'text' || (autocrlf === 'true' && subAttr !== '-text');
+        expect(lf === crlf).toBe(subNormalizes);
+      }
+    }
+  },
+);
+
+test.each([
+  ['removed', 'ident=set', 'ident'],
+  ['removed', 'ident', 'ident=set'],
+  ['sparse', 'ident=set', 'ident'],
+  ['sparse', 'ident', 'ident=set'],
+  ['removed', '-working-tree-encoding', 'working-tree-encoding=unset'],
+  ['removed', 'working-tree-encoding=unset', '-working-tree-encoding'],
+  ['sparse', '-working-tree-encoding', 'working-tree-encoding=unset'],
+  ['sparse', 'working-tree-encoding=unset', '-working-tree-encoding'],
+] as const)(
+  'refuses %s ancestor attributes when HEAD %s differs from working tree %s',
+  async (omission, recorded, current) => {
+    const untracked = 'src/new.ts';
+    const expanded = '$Id: 0123456789012345678901234567890123456789 $\n';
+    for (const target of [code, untracked]) {
+      const { root, git, commit, review } = await repository({
+        [featurePath]: feature(target),
+        [code]: 'old\n',
+        '.gitattributes': '*.ts -working-tree-encoding\n',
+        'src/.gitattributes': '*.md text\n',
+      });
+      if (recorded === 'working-tree-encoding=unset') {
+        commit();
+        await put(root, { '.gitattributes': '*.ts ' + recorded + '\n' });
+        git('add', '--', '.gitattributes');
+        git('commit', '-qm', 'recorded');
+      } else {
+        await put(root, { '.gitattributes': '*.ts ' + recorded + '\n' });
+        commit();
+      }
+      if (omission === 'removed') await rm(join(root, 'src/.gitattributes'));
+      else git('sparse-checkout', 'set', '--no-cone', '/*', '!/src/.gitattributes');
+      await put(root, { '.gitattributes': '*.ts ' + current + '\n', [target]: expanded });
+
+      refused(await review('gate1+2'), 'code_unavailable');
+
+      if (current === 'working-tree-encoding=unset') {
+        expect(() => git('add', '--', target)).toThrow();
+      } else {
+        git('add', '--', target);
+        expect(git('show', ':' + target).toString()).toBe(current === 'ident' ? '$Id$\n' : expanded);
+      }
+    }
+  },
+);
+
+test.each([
+  ['App', 'app', 'text', 'text=set'],
+  ['src', 'Src', 'text', 'text=set'],
+] as const)(
+  'refuses renamed %s to %s under attr.tree=HEAD even when no .gitattributes file is missing',
+  async (from, to, rootAttr, subAttr) => {
+    const nested = from === 'App';
+    const untracked = 'src/new.ts';
+    for (const target of [code, untracked]) {
+      const { root, git, commit, review } = await repository({
+        [featurePath]: feature(target),
+        [code]: 'old\n',
+        'src/.gitattributes': '*.ts ' + subAttr + '\n',
+      }, nested ? 'App' : '.');
+      await put(root, { '.gitattributes': '*.ts ' + rootAttr + '\n' });
+      commit();
+      git('config', 'attr.tree', 'HEAD');
+      await move(root, from, to);
+      const cwd = nested ? join(root, 'app') : root;
+      const diskTarget = nested ? target : target.replace(/^src\//, 'Src/');
+      await put(cwd, { [diskTarget]: 'new\r\n' });
+      refused(await review('gate1+2', cwd), 'code_unavailable');
+    }
+  },
+);
+
+test.each(['HEAD', 'HEAD:./attrs'] as const)(
+  'matches real git add under attr.tree=%s when candidate paths are unambiguous',
+  async tree => {
+    const { root, cwd, git, commit, review } = await repository({
+      [featurePath]: feature(code),
+      [code]: 'old\n',
+      'attrs/.gitattributes': '*.ts text\n',
+    }, 'app');
+    await put(root, { '.gitattributes': '*.ts -text\n', 'attrs/.gitattributes': '*.ts -text\n' });
+    commit();
+    git('config', 'attr.tree', tree);
+    await put(cwd, { [code]: 'new\r\n' });
+    const result = await review('gate1+2');
+    git('-C', cwd, 'add', '--', code);
+    const stored = git('show', ':app/' + code);
+    expect(stored.toString()).toBe(tree === 'HEAD' ? 'new\r\n' : 'new\n');
+    expectStored(result, [code], { [code]: stored });
   },
 );

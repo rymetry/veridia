@@ -93,7 +93,7 @@ test.each(['working-tree-encoding=VERIDIA-UNKNOWN', 'working-tree-encoding=unset
   }
 });
 
-test.each(['sparse', 'missing'])('honors stored attributes when the attributes file is %s', async kind => {
+test.each(['sparse', 'missing'])('refuses omitted ancestor attributes when the attributes file is %s and accepts after restoration', async kind => {
   const code = 'src/a.ts';
   const { cwd, env, git, init, commit } = await workspace({
     '.gitattributes': 'src/a.ts -text\n', [code]: 'first\n',
@@ -104,6 +104,14 @@ test.each(['sparse', 'missing'])('honors stored attributes when the attributes f
   if (kind === 'sparse') git('sparse-checkout', 'set', '--no-cone', '/src/', '/qa/');
   else await rm(join(cwd, '.gitattributes'));
   await expect(readFile(join(cwd, '.gitattributes'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+  await put(cwd, { [code]: 'new\r\n' });
+  const omitted = await review(cwd, env);
+  expect(omitted.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(omitted).not.toHaveProperty('reviewHash');
+
+  if (kind === 'sparse') git('sparse-checkout', 'add', '/.gitattributes');
+  else git('checkout', '--', '.gitattributes');
   const hashes = new Set<string | undefined>();
   for (const bytes of ['new\r\n', 'new\n']) {
     await put(cwd, { [code]: bytes });
