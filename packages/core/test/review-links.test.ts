@@ -4,19 +4,18 @@ import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput, type ReviewResult } from '../src/index.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
-import { git, gitEnvironment, repositoryWith } from './git.ts';
-import { put } from './workspace.ts';
+import { copyTemplateGit, git, gitEnvironment, removeTree } from './git.ts';
+import { emptyWorkspace, put } from './workspace.ts';
 
 const feature = 'qa/features/order.yaml';
 const keep = 'src/keep.ts';
 
 async function workspace(path = '.') {
-  const root = await repositoryWith({});
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const root = await emptyWorkspace();
+  onTestFinished(() => removeTree(root));
+  copyTemplateGit(root, { 'core.symlinks': 'true', 'core.ignorecase': 'true' });
   const cwd = join(root, path);
   const env = { ...gitEnvironment(root), GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
-  git(root, 'config', 'core.symlinks', 'true');
-  git(root, 'config', 'core.ignorecase', 'true');
   await put(cwd, { 'qa/project.yaml': JSON.stringify(project), [keep]: 'keep' });
   const watch = (...watchPaths: string[]) =>
     put(cwd, { [feature]: JSON.stringify({ ...JSON.parse(featureText), watchPaths }) });

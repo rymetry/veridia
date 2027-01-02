@@ -7,7 +7,7 @@ import {
 } from '../src/index.ts';
 import { approval, downgrade, watched, withFeature } from './gate-approval-fixtures.ts';
 import { audit, decision, featureText, file, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
-import { git, gitEnvironment } from './git.ts';
+import { copyTemplateGit, git, gitEnvironment, removeTree } from './git.ts';
 import { emptyWorkspace, put, type Files } from './workspace.ts';
 
 type Unread = NonNullable<GateSnapshot['unparsed']>[number];
@@ -41,15 +41,12 @@ function review(input: GateSnapshot, gate: GateKind, unparsed: readonly Unread[]
 
 async function workspace(files: Files = {}, repository = true) {
   const cwd = await emptyWorkspace();
-  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  onTestFinished(() => removeTree(cwd));
   const env = { ...gitEnvironment(join(cwd, '.git')), GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
+  if (repository) copyTemplateGit(cwd, { 'core.autocrlf': 'false' });
   await put(cwd, {
     'qa/project.yaml': JSON.stringify(project), [featurePath]: featureText, 'src/order.ts': 'register()', ...files,
   });
-  if (repository) {
-    git(cwd, 'init', '-q');
-    git(cwd, 'config', 'core.autocrlf', 'false');
-  }
   const commit = () => {
     git(cwd, 'add', '--all');
     git(cwd, 'commit', '-qm', 'records');
