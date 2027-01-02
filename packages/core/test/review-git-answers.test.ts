@@ -2,6 +2,7 @@ import type { ExecFileOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput } from '../src/index.ts';
 import * as fileOps from '../src/file-ops.ts';
@@ -11,11 +12,16 @@ import { workspaceWith } from './workspace.ts';
 
 type Answer = readonly [code: number, stdout: string, stderr?: string];
 const respond = vi.hoisted(() => vi.fn<(args: readonly string[], options: ExecFileOptions) => Answer>());
+/** 返した Promise が解決するまで、その問いの答えを遅らせる。 */
+const hold = vi.hoisted(() => vi.fn<(args: readonly string[]) => Promise<void> | undefined>());
 vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
   execFile(_file: string, args: readonly string[], options: ExecFileOptions, done: (error: unknown, stdout: Buffer, stderr: Buffer) => void) {
     const [code, text, stderr = ''] = respond(args, options);
-    done(code ? { code } : null, Buffer.from(text), Buffer.from(stderr));
+    const answer = () => done(code ? { code } : null, Buffer.from(text), Buffer.from(stderr));
+    const held = hold(args);
+    if (held) void held.then(answer);
+    else answer();
     return {};
   },
 }));
@@ -64,7 +70,7 @@ async function probe(changes: Record<string, Answer>, approved = false, files: R
     if (!command) return [128, ''];
     const pinned = args.includes('--attr-source=HEAD') && changes['pinned-' + command];
     const [code, output, stderr] = pinned || changes[command] || answers[command]!;
-    return [code, output.replace('ROOT', cwd), stderr];
+    return [code, output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!), stderr];
   });
   const env = { PATH: join(cwd, 'bin'), GIT_DIR: 'foreign', GIT_INDEX_FILE: 'foreign' };
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1+2', featureId: plan.featureId });
@@ -255,10 +261,12 @@ test('uses one verified attribute source for conversion and the line-ending look
   expect(result.reviewHash).toBeDefined();
   const eolPaths = ['--', ':(top,literal)' + path, ':(top,literal).gitattributes', ':(top,literal)src/.gitattributes'];
   expect(commands.filter(args => args.includes('--eol')).map(args => args.slice(-4))).toStrictEqual([eolPaths, eolPaths]);
-  const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
-  expect(conversions.map(args => args.slice(5))).toStrictEqual([
-    ['check-attr', '-z', '--all', '--', path],
+  const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'))
+    .map(args => args.slice(5));
+  // 2つの check-attr は独立した問いなので、始まる順は問わない。
+  expect([...conversions.slice(0, 2).toSorted(), ...conversions.slice(2)]).toStrictEqual([
     ['--attr-source=HEAD', 'check-attr', '-z', '--all', '--', path],
+    ['check-attr', '-z', '--all', '--', path],
     ['--attr-source=HEAD', 'hash-object', '--', path],
   ]);
   expect(commands.findLast(args => args.includes('ls-files'))).toContain('--attr-source=HEAD');
@@ -576,4 +584,147 @@ test('does not merge tracked names with distinct lowercase spellings', async () 
   const entries = ['src/straße.ts', 'src/strasse.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
   const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries + answers['--stage']![1]] });
   expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+});
+
+/** isHeld に当たる問いの答えを、release を呼ぶまで返さない。 */
+function holdAnswers(isHeld: (args: readonly string[]) => boolean) {
+  const held: { args: readonly string[]; release: () => void }[] = [];
+  hold.mockImplementation(args => {
+    if (!isHeld(args)) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    held.push({ args, release: resolve });
+    return promise;
+  });
+  onTestFinished(() => {
+    hold.mockReset();
+    for (const { release } of held) release();
+  });
+  return held;
+}
+
+const INDEX_QUESTIONS = ['core.ignorecase', 'core.precomposeunicode', '--stage'];
+const collision = ['src/new.ts', 'src/NEW.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+const arrivals = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  .map(order => order.map(index => INDEX_QUESTIONS[index]!));
+
+test.each(arrivals)('reads the same index whichever answer arrives first (%s, %s, %s)', async (...order) => {
+  for (const [changes, watch] of [
+    [{}, { ok: true, matches: [path] }],
+    [{ 'core.ignorecase': [0, 'true\n'], '--stage': [0, collision] }, { ok: false, reason: 'code_unavailable' }],
+    [{ 'core.ignorecase': [128, ''] }, { ok: false, reason: 'paths_unknown' }],
+    [{ 'core.precomposeunicode': [128, ''] }, { ok: false, reason: 'paths_unknown' }],
+    [{ '--stage': [128, ''] }, { ok: false, reason: 'paths_unknown' }],
+  ] satisfies [Record<string, Answer>, object][]) {
+    hold.mockReset();
+    const expected = (await probe(changes)).result;
+    expect(expected.watch).toMatchObject(watch);
+    const held = holdAnswers(args => INDEX_QUESTIONS.some(name => args.includes(name)));
+    const review = probe(changes);
+    await vi.waitFor(() => expect(held).toHaveLength(INDEX_QUESTIONS.length));
+    for (const name of order) {
+      held.find(({ args }) => args.includes(name))!.release();
+      await setImmediate();
+    }
+    const { result } = await review;
+    expect(result.diagnostics).toStrictEqual(expected.diagnostics);
+    expect(result.watch).toStrictEqual(expected.watch);
+    expect(result.reviewHash).toBe(expected.reviewHash);
+  }
+});
+
+const ATTRIBUTE_FILES: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, '.gitattributes\0'] };
+const differentEol = 'i/lf    w/crlf  attr/-text            \t' + path + '\0';
+const late = ([
+  ['check-attr', 'unsafe filter', [0, path + '\0filter\0custom\0']],
+  ['check-attr', 'failed', [128, '']],
+  ['check-attr', 'safe', undefined],
+  ['--eol', 'different', [0, differentEol]],
+  ['--eol', 'failed', [128, '']],
+  ['--eol', 'safe', undefined],
+] satisfies [string, string, Answer | undefined][]).flatMap(([name, label, answer]) =>
+  [true, false].map(pinned => ({ name, label, answer, pinned })));
+
+test.each(late)('converts nothing until the last attribute answer arrives ($name, pinned: $pinned, $label)', async ({ name, answer, pinned }) => {
+  const isPinned = (args: readonly string[]) => args.includes('--attr-source=HEAD');
+  const held = holdAnswers(args => args.includes(name) && isPinned(args) === pinned);
+  const good = answers[name]!;
+  const review = probe({
+    ...ATTRIBUTE_FILES,
+    [name]: pinned ? good : answer ?? good,
+    ['pinned-' + name]: pinned ? answer ?? good : good,
+  });
+  const started = () => respond.mock.calls.map(([args]) => args);
+  await vi.waitFor(() => expect(started().filter(args => args.includes(name)).map(isPinned).sort()).toStrictEqual([false, true]));
+  // 偽の Git の答えはすぐ届くので、次の周回までには、保留した答えを待たない処理がすべて進む。
+  await setImmediate();
+  expect(started().flat()).not.toContain('hash-object');
+  expect(held).toHaveLength(1);
+  held[0]!.release();
+  const { result, commands } = await review;
+  if (answer) {
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(result).not.toHaveProperty('reviewHash');
+    expect(commands.flat()).not.toContain('hash-object');
+  } else {
+    expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+    expect(result.reviewHash).toBeDefined();
+    expect(commands.filter(args => args.includes('hash-object'))).toHaveLength(1);
+  }
+});
+
+test('asks about the attributes of one name at a time, and converts nothing until all are known', async () => {
+  const held = holdAnswers(args => args.includes('check-attr'));
+  const review = probe({
+    ...ATTRIBUTE_FILES,
+    'core.ignorecase': [0, 'true\n'],
+    'check-attr': [0, 'ASKED\0filter\0unset\0'],
+  }, false, { 'Src/new.ts': source });
+  const converted = () => respond.mock.calls.filter(([args]) => args.includes('hash-object'));
+  const names = () => held.map(({ args }) => args.at(-1)!);
+  await vi.waitFor(() => expect(held).toHaveLength(2));
+  await setImmediate();
+  const [name] = names();
+  expect(['Src/new.ts', path]).toContain(name);
+  expect(names()).toStrictEqual([name, name]);
+  held[0]!.release();
+  await setImmediate();
+  expect(held).toHaveLength(2);
+  held[1]!.release();
+  await vi.waitFor(() => expect(held).toHaveLength(4));
+  const rest = name === path ? 'Src/new.ts' : path;
+  expect(names().slice(2)).toStrictEqual([rest, rest]);
+  held[2]!.release();
+  await setImmediate();
+  expect(converted()).toHaveLength(0);
+  held[3]!.release();
+  const { result } = await review;
+  expect(held).toHaveLength(4);
+  expect(converted()).toHaveLength(1);
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(result.reviewHash).toBeDefined();
+});
+
+test.each<{ label: string; answer: Answer; safe: boolean }>([
+  { label: 'a driver exists', answer: [0, 'filter.unset.clean\n'], safe: false },
+  { label: 'failed', answer: [128, ''], safe: false },
+  { label: 'no driver', answer: [1, ''], safe: true },
+])('converts nothing until it knows whether filter=unset names a driver ($label)', async ({ answer, safe }) => {
+  const held = holdAnswers(args => args.includes('--get-regexp'));
+  const review = probe({ config: answer });
+  const converted = () => respond.mock.calls.filter(([args]) => args.includes('hash-object'));
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  await setImmediate();
+  expect(held[0]!.args.slice(-3)).toStrictEqual(['--name-only', '--get-regexp', '^filter\\.unset\\.']);
+  expect(converted()).toHaveLength(0);
+  held[0]!.release();
+  const { result } = await review;
+  if (safe) {
+    expect(converted()).toHaveLength(1);
+    expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+    expect(result.reviewHash).toBeDefined();
+  } else {
+    expect(converted()).toHaveLength(0);
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(result).not.toHaveProperty('reviewHash');
+  }
 });

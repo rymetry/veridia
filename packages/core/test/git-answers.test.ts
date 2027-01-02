@@ -3,7 +3,12 @@ import { join } from 'node:path';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { openIndexReader } from '../src/artifact-store.ts';
 import { canUseIndex } from '../src/git-state.ts';
-import { inspectGitSettings, UNVERIFIED, type GitSettings } from '../src/git-settings.ts';
+import {
+  createGitRunner,
+  inspectGitSettings,
+  UNVERIFIED,
+  type GitSettings,
+} from '../src/git-settings.ts';
 import { initializeWorkspace } from '../src/index.ts';
 import { gitEnvironment, repositoryWith, stateOf } from './git.ts';
 import { everything } from './workspace.ts';
@@ -38,7 +43,7 @@ const EFFECTIVE = {
   bytesPreserved: 'effective',
 };
 const inspect = (root: string) =>
-  inspectGitSettings(root, gitEnvironment(), {
+  inspectGitSettings(createGitRunner(root, gitEnvironment()), {
     prefix: '',
     ignoresCase: false,
     isWorkspace: async () => true,

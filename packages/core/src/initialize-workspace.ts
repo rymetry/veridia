@@ -1,5 +1,6 @@
 import { openInitialStore } from './artifact-store.ts';
 import {
+  createGitRunner,
   inspectGitSettings,
   UNVERIFIED,
   type Environment,
@@ -39,8 +40,10 @@ export async function initializeWorkspace(
   env: Environment,
   projectFile: Uint8Array,
 ): Promise<Initialization> {
+  // 待っている間に env が書き換えられても、呼び出したときの内容で動かす。
+  const git = createGitRunner(cwd, env);
   const store = await openInitialStore(cwd);
-  const found = await readGitState(cwd, env, store.isWorkspace);
+  const found = await readGitState(git, store.isWorkspace);
   // worktree では、.git はファイルになる。
   const repository = found ? undefined : await store.findUpward('.git');
   if (repository !== undefined) {
@@ -92,9 +95,9 @@ export async function initializeWorkspace(
       if (!written.includes(path)) return { path, status: 'unchanged' };
       return { path, status: bytes === undefined ? 'created' : 'updated' };
     });
-  const git = place ? await inspectGitSettings(cwd, env, place) : UNVERIFIED;
-  if (attributes) return { files, git };
+  const inspected = place ? await inspectGitSettings(git, place) : UNVERIFIED;
+  if (attributes) return { files, git: inspected };
   // 足してよいかを決められなかった設定は、効いていても、確かめられたとは言わない。
   const { generatedCollapsed, bytesPreserved } = UNVERIFIED;
-  return { files, git: { ...git, generatedCollapsed, bytesPreserved } };
+  return { files, git: { ...inspected, generatedCollapsed, bytesPreserved } };
 }

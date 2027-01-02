@@ -66,32 +66,60 @@ function execute(
   });
 }
 
+/** 答えが得られなければ undefined。終了コードが 0 でないことも、1つの答えとして返す。 */
+export type GitRunner = (args: readonly string[]) => Promise<GitResult<Buffer> | undefined>;
+
 /**
- * PATH の絶対パスから git を探して動かす。
+ * 1回の操作の中で使い回す、PATH の絶対パスから git を探して動かす関数。
  * 名前だけで起動すると、Windows では作業ディレクトリが先に探され、ワークスペースに置かれた git.exe が動いてしまう。
+ * 操作の途中で別の git に替わらないよう、最初に起動できたパスに固定し、後で起動できなくなっても探し直さない。
+ * 最初から並列に呼ばれても、探すのは1回だけにする。後から来た問いは、その結果を待ち、見つかったパスで動かす。
+ * 見つからなければ、待っていた問いも undefined を返し、次の呼び出しで探し直す。
  */
-export async function runGitBytes(
-  cwd: string,
-  env: Environment,
-  args: readonly string[],
-): Promise<GitResult<Buffer> | undefined> {
+export function createGitRunner(cwd: string, env: Environment): GitRunner {
   // Windows では Path と書かれていることがある。
-  const searchPath = Object.entries(env)
+  const candidates = Object.entries(env)
     .filter(([name]) => name.toUpperCase() === 'PATH')
-    .flatMap(([, value]) => String(value).split(delimiter));
+    .flatMap(([, value]) => String(value).split(delimiter))
+    .filter((entry) => isAbsolute(entry))
+    .map((directory) => join(directory, 'git'));
   const inherited = { ...environmentForGit(env), GIT_NO_LAZY_FETCH: '1' };
-  for (const directory of searchPath.filter((entry) => isAbsolute(entry))) {
+  let resolved: string | undefined;
+  let finding: ReturnType<GitRunner> | undefined;
+  async function invoke(file: string, args: readonly string[]) {
     // ディレクトリでない項目などは、起動する前に例外になる。
-    const result = await execute(join(directory, 'git'), cwd, inherited, args).catch(
-      () => undefined,
-    );
-    if (result && typeof result.code !== 'string') return result;
+    const result = await execute(file, cwd, inherited, args).catch(() => undefined);
+    return result && typeof result.code !== 'string' ? result : undefined;
   }
-  return undefined;
+  async function find(args: readonly string[]) {
+    for (const candidate of candidates) {
+      const result = await invoke(candidate, args);
+      if (result) {
+        resolved = candidate;
+        return result;
+      }
+    }
+    return undefined;
+  }
+  return async (args) => {
+    if (resolved === undefined) {
+      if (!finding) {
+        finding = find(args).finally(() => {
+          finding = undefined;
+        });
+        return finding;
+      }
+      await finding;
+    }
+    return resolved === undefined ? undefined : invoke(resolved, args);
+  };
 }
 
-export async function runGit(cwd: string, env: Environment, args: readonly string[]): Promise<GitResult | undefined> {
-  const result = await runGitBytes(cwd, env, args);
+export async function readGitText(
+  git: GitRunner,
+  args: readonly string[],
+): Promise<GitResult | undefined> {
+  const result = await git(args);
   return result && { code: result.code, output: result.output.toString() };
 }
 
@@ -102,12 +130,11 @@ function fieldsOf({ output }: GitResult): readonly string[] {
 
 /** check-ignore の答えの行。何も答えなければ空。Git で確かめられなければ undefined。 */
 async function checkIgnore(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   args: readonly string[],
 ): Promise<readonly string[] | undefined> {
   // NUL で区切らせるには、入力でパスを渡す必要がある。入力を読むラッパーがあると届かないので、引数で渡す。
-  const result = await runGit(cwd, env, ['-c', 'core.quotePath=false', 'check-ignore', ...args]);
+  const result = await readGitText(git, ['-c', 'core.quotePath=false', 'check-ignore', ...args]);
   // 該当するパスがないと 1 を返す。
   if (result?.code !== 0 && result?.code !== 1) return undefined;
   return result.output.split('\n').slice(0, -1);
@@ -115,13 +142,12 @@ async function checkIgnore(
 
 /** paths のうち、Git が無視するもの。Git で確かめられなければ undefined。 */
 export async function listIgnored(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   paths: readonly string[],
 ): Promise<readonly string[] | undefined> {
   const [every, ignored] = await Promise.all([
-    checkIgnore(cwd, env, ['-v', '-n', ...paths]),
-    checkIgnore(cwd, env, paths),
+    checkIgnore(git, ['-v', '-n', ...paths]),
+    checkIgnore(git, paths),
   ]);
   // 動かない git も 0 や 1 を返すことがある。何も答えないことを「該当なし」と読んでよいのは、どのパスにも1行を返す問いに答えられたときだけ。
   return every?.length === paths.length ? ignored : undefined;
@@ -129,14 +155,13 @@ export async function listIgnored(
 
 /** パスごとに、names の順に並べた属性の値。Git で確かめられなければ undefined。どのパスにも必ず答えが返る。 */
 export async function readAttributes(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   names: readonly string[],
   paths: readonly string[],
   options: readonly string[] = [],
 ): Promise<readonly (readonly string[])[] | undefined> {
   const args = [...options, 'check-attr', '-z', ...names, '--', ...paths];
-  const result = await runGit(cwd, env, args);
+  const result = await readGitText(git, args);
   if (result?.code !== 0) return undefined;
   // パス、属性名、値の3つ組が、指定した順に並ぶ。
   const values = fieldsOf(result).filter((_, index) => index % 3 === 2);
@@ -146,12 +171,11 @@ export async function readAttributes(
 
 /** どのパスでも、属性が認める値のどれかになっているか。Git で確かめられなければ undefined。 */
 async function haveAttributes(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   paths: readonly string[],
   wanted: Readonly<Record<string, readonly string[]>>,
 ): Promise<boolean | undefined> {
-  const found = await readAttributes(cwd, env, Object.keys(wanted), paths);
+  const found = await readAttributes(git, Object.keys(wanted), paths);
   const accepted = Object.values(wanted);
   return found?.every((values) => values.every((value, index) => accepted[index]?.includes(value)));
 }
@@ -176,8 +200,7 @@ export type RecordedFile = {
 
 /** Git に記録されているもののうち、ワークスペースの直下の names と、その下にあるもの。Git で確かめられなければ undefined。 */
 export async function listRecorded(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   { prefix, ignoresCase, isWorkspace }: Place,
   names: readonly string[],
 ): Promise<readonly RecordedFile[] | undefined> {
@@ -187,7 +210,7 @@ export async function listRecorded(
   const paths = names
     .flatMap((name) => [name, `${name}/**`])
     .map((name) => `:(${magic})${'*/'.repeat(depth)}${name}`);
-  const result = await runGit(cwd, env, ['ls-files', '-v', '-z', '--full-name', ...paths]);
+  const result = await readGitText(git, ['ls-files', '-v', '-z', '--full-name', ...paths]);
   if (result?.code !== 0) return undefined;
   const files = fieldsOf(result).map((field) => {
     const segments = field.slice(2).split('/');
@@ -220,20 +243,19 @@ export const UNVERIFIED: GitSettings = {
 };
 
 export async function inspectGitSettings(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   place: Place,
 ): Promise<GitSettings> {
   const off = ['unspecified', 'unset'];
   const settingsFiles = [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE];
   const [ignored, tracked, excluded, collapsed, preserved] = await Promise.all([
-    listIgnored(cwd, env, LOCAL_FILES),
+    listIgnored(git, LOCAL_FILES),
     // 一度追跡されたファイルは、無視の指定があっても追跡され続ける。
-    listRecorded(cwd, env, place, ['.veridia']),
-    listIgnored(cwd, env, [...settingsFiles, ...ARTIFACTS]),
-    haveAttributes(cwd, env, GENERATED, { 'linguist-generated': ['true', 'set'] }),
+    listRecorded(git, place, ['.veridia']),
+    listIgnored(git, [...settingsFiles, ...ARTIFACTS]),
+    haveAttributes(git, GENERATED, { 'linguist-generated': ['true', 'set'] }),
     // text のほかにも、取り出すときに中身を変える属性がある。
-    haveAttributes(cwd, env, ARTIFACTS, {
+    haveAttributes(git, ARTIFACTS, {
       text: ['unset'],
       ident: off,
       filter: off,
