@@ -33,13 +33,19 @@ jobs:
       - run: bash .github/scripts/sync-skills.sh --check
 
   # 対応する Node 24・26 の各系列で検証する（ランナーのキャッシュを優先）。ランタイム下限は packages/cli/package.json の engines.node で示す。
+  # Windows は Vitest 既定の 3 ワーカー並列では 150 秒以下に収まらないため 4 シャードへ分割する。Ubuntu は 1/1 で全件実行し、条件分岐で手順を飛ばさない。
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
         node: ['24', '26']
-    runs-on: ${{ matrix.os }}
+        target:
+          - { os: ubuntu-latest, shard: '1/1' }
+          - { os: windows-latest, shard: '1/4' }
+          - { os: windows-latest, shard: '2/4' }
+          - { os: windows-latest, shard: '3/4' }
+          - { os: windows-latest, shard: '4/4' }
+    runs-on: ${{ matrix.target.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,7 +60,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node tooling/install-z3.mjs
       - run: pnpm build
-      - run: pnpm test
+      - run: pnpm test --shard=${{ matrix.target.shard }}
 
   static:
     strategy:
