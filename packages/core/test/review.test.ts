@@ -165,6 +165,7 @@ test('preserves charters, incompleteness, and previous decision validity at the 
   issued(fresh);
   const expired = calculateReview(data, deadline);
   expect(expired.previous!.gate2!.validity).toBe('stale');
+  expect(expired.comparison?.inputs).toBe('match');
   expect(expired.issues).toStrictEqual([{ code: 'revisit_at_due', id: waiver.id }]);
   expect(expired).not.toHaveProperty('reviewHash');
 });

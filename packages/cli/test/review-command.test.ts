@@ -310,3 +310,43 @@ test.each([
   expect(text).toContain('前回との比較　入力識別値が一致');
   expect(text).not.toContain('旧方針は比較不能');
 });
+
+test.each([
+  ['P0', '"P0":1e-324', '/unresolvedFindings/P0'],
+  ['P1', '"P1":1e-324', '/unresolvedFindings/P1'],
+  ['minor', '"minor":2.00000000000000001', '/unresolvedFindings/minor'],
+  ['iterationCount', '"iterationCount":2.00000000000000001', '/iterationCount'],
+] as const)('rejects non-integer %s rounded by JSON.parse in inline and file --audit-summary', async (field, entry, pointer) => {
+  const cwd = await workspace();
+  const { data } = await review(cwd, 0, ...plan);
+  const json = `{"role":"redteam-auditor","iterationCount":2,"inputHashes":${JSON.stringify(data.inputHashes)},"unresolvedFindings":{"P0":0,"P1":0,"minor":0}}`
+    .replace(field === 'iterationCount' ? '"iterationCount":2' : `"${field}":0`, entry);
+  const inline = await run(cwd, ...plan, '--audit-summary', json, '--json');
+  expect({ code: inline.code, report: parseLine(inline.stdout) }).toStrictEqual({
+    code: 2,
+    report: {
+      ok: false, command: null,
+      error: { code: 'USAGE', message: expect.stringContaining(pointer), details: {} },
+    },
+  });
+  await writeFile(join(cwd, 'audit.json'), json);
+  const fromFile = await run(cwd, ...plan, '--audit-summary=audit.json', '--json');
+  expect({ code: fromFile.code, report: parseLine(fromFile.stdout) }).toStrictEqual({
+    code: 2,
+    report: {
+      ok: false, command: null,
+      error: { code: 'USAGE', message: expect.stringContaining(pointer), details: {} },
+    },
+  });
+});
+
+test('accepts exact integer representations in --audit-summary', async () => {
+  const cwd = await workspace();
+  const { data } = await review(cwd, 0, ...plan);
+  const exact = `{"role":"redteam-auditor","iterationCount":2e0,"inputHashes":${JSON.stringify(data.inputHashes)},"unresolvedFindings":{"P0":0.0,"P1":0,"minor":1e1}}`;
+  const inline = await review(cwd, 0, ...plan, '--audit-summary', exact);
+  expect(inline.data.audit).toStrictEqual({
+    role: 'redteam-auditor', iterationCount: 2, inputHashes: data.inputHashes,
+    unresolvedFindings: { P0: 0, P1: 0, minor: 10 },
+  });
+});

@@ -554,7 +554,7 @@ export async function isSameEntry(one: string, other: string) {
   return !!id && id === await entryIdentity(other);
 }
 
-export type TrackedName = { path: string; directory: boolean };
+export type TrackedName = { path: string; directory: boolean; unmerged?: boolean };
 
 type CodeEntry = {
   name: string;
@@ -654,6 +654,8 @@ export async function readCodeFiles(
         const lower = name.toLowerCase();
         if (outsideCodeScope(lower + '/') && await isSameEntry(join(root, lower), absolute)) continue;
       }
+      // インデックスで競合中のファイルが、作業ツリーでは監視対象の親になっている。
+      if (indexed?.unmerged && kind === 'directory') return;
       const recorded = indexed?.directory === (kind === 'directory');
       const path = recorded ? indexed.path : addition;
       if (!recorded) {

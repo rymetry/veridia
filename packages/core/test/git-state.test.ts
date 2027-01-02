@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { git, gitEnvironment, openAs, readStandardNames, repositoryWith, stateOf } from './git.ts';
 import { emptyWorkspace, put, workspaceWith } from './workspace.ts';
 
@@ -139,7 +140,11 @@ test('only the standard names of the workspace are read from what Git records', 
   // Windows の Git は、これを外さないと、改行のある名前を記録しない。
   git(root, 'config', 'core.protectNTFS', 'false');
   const command = ['update-index', '-z', '--index-info'];
-  execFileSync('git', command, { cwd: root, input: entries.join('') });
+  const externalIndex = join(await emptyWorkspace(), 'index');
+  vi.stubEnv('GIT_INDEX_FILE', externalIndex);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  execFileSync('git', command, { cwd: root, env: gitEnvironment(), input: entries.join('') });
+  expect(existsSync(externalIndex)).toBe(false);
   await put(root, { 'a/b/README.md': '' });
   const readRecorded = async () => (await stateOf(join(root, 'a/b')))?.recorded;
   const own = ['.gitignore', ...long.map((path) => path.slice('a/b/'.length)), 'qa/line\nbreak']

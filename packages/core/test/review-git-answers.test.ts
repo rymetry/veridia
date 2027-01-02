@@ -46,6 +46,7 @@ const answers: Record<string, Answer> = {
   'hash-object': [0, blob + '\n'],
   ':(top,glob)**/.gitattributes': [0, ''],
   '--stage': [0, 'H 100644 ' + id + ' 0\t' + path + '\0'],
+  '--eol': [0, 'i/lf    w/crlf  attr/                 \t' + path + '\0'],
   'ls-files': [0, '0 lf \t' + path + '\0'],
 };
 
@@ -95,6 +96,7 @@ test('requests literal read-only Git operations and converts SHA-256 content wit
     'ls-files', '--full-name', '-z', '--', ':(top,glob)**/.gitattributes',
   ]);
   expect(commands.flat()).not.toContain('--attr-source=HEAD');
+  expect(commands.flat()).not.toContain('--eol');
   expect(commands.find(args => args.includes('ls-tree'))).toContain('--full-tree');
   expect(commands.find(args => args.includes('--get-regexp'))).toEqual(expect.arrayContaining([
     '--name-only', '--get-regexp', '^filter\\.unset\\.',
@@ -167,14 +169,15 @@ test.each<Record<string, Answer>>([
   });
 });
 
-test.each<[string, Answer]>([
-  [':(top,glob)**/.gitattributes', [128, '']],
-  ['check-attr', [128, '']], ['config', [128, '']], ['hash-object', [128, blob]],
-  ['hash-object', [0, id]], ['ls-files', [128, '']], ['core.ignorecase', [128, '']],
-  ['core.precomposeunicode', [128, '']],
-])('denies approval if %s with %j cannot establish the stored bytes', async (name, answer) => {
+test.each<[string, Answer, 'code_unavailable' | 'paths_unknown']>([
+  [':(top,glob)**/.gitattributes', [128, ''], 'code_unavailable'],
+  ['check-attr', [128, ''], 'code_unavailable'], ['config', [128, ''], 'code_unavailable'],
+  ['hash-object', [128, blob], 'code_unavailable'], ['hash-object', [0, id], 'code_unavailable'],
+  ['ls-files', [128, ''], 'code_unavailable'],
+  ['core.ignorecase', [128, ''], 'paths_unknown'], ['core.precomposeunicode', [128, ''], 'paths_unknown'],
+])('denies approval if %s with %j cannot establish the stored bytes', async (name, answer, reason) => {
   const { result, commands } = await probe({ [name]: answer });
-  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result.watch).toStrictEqual({ ok: false, reason });
   expect(result).not.toHaveProperty('reviewHash');
   if (name === 'check-attr' || name === 'config') expect(commands.flat()).not.toContain('hash-object');
 });
@@ -250,6 +253,8 @@ test('uses one verified attribute source for conversion and the line-ending look
   const checkedOut = { [path]: source, '.gitattributes': '' };
   const { commands, result } = await probe(sparse, false, checkedOut);
   expect(result.reviewHash).toBeDefined();
+  const eolPaths = ['--', ':(top,literal)' + path, ':(top,literal).gitattributes', ':(top,literal)src/.gitattributes'];
+  expect(commands.filter(args => args.includes('--eol')).map(args => args.slice(-4))).toStrictEqual([eolPaths, eolPaths]);
   const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
   expect(conversions.map(args => args.slice(5))).toStrictEqual([
     ['check-attr', '-z', '--all', '--', path],
@@ -263,26 +268,41 @@ test('uses one verified attribute source for conversion and the line-ending look
   const failure = await probe({ ...sparse, 'pinned-check-attr': [128, answers['check-attr']![1]] });
   expect(failure.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
   expect(failure.commands.flat()).not.toContain('hash-object');
+
+  const eolCases: Record<string, Answer>[] = [
+    { 'pinned---eol': [0, 'i/lf    w/crlf  attr/-text            \t' + path + '\0'] },
+    { 'pinned---eol': [128, ''] },
+    { '--eol': [0, 'i/lf    w/crlf  attr/                 \t' + path] },
+    { '--eol': [0, ''] },
+    { '--eol': [0, ('i/lf    w/crlf  attr/                 \t' + path + '\0').repeat(2)] },
+    { '--eol': [0, 'i/lf    w/crlf  missing               \t' + path + '\0'] },
+    { '--eol': [0, 'unexpected ' + answers['--eol']![1]] },
+  ];
+  for (const broken of eolCases) {
+    const refused = await probe({ ...sparse, ...broken }, false, checkedOut);
+    expect(refused.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(refused.commands.flat()).not.toContain('hash-object');
+  }
 });
 
-test.each<[string, Record<string, Answer>]>([
-  ['attribute warning', { 'check-attr': [0, '', 'warning'] }],
+test.each<[string, Record<string, Answer>, 'code_unavailable' | 'paths_unknown']>([
+  ['attribute warning', { 'check-attr': [0, '', 'warning'] }, 'code_unavailable'],
   ['different attributes', {
     ':(top,glob)**/.gitattributes': [0, '.gitattributes\0src/.gitattributes\0'],
     'pinned-check-attr': [0, ''],
-  }],
-  ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }],
-  ['index failure', { '--stage': [128, ''] }],
+  }, 'code_unavailable'],
+  ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }, 'paths_unknown'],
+  ['index failure', { '--stage': [128, ''] }, 'paths_unknown'],
   ['submodule above the workspace', {
     HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'], 'core.ignorecase': [0, 'true\n'],
     '--stage': [0, 'H 160000 ' + id + ' 0\tapp\0'],
-  }],
-  ['missing mode', { '--stage': [0, 'H\t' + path + '\0'] }],
-  ['missing tag', { '--stage': [0, ' 100644 ' + id + ' 0\t' + path + '\0'] }],
-  ['missing path', { '--stage': [0, 'H 100644 ' + id + ' 0\t\0'] }],
-])('refuses %s before conversion', async (_, changes) => {
+  }, 'paths_unknown'],
+  ['missing mode', { '--stage': [0, 'H\t' + path + '\0'] }, 'paths_unknown'],
+  ['missing tag', { '--stage': [0, ' 100644 ' + id + ' 0\t' + path + '\0'] }, 'paths_unknown'],
+  ['missing path', { '--stage': [0, 'H 100644 ' + id + ' 0\t\0'] }, 'paths_unknown'],
+])('refuses %s before conversion', async (_, changes, reason) => {
   const { result, commands } = await probe(changes);
-  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result.watch).toStrictEqual({ ok: false, reason });
   expect(result).not.toHaveProperty('reviewHash');
   expect(commands.flat()).not.toContain('hash-object');
 });
@@ -323,11 +343,17 @@ test('includes an ordinary untracked addition under the canonical tracked direct
 test('checks sparse files only in the requested scope and never uses a QA entry as code', async () => {
   const hidden = ['qa/decisions/GATE12-absent.yaml', 'qa/features/old.yaml', 'qa/project.yaml', 'qa/generated/a.yaml',
     'qa/defects/BUG-hidden.yaml', 'qa/features-old/example.yaml', 'other/sub.ts', '.veridia/cache.sqlite'];
-  const sparse = hidden.map(name => 'S 100644 ' + id + ' 0\t' + name + '\0').join('');
-  const { result } = await probe({ '--stage': [0, sparse + answers['--stage']![1]] });
-  expect(result.diagnostics.map(({ path }) => path)).toStrictEqual(hidden.slice(0, 2));
-  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
-  expect(result).not.toHaveProperty('reviewHash');
+  const sparse = (items: readonly string[]) => items.map(name => 'S 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const withDecision = await probe({ '--stage': [0, sparse(hidden) + answers['--stage']![1]] });
+  expect(withDecision.result.diagnostics.map(({ path }) => path)).toStrictEqual(hidden.slice(0, 2));
+  expect(withDecision.result.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(withDecision.input.snapshot?.watch.files).toBe('unavailable');
+  expect(withDecision.commands.flat()).not.toContain('hash-object');
+  expect(withDecision.result).not.toHaveProperty('reviewHash');
+  const withoutDecision = await probe({ '--stage': [0, sparse(hidden.slice(1)) + answers['--stage']![1]] });
+  expect(withoutDecision.result.diagnostics.map(({ path }) => path)).toStrictEqual(hidden.slice(1, 2));
+  expect(withoutDecision.result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(withoutDecision.result).not.toHaveProperty('reviewHash');
 });
 
 const otherRepository = '別の Git リポジトリにある正本は確認できません';
@@ -437,8 +463,17 @@ test('distinguishes a missing file from a gitlink at a directory prefix', async 
   const conflict = await probe({ '--stage': [0, 'M 100644 ' + id + ' 3\tsrc\0'] }, false, {});
   expect(conflict.result.watch).toMatchObject({ ok: true, matches: [] });
   expect(conflict.result.reviewHash).toBeDefined();
+  const regular = await probe({ '--stage': [0, 'M 100644 ' + id + ' 3\tsrc\0'] }, false, { src: 'file' });
+  expect(regular.result.watch).toMatchObject({ ok: true, matches: [] });
+  expect(regular.result.reviewHash).toBeDefined();
   const link = await probe(record('160000'), false, {});
   expect(link.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+});
+
+test('keeps conflicts on a hidden sibling outside the watched glob', async () => {
+  const sibling = await probe({ '--stage': [0, answers['--stage']![1] + 'M 100644 ' + id + ' 3\tsrc/.notes\0'] });
+  expect(sibling.result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(sibling.result.reviewHash).toBeDefined();
 });
 
 test.each(['src', 'Src'])('rejects ambiguous tracked prefixes with %s first', async first => {

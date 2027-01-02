@@ -146,7 +146,8 @@ export async function readReviewInput(
     }
   }
 
-  diagnostics.push(...reviewReferences(docs, featureId));
+  const { diagnostics: references, duplicateDecisionIds } = reviewReferences(docs, featureId);
+  diagnostics.push(...references);
   if (diagnostics.some(d => d.code === 'duplicate_id' && d.pointer === '/featureId')) feature = undefined;
   if (!feature && !diagnostics.length) {
     const orphan = docs.find(d => d.ownerFeatureId === featureId);
@@ -156,7 +157,7 @@ export async function readReviewInput(
   }
   const request = { gate, featureId, diagnostics };
   if (!project || !feature) return { ...request, snapshot: undefined, questions };
-  const sources = { project, feature, questions, incompleteness, charters, decisions, draftReferences, unparsed };
+  const sources = { project, feature, questions, incompleteness, charters, decisions, duplicateDecisionIds, draftReferences, unparsed };
   if (designUnread) {
     return { ...request, snapshot: undefined, partial: { ...sources, watch: { environment: { kind: 'unknown' }, files: 'unavailable' } } };
   }

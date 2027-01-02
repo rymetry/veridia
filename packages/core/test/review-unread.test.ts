@@ -487,3 +487,92 @@ test('does not hide a known duplicate decision when another decision is unread',
     validity: 'stale', issues: [{ code: 'duplicate_id', id: first.id }],
   });
 });
+
+test('marks the current watch scope paths_unknown when decisions are sparse-omitted or malformed', async () => {
+  // 1. Git: 監視範囲を縮小した後に決裁を未展開化すると、旧監視範囲を確定せず paths_unknown にする。
+  const cwd = await emptyWorkspace();
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ...gitEnvironment(join(cwd, '.git')), GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
+  const withWatch = (watchPaths: readonly string[]) => JSON.stringify({ ...JSON.parse(featureText), watchPaths });
+  await put(cwd, {
+    'qa/project.yaml': JSON.stringify(project),
+    [featurePath]: withWatch(['src/*.ts']),
+    'src/a.ts': 'a\n',
+    'src/b.ts': 'b\n',
+  });
+  git(cwd, 'init', '-q');
+  git(cwd, 'config', 'core.autocrlf', 'false');
+  git(cwd, 'add', '--all');
+  git(cwd, 'commit', '-qm', 'initial');
+  const read = (gate: GateKind = 'gate1+2') =>
+    openArtifactReader(cwd).then(reader => readReviewInput(reader, { cwd, env, gate, featureId: plan.featureId }));
+  const prior = approval((await read()).snapshot!, 'gate1+2', 1);
+  await put(cwd, {
+    ['qa/decisions/' + prior.id + '.yaml']: JSON.stringify(prior),
+    [featurePath]: withWatch(['src/a.ts']),
+  });
+  git(cwd, 'add', '--all');
+  git(cwd, 'commit', '-qm', 'narrow');
+
+  git(cwd, 'sparse-checkout', 'set', '--no-cone', '/*', '!/qa/decisions/');
+  const omitted = calculateReview(await read(), now);
+  expect(omitted.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(omitted.issues).toContainEqual({ code: 'paths_unknown' });
+  expect(omitted).not.toHaveProperty('reviewHash');
+
+  git(cwd, 'sparse-checkout', 'disable');
+  const restored = calculateReview(await read(), now);
+  expect(restored.watch).toMatchObject({
+    ok: true,
+    baseline: { previousPaths: ['src/*.ts'], currentPaths: ['src/a.ts'] },
+    matches: ['src/a.ts', 'src/b.ts'],
+  });
+  expect(restored.reviewHash).toBeDefined();
+
+  // 2. 非 Git: 唯一の旧決裁が構文不正なら watch.ok: true を返さず paths_unknown にする。
+  const raw = await emptyWorkspace();
+  onTestFinished(() => rm(raw, { recursive: true, force: true }));
+  await put(raw, {
+    'qa/project.yaml': JSON.stringify(project),
+    [featurePath]: withWatch(['src/a.ts']),
+    'src/a.ts': 'a\n',
+    'qa/decisions/GATE12-1.yaml': 'schemaVersion: [\n',
+  });
+  const rawInput = await readReviewInput(await openArtifactReader(raw), {
+    cwd: raw, env: {}, gate: 'gate1+2', featureId: plan.featureId,
+  });
+  const rawResult = calculateReview(rawInput, now);
+  expect(rawResult.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(rawResult.issues).toContainEqual({ code: 'paths_unknown' });
+  expect(rawResult).not.toHaveProperty('reviewHash');
+});
+
+test('keeps independent comparison for a known previous approval while marking current watch paths_unknown', async () => {
+  const { cwd, inspect } = await workspace({}, false);
+  await put(cwd, { [rejectionPath]: draft.slice(0, -1) });
+  const matched = await inspect('gate2');
+  expect(matched.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(matched.previous?.gate2).toMatchObject({
+    validity: 'unverified', monitoring: { comparison: 'match', definition: 'unchanged' }, issues: [],
+  });
+  await put(cwd, { 'src/order.ts': 'changed()' });
+  const drifted = await inspect('gate2');
+  expect(drifted.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+  expect(drifted.previous?.gate2).toMatchObject({
+    validity: 'unverified', monitoring: { comparison: 'drift', definition: 'unchanged' },
+    issues: [{ code: 'baseline_changed' }],
+  });
+
+  // 純粋計算でも未読決裁があれば Git / 非 Git ともに paths_unknown、別機能の未読決裁は無視する。
+  const gitSnapshot: GateSnapshot = {
+    ...snapshot,
+    watch: { ...snapshot.watch, environment: { kind: 'git', source: 'HEAD', previousPaths: ['src/order.ts'] } },
+  };
+  for (const input of [snapshot, gitSnapshot]) {
+    const blocked = review(input, 'gate1+2', [missing('qa/decisions', 'decisions')]);
+    expect(blocked.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
+    expect(blocked.issues).toContainEqual({ code: 'paths_unknown' });
+    const foreign = review(input, 'gate1+2', [{ ...missing('qa/decisions/GATE1-9.yaml', 'decisions'), ownerFeatureId: 'FEAT-other' }]);
+    expect(foreign.watch).toMatchObject({ ok: true });
+  }
+});

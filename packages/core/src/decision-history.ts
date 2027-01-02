@@ -62,8 +62,11 @@ export function policyMatches(record: DecisionRecord, plan: FeaturePlan) {
     canonicalJson([plan.formalTargets ?? [], plan.policyReview]);
 }
 
-function decisionIndex(records: readonly DecisionRecord[], featureId: string) {
+function decisionIndex(
+  records: readonly DecisionRecord[], featureId: string, duplicateDecisionIds?: readonly string[],
+) {
   const index = new Map<string, DecisionRecord | null>();
+  duplicateDecisionIds?.forEach(id => index.set(normalizeId(id), null));
   for (const record of records) {
     const key = normalizeId(record.id);
     index.set(key, index.has(key) ? null : record);
@@ -204,7 +207,7 @@ export function decisionHistory(
   records: readonly DecisionRecord[], input: FeatureInputs & { readonly bytes?: Uint8Array }, sources?: GateInputs,
 ) {
   const { featureId } = input.plan;
-  const { index, resolvePlan } = decisionIndex(records, featureId);
+  const { index, resolvePlan } = decisionIndex(records, featureId, sources?.duplicateDecisionIds);
   const categoriesWithUnknownOwners = new Set(sources?.unparsed?.filter(item => !item.ownerFeatureId).map(item => item.category));
   const { references, duplicates: artifactDuplicates, foreignSessions } =
     decisionReferenceChecker(input, sources?.draftReferences, categoriesWithUnknownOwners);

@@ -290,7 +290,7 @@ function collectDefinitions(
     );
   }
 
-  return { byExact, targetsScope, diagnostics };
+  return { byExact, targetsScope, diagnostics, duplicates };
 }
 
 function judgeCrossReferences(
@@ -372,7 +372,7 @@ export function reviewReferences(docs: readonly FileFacts[], scope: string) {
   const included = new Set(docs.filter(d => d.category === 'project' || d.ownerFeatureId === scope).map(d => d.path));
   // スキーマ未確定でも、機能 ID が読めれば他機能の作成途中の文書を区別できる。
   const declaredFeatureIds = new Set(docs.filter(d => d.category === 'features').map(d => d.ownerFeatureId).filter(Boolean));
-  const { diagnostics, byExact, targetsScope } = collectDefinitions(docs, scope, included);
+  const { diagnostics, byExact, targetsScope, duplicates } = collectDefinitions(docs, scope, included);
   for (const doc of docs) {
     if (included.has(doc.path)) continue;
     const pointers = inboundDiagnosticPointers(doc, targetsScope);
@@ -384,7 +384,9 @@ export function reviewReferences(docs: readonly FileFacts[], scope: string) {
       if (pointers.has(problem.pointer)) diagnostics.push(problem);
     }
   }
-  return diagnostics;
+  // スキーマ検証で決裁本体が脱落しても、読み取れた ID の衝突は履歴の判定に残す。
+  const duplicateDecisionIds = duplicates.filter(d => d.kind.startsWith('decision')).map(d => d.id);
+  return { diagnostics, duplicateDecisionIds };
 }
 
 export function checkScope(scope: string | undefined): string | null {

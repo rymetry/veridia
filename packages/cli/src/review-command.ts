@@ -7,7 +7,7 @@ import { readJsonInput } from './json-input.ts';
 async function readAudit(context: CliContext, source: string | undefined) {
   if (source === undefined) return;
   const input = source.trimStart().startsWith('{') ? { inline: source } : { file: source };
-  const parsed = parseDecisionAudit(await readJsonInput(context, input));
+  const parsed = parseDecisionAudit(await readJsonInput(context, input, { strictInteger: true }));
   if (!parsed.ok) {
     const problems = parsed.problems.map(({ pointer, message }) => `${pointer} ${message}`).join('、');
     throw new OperationError('USAGE', `--audit-summary が不正です。${sanitizeTextField(problems)}`);

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, link, lstat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -172,3 +173,56 @@ test.each([['SRC', 'src'], ['src', 'SRC']])(
     issued(await review(), ['Src/a.ts']);
   },
 );
+
+test('refuses file-vs-directory collisions across case-variant parents with ignore or rename', async () => {
+  const { cwd, git, commit, review } = await repository({
+    [featurePath]: feature('src/*.ts'), 'src/a.ts': 'export const a = 1;\n',
+  }, 'app', { 'core.ignorecase': 'true' });
+  commit();
+  await put(cwd, { '.gitignore': '/src/\n' });
+  const oid = git('rev-parse', 'HEAD:app/src/a.ts').toString().trim();
+  // App/src/a.ts (ディレクトリ src) と app/src (ファイル src) が並存する状態を作る。
+  git('update-index', '--force-remove', 'app/src/a.ts');
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'App/src/a.ts'].join());
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'app/src'].join());
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  // .gitignore なし＋ディレクトリ改名でも脱落させずに拒否する。
+  await put(cwd, { '.gitignore': '' });
+  await move(cwd, 'src', 'Src');
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  // 逆方向: App/src (ファイル) と app/src/other.md (ディレクトリ) でも拒否する。
+  await move(cwd, 'Src', 'src');
+  git('update-index', '--force-remove', 'App/src/a.ts');
+  git('update-index', '--force-remove', 'app/src');
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'App/src'].join());
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'app/src/other.md'].join());
+  await put(cwd, { [featurePath]: feature('src') });
+  refused(await review('gate1+2'), 'code_unavailable');
+  await put(cwd, { [featurePath]: feature('src/*.ts') });
+  refused(await review('gate1+2'), 'code_unavailable');
+
+  // 監視範囲外の衝突は拒否しない。
+  git('update-index', '--force-remove', 'App/src');
+  git('update-index', '--force-remove', 'app/src/other.md');
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'app/src/a.ts'].join());
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'App/docs/a.md'].join());
+  git('update-index', '--add', '--cacheinfo', ['100644', oid, 'app/docs'].join());
+  issued(await review('gate1+2'), ['src/a.ts']);
+});
+
+test.each([
+  ['src', 'src/other.md'], ['src/other.md', 'src'], ['src', 'src'],
+])('refuses a conflict between %s and %s when the worktree has a watched directory', async (ours, theirs) => {
+  const { root, env, git, commit, review } = await repository({
+    [featurePath]: feature('src/*.ts'), 'src/a.ts': 'a\n',
+  });
+  commit();
+  const oid = git('rev-parse', 'HEAD:src/a.ts').toString().trim();
+  git('update-index', '--force-remove', 'src/a.ts');
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: root, env, input: `100644 ${oid} 2\t${ours}\n100644 ${oid} 3\t${theirs}\n`,
+  });
+  refused(await review('gate1+2'), 'code_unavailable');
+});

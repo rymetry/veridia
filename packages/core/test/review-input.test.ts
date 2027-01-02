@@ -276,9 +276,11 @@ test.each([
   ['GATE1-1', 'qa/decisions/GATE1-dup.yaml', { ...approved, feature: 'FEAT-other', decidedBy: '' }],
   ['EXIT-A', 'qa/project.yaml', { ...project, exitCriteria: [...project.exitCriteria, { ...project.exitCriteria[0], id: 'EXIT-A' }] }],
 ] as const)('detects a duplicate %s before schema validation discards it', async (id, path, raw) => {
-  const { review } = await setup({
+  const { cwd, review } = await setup({
     ...base, [approvedPath]: JSON.stringify(approved), [waiverPath]: JSON.stringify(waiver), [path]: JSON.stringify(raw),
   });
+  const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1', featureId: plan.featureId });
+  expect(input.snapshot?.duplicateDecisionIds).toStrictEqual(id === approved.id ? [id] : []);
   for (const gate of ['gate1', 'gate1+2'] as const) {
     const result = await review(gate);
     expect(result.diagnostics).toContainEqual(expect.objectContaining({
@@ -439,7 +441,7 @@ test('a feature with no ID cannot own a question with no feature', async () => {
     [questionPath]: JSON.stringify({ ...question, feature: undefined }),
   });
   const { files } = await scanSources(await openArtifactReader(cwd), 'review');
-  expect(reviewReferences(files.map(extractFile), plan.featureId)).toContainEqual(
+  expect(reviewReferences(files.map(extractFile), plan.featureId).diagnostics).toContainEqual(
     expect.objectContaining({ path: questionPath, pointer: '/feature' }),
   );
 });
@@ -703,4 +705,82 @@ test('keeps retired defeaters separate from active draft identities', async () =
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1', featureId: plan.featureId });
   expect(input.snapshot?.draftReferences).toStrictEqual([]);
   expect(input.snapshot?.feature.plan.retired?.defeaters).toStrictEqual(['DEF-past']);
+});
+
+test('invalidates duplicate decisions from another feature even when the duplicate fails schema validation', async () => {
+  const other = featureText.replace('FEAT-order', 'FEAT-other').replace('REQ-a', 'REQ-b');
+  const foreignPath = 'qa/decisions/GATE1-other.yaml';
+  const seed = await setup({ ...base, [otherFeature]: other, 'src/order.ts': 'register()' });
+  const readSeed = async (gate: ReviewRequest['gate']) =>
+    readReviewInput(await openArtifactReader(seed.cwd), { cwd: seed.cwd, env: {}, gate, featureId: plan.featureId });
+  const gate1 = { ...approval((await readSeed('gate1')).snapshot!, 'gate1', 1), id: 'GATE1-first' };
+  await put(seed.cwd, { 'qa/decisions/GATE1-1.yaml': JSON.stringify(gate1) });
+  const gate2 = approval((await readSeed('gate2')).snapshot!, 'gate2', 2);
+  const baseDecisions = {
+    ...base,
+    [otherFeature]: other,
+    'src/order.ts': 'register()',
+    'qa/decisions/GATE1-1.yaml': JSON.stringify(gate1),
+    'qa/decisions/GATE2-2.yaml': JSON.stringify(gate2),
+  };
+
+  // 1. 無関係な別機能の不正決裁は対象の判定に影響しない。
+  const unrelated = await setup({
+    ...baseDecisions,
+    [foreignPath]: JSON.stringify({ ...decision('gate1', 9), feature: 'FEAT-other', outcome: 'rejected', decidedBy: '' }),
+  });
+  const ok = await unrelated.review('gate2');
+  expect(ok.diagnostics).toStrictEqual([]);
+  expect(ok.previous).toMatchObject({ gate1: { validity: 'valid', issues: [] }, gate2: { validity: 'valid', issues: [] } });
+  expect(ok.comparison?.inputs).toBe('match');
+  expect(ok.prerequisiteDecisionId).toBe(gate1.id);
+  expect(ok.reviewHash).toBeDefined();
+
+  // 2. 別機能のスキーマ不正な重複決裁（大小文字違い含む）は正常な重複と同様に valid / match / 前提 ID を残さない。
+  const results = [];
+  for (const variant of [
+    { ...decision('gate1', 1), id: gate1.id, feature: 'FEAT-other', outcome: 'rejected', decidedBy: '' },
+    { ...decision('gate1', 1), id: 'GATE1-FIRST', feature: 'FEAT-other', outcome: 'rejected', decidedBy: '' },
+    { ...decision('gate1', 1), id: gate1.id, feature: 'FEAT-other', outcome: 'rejected', decidedBy: '責任者' },
+  ]) {
+    const dup = await setup({ ...baseDecisions, [foreignPath]: JSON.stringify(variant) });
+    const result = await dup.review('gate2');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'duplicate_id' }));
+    expect(result.previous?.gate1).toMatchObject({
+      validity: 'stale', issues: [{ code: 'duplicate_id', id: gate1.id }, { code: 'policy_review_required', id: gate1.id }],
+    });
+    expect(result.previous?.gate2).toMatchObject({
+      validity: 'stale',
+      issues: [
+        { code: 'duplicate_id', id: gate1.id },
+        { code: 'prerequisite_changed' },
+      ],
+    });
+    expect(result.comparison?.inputs).toBe('unavailable');
+    expect(result.prerequisiteDecisionId).toBeUndefined();
+    expect(result.issues).toEqual(expect.arrayContaining([
+      { code: 'duplicate_id', id: gate1.id }, { code: 'gate1_required' },
+    ]));
+    expect(result).not.toHaveProperty('reviewHash');
+    results.push({
+      previous: result.previous, comparison: result.comparison,
+      prerequisiteDecisionId: result.prerequisiteDecisionId, issues: result.issues,
+    });
+  }
+  expect(results[0]).toStrictEqual(results[2]);
+  expect(results[1]).toStrictEqual(results[2]);
+
+  // 3. 別機能の不正決裁でも対象への不正参照があれば診断が出て発行が止まる。
+  const badRef = await setup({
+    ...baseDecisions,
+    [foreignPath]: JSON.stringify({
+      ...decision('gate1', 9), feature: 'FEAT-other', decidedBy: '',
+      policyReview: { ...downgrade, previousDecisionId: gate1.id },
+    }),
+  });
+  const blocked = await badRef.review('gate2');
+  expect(blocked.diagnostics).toContainEqual(expect.objectContaining({
+    code: 'foreign_reference', path: foreignPath, pointer: '/policyReview/previousDecisionId',
+  }));
+  expect(blocked).not.toHaveProperty('reviewHash');
 });

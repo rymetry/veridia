@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm, rmdir, symlink } from 'node:fs/promises';
+import { lstat, rm, rmdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import * as fileOps from '../src/file-ops.ts';
@@ -253,6 +252,17 @@ test('does not restore an approval when a submodule of decisions leaves no direc
 test.each(['directory', 'file'])('refuses sources below an independent .git %s inside and outside Git', async kind => {
   const { home, root, git, commit, review } = await repository({ ...code, '.gitignore': '/qa/\n' });
   commit();
+  const external = join(home, 'external');
+  await put(external, { 'keep.txt': 'keep\n' });
+  git('init', '-q', '--template=', external);
+  git('-C', external, 'add', '--all');
+  git('-C', external, 'commit', '-qm', 'keep');
+  const head = git('-C', external, 'rev-parse', 'HEAD').toString().trim();
+  vi.stubEnv('GIT_DIR', join(external, '.git'));
+  vi.stubEnv('GIT_WORK_TREE', external);
+  vi.stubEnv('GIT_COMMON_DIR', join(external, '.git'));
+  vi.stubEnv('GIT_INDEX_FILE', join(external, '.git/index'));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
   for (const outer of ['git', 'raw']) {
     if (outer === 'raw') await rm(join(root, '.git'), { recursive: true, maxRetries: 10, retryDelay: 100 });
     for (const [path, planned, designed] of [
@@ -260,7 +270,7 @@ test.each(['directory', 'file'])('refuses sources below an independent .git %s i
     ] as const) {
       const inner = join(root, path);
       const storage = join(home, outer + path.replace('/', '-'));
-      execFileSync('git', ['init', '-q', '--template=', ...(kind === 'file' ? ['--separate-git-dir=' + storage] : []), inner], { env: process.env });
+      git('init', '-q', '--template=', ...(kind === 'file' ? ['--separate-git-dir=' + storage] : []), inner);
       for (const [gate, blocked] of [['gate1', planned], ['gate1+2', designed]] as const) {
         const result = await review(gate);
         expect.soft(result.diagnostics, [outer, path, gate].join()).toStrictEqual(blocked ? [separate(path)] : []);
@@ -270,6 +280,9 @@ test.each(['directory', 'file'])('refuses sources below an independent .git %s i
     }
   }
   expect(() => git('status')).toThrow();
+  expect((await lstat(join(external, '.git'))).isDirectory()).toBe(true);
+  expect(git('-C', external, 'rev-parse', 'HEAD').toString().trim()).toBe(head);
+  expect(git('-C', external, 'status', '--porcelain').toString()).toBe('');
 });
 
 test('accepts a workspace that is itself a linked worktree or an expanded submodule', async () => {
@@ -512,4 +525,54 @@ test('diagnoses a source directory whose Git boundary cannot be inspected', asyn
   const result = await review('gate1');
   expect(result.diagnostics).toStrictEqual([unknown]);
   expect(result).not.toHaveProperty('reviewHash');
+});
+
+test('does not let a regular file mask a deep sparse-omitted decision, question or project entry', async () => {
+  const { cwd, git, commit, read, review } = await repository(code);
+  const record = approval((await read('gate1')).snapshot!, 'gate1', 1);
+  const rejected = JSON.stringify({ ...decision('gate1', 3), outcome: 'rejected' });
+
+  // 1. 深い未展開の拒否決裁を手前の承認ファイルで打ち消せない。
+  await put(cwd, { 'qa/decisions/GATE1-1.yaml/GATE1-3.yaml': rejected });
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/*', '!/qa/decisions/GATE1-1.yaml/');
+  await put(cwd, { 'qa/decisions/GATE1-1.yaml': JSON.stringify(record) });
+  const maskedDecision = await review('gate1');
+  expect(maskedDecision.diagnostics).toStrictEqual([unexpanded('qa/decisions/GATE1-1.yaml')]);
+  expect(maskedDecision).toMatchObject({
+    previous: { gate1: { validity: 'unverified', issues: [] } },
+    comparison: { inputs: 'unavailable' },
+  });
+  expect(maskedDecision).not.toHaveProperty('reviewHash');
+
+  // 通常の浅いファイルが skip-worktree でも展開済みなら未展開扱いにしない。
+  git('sparse-checkout', 'disable');
+  git('rm', '-rq', '--', 'qa/decisions/GATE1-1.yaml');
+  await put(cwd, { 'qa/decisions/GATE1-1.yaml': JSON.stringify(record) });
+  commit();
+  git('update-index', '--skip-worktree', '--', 'qa/decisions/GATE1-1.yaml');
+  issued(await review('gate1'));
+  git('update-index', '--no-skip-worktree', '--', 'qa/decisions/GATE1-1.yaml');
+
+  // 2. 深い未展開の未裁定質問を手前の回答済みファイルで打ち消せない。
+  await put(cwd, { 'qa/questions/Q-1.yaml/Q-open.yaml': openQuestion });
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/*', '!/qa/questions/Q-1.yaml/');
+  await put(cwd, { 'qa/questions/Q-1.yaml': JSON.stringify({ ...question, id: 'Q-1' }) });
+  const maskedQuestion = await review('gate1');
+  expect(maskedQuestion.diagnostics).toStrictEqual([unexpanded('qa/questions/Q-1.yaml')]);
+  expect(maskedQuestion).not.toHaveProperty('reviewHash');
+  git('sparse-checkout', 'disable');
+  git('rm', '-rq', '--', 'qa/questions/Q-1.yaml');
+
+  // 3. 深い未展開の qa/project.yaml/hidden.yaml を手前の qa/project.yaml で打ち消せない。
+  const projectText = JSON.stringify(JSON.parse(git('show', 'HEAD:qa/project.yaml').toString()));
+  git('rm', '-q', '--', 'qa/project.yaml');
+  await put(cwd, { 'qa/project.yaml/hidden.yaml': 'hidden: true\n' });
+  commit();
+  git('sparse-checkout', 'set', '--no-cone', '/*', '!/qa/project.yaml/');
+  await put(cwd, { 'qa/project.yaml': projectText });
+  const maskedProject = await review('gate1');
+  expect(maskedProject.diagnostics).toStrictEqual([unexpanded('qa/project.yaml')]);
+  expect(maskedProject).not.toHaveProperty('reviewHash');
 });

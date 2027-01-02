@@ -75,8 +75,8 @@ function unreadCategories(snapshot: GateSnapshot, gate: GateKind) {
   return new Set<Category | undefined>(unreadSources(snapshot, gate).map(({ category }) => category));
 }
 
-function decisionsUnread(snapshot: GateSnapshot) {
-  return unreadCategories(snapshot, 'gate1').has('decisions');
+export function decisionsUnread(snapshot: GateInputs) {
+  return unreadSources(snapshot, 'gate2').some(({ category }) => category === 'decisions');
 }
 
 function history(snapshot: GateSnapshot) {
@@ -323,7 +323,8 @@ export function reviewGate(
   const selected = selectSnapshotInputs(snapshot, gate);
   const review = assess(snapshot, gate, nowMs, prior, readAudit(audit, selected.inputHashes), selected);
   const { plan, design } = snapshot.feature;
-  const watch = gate === 'gate1' ? undefined : reviewWatch(snapshot.watch, plan.watchPaths, prior.watch, snapshot.pathOf);
+  const watchHistory = decisionsUnread(snapshot) ? 'unrecoverable' : prior.watch;
+  const watch = gate === 'gate1' ? undefined : reviewWatch(snapshot.watch, plan.watchPaths, watchHistory, snapshot.pathOf);
   if (watch && !watch.ok) review.issues.push({ code: watch.reason });
   const prerequisiteDecisionId = gate === 'gate2'
     ? prerequisite(latest(snapshot, nowMs, gate1, 'gate1'))?.id : undefined;

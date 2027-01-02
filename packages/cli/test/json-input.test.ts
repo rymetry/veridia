@@ -123,3 +123,19 @@ test('a later text chunk cannot replace a byte decoding error with a JSON syntax
   const stdin = Readable.from([Buffer.from([0xff]), '{}']);
   await expect(readJsonInput({ cwd: '', stdin }, 'stdin')).rejects.toMatchObject(invalidBytes);
 });
+
+test('preserves standard JSON number parsing by default and rejects rounded non-integers only when strictInteger is enabled', async () => {
+  const cwd = await emptyWorkspace();
+  const text = '{"zero":1e-324,"two":2.00000000000000001,"big":9007199254740992,"ok":9007199254740991,"frac":0.5,"text":"1e-324"}';
+  await writeFile(join(cwd, 'nums.json'), text);
+  const context = { ...contextFor(cwd), stdin: Readable.from([text]) };
+  await expect(readJsonInput(context, { inline: text })).resolves.toStrictEqual({
+    zero: 0, two: 2, big: 9007199254740992, ok: 9007199254740991, frac: 0.5, text: '1e-324',
+  });
+  for (const source of [{ inline: text }, { file: 'nums.json' }, 'stdin'] satisfies JsonSource[]) {
+    const strict = await readJsonInput({ ...context, stdin: Readable.from([text]) }, source, { strictInteger: true });
+    expect(strict).toStrictEqual({
+      zero: Number.NaN, two: Number.NaN, big: Number.NaN, ok: 9007199254740991, frac: Number.NaN, text: '1e-324',
+    });
+  }
+});

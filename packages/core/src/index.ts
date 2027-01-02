@@ -83,3 +83,4 @@ export { GATE_ISSUE_CODES, type GateDecisionValidity, type GateIssueCode, type G
 export { extractFeatureIds, type FeatureDefinition, type FeatureIds, type FeatureInputs } from './requirement-lifecycle.ts';
 export { readReviewInput, type ReviewRequest } from './review-input.ts';
 export { calculateReview, type ReviewInput, type ReviewResult, type ReviewEvidence } from './review.ts';
+export { isExactSafeIntegerSource } from './yaml-parser.ts';

@@ -8,6 +8,21 @@ import { put } from './workspace.ts';
 const code = 'src/a.ts';
 
 test.each([
+  ['ident', 'iden=tset'],
+  ['a=xb c=z', 'a=x bc=z'],
+])('keeps Git attribute names and values distinct for %s and %s', async (recorded, current) => {
+  const { root, commit, review } = await repository({
+    [featurePath]: feature(code), [code]: 'data\n',
+    '.gitattributes': '*.ts ' + recorded + '\n', 'src/.gitattributes': '*.md text\n',
+  });
+  commit();
+  await rm(join(root, 'src/.gitattributes'));
+  issued(await review('gate1+2'), [code]);
+  await put(root, { '.gitattributes': '*.ts ' + current + '\n' });
+  refused(await review('gate1+2'), 'code_unavailable');
+});
+
+test.each([
   ['src', 'Src', 'filter=upper', 'V2\r\n'], ['src', 'Src', 'text', 'v2\n'], ['App', 'app', 'filter=upper', 'V2\r\n'],
 ])('compares attributes of the tracked name after renaming %s to %s (%s)', async (from, to, attribute, stored) => {
   const nested = from === 'App';
@@ -257,3 +272,74 @@ test.each([
   git('add', '--', code);
   expect(git('show', ':' + code).toString()).toBe('new\r\n');
 });
+
+test.each([
+  ['removed', 'text=unset', '-text', 'true'],
+  ['removed', '-text', 'text=unset', 'true'],
+  ['sparse', 'text=unset', '-text', 'true'],
+  ['sparse', '-text', 'text=unset', 'true'],
+  ['removed', 'text=set', 'text', 'false'],
+  ['removed', 'text', 'text=set', 'false'],
+  ['sparse', 'text=set', 'text', 'false'],
+  ['sparse', 'text', 'text=set', 'false'],
+] as const)(
+  'refuses %s ancestor attributes when HEAD %s differs from working tree %s (autocrlf=%s)',
+  async (omission, recorded, current, autocrlf) => {
+    const untracked = 'src/new.ts';
+    for (const target of [code, untracked]) {
+      const { root, git, commit, review } = await repository({
+        [featurePath]: feature(target),
+        [code]: 'old\n',
+        '.gitattributes': '*.ts ' + recorded + '\n',
+        'src/.gitattributes': '*.md text\n',
+      }, '.', { 'core.autocrlf': autocrlf });
+      commit();
+      await put(root, { '.gitattributes': '*.ts ' + current + '\n', [target]: 'new\r\n' });
+      if (omission === 'removed') await rm(join(root, 'src/.gitattributes'));
+      else git('sparse-checkout', 'set', '--no-cone', '/*', '!/src/.gitattributes');
+
+      refused(await review('gate1+2'), 'code_unavailable');
+
+      // 実 git add が保存する blob ID の差を確認する。
+      const blobFor = async (content: string) => {
+        await put(root, { [target]: content });
+        git('add', '--', target);
+        return git('rev-parse', ':' + target).toString().trim();
+      };
+      const sameBlob = current === 'text' || (autocrlf === 'true' && current !== '-text');
+      const lf = await blobFor('new\n');
+      const crlf = await blobFor('new\r\n');
+      expect(lf === crlf).toBe(sameBlob);
+    }
+  },
+);
+
+test.each([
+  ['removed', '-text', 'true'],
+  ['sparse', '-text', 'true'],
+  ['removed', 'text', 'false'],
+  ['sparse', 'text', 'false'],
+] as const)(
+  'matches real git add blob IDs when %s ancestor attributes agree on %s (autocrlf=%s)',
+  async (omission, attr, autocrlf) => {
+    const untracked = 'src/new.ts';
+    const { root, git, commit, review } = await repository({
+      [featurePath]: feature('src/*.ts'),
+      [code]: 'old\n',
+      '.gitattributes': '*.ts ' + attr + '\n',
+      'src/.gitattributes': '*.md text\n',
+    }, '.', { 'core.autocrlf': autocrlf });
+    commit();
+    if (omission === 'removed') await rm(join(root, 'src/.gitattributes'));
+    else git('sparse-checkout', 'set', '--no-cone', '/*', '!/src/.gitattributes');
+
+    for (const content of ['new\n', 'new\r\n']) {
+      await put(root, { [code]: content, [untracked]: content });
+      const result = await review('gate1+2');
+      git('add', '--', code, untracked);
+      const expected = { [code]: git('show', ':' + code), [untracked]: git('show', ':' + untracked) };
+      expectStored(result, ['src/*.ts'], expected);
+      git('reset', '-q', '--', untracked);
+    }
+  },
+);

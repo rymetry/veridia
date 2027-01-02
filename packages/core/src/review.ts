@@ -151,6 +151,7 @@ function presentPlan({ id, formalTargets, policyReview }: DecisionRecord) {
 function compareInputs(snapshot: GateSnapshot, gate: GateKind, inputHashes: GateReview['inputHashes'], previous: GateResult) {
   if (previous.validity === 'none') return 'none';
   if (previous.issues.some(issue => issue.code === 'decision_conflict')) return 'conflict';
+  if (previous.issues.some(issue => issue.code === 'duplicate_id')) return 'unavailable';
   return previous.decision && compareDecisionInputs(snapshot, gate, inputHashes, previous.decision) === 'match'
     ? 'match' : 'unavailable';
 }
