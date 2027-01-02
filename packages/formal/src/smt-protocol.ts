@@ -20,6 +20,8 @@ export function stepFrame(kind: SolverKind, marker: string, smt: string, reset: 
 }
 
 export const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
+export const MAX_QUERY_RLIMIT = 4_294_967_295;
+export const DEFAULT_QUERY_RLIMIT = 1_000_000;
 
 /** 先頭の `x.y.z`（先頭ゼロなし、直後は末尾または半角スペース）。この形でなければ `undefined`。 */
 export function releaseOf(version: string): string | undefined {
@@ -62,9 +64,24 @@ export function parseHandshake(text: string): string {
 const COMMAND_ARITY = new Map([
   ['declare-const', 2], ['declare-fun', 3], ['declare-sort', 2],
   ['declare-datatype', 2], ['declare-datatypes', 2],
-  ['define-sort', 3], ['define-fun', 4], ['define-fun-rec', 4], ['define-funs-rec', 2],
-  ['assert', 1], ['minimize', 1], ['maximize', 1],
+  ['define-sort', 3], ['define-fun', 4],
+  ['assert', 1],
 ]);
+
+/** 片方の命令だけで決まる式がどちらの側にもあるので、`unknown` のときだけ次を試す。 */
+const CHECK_ATTEMPTS = [
+  { suffix: 'check-smt', operation: 'check-sat-using smt' },
+  { suffix: 'check-sat', operation: 'check-sat' },
+] as const;
+
+export type QueryStepSuffix = (typeof CHECK_ATTEMPTS)[number]['suffix'] | 'value' | 'reason';
+
+export interface QueryStep {
+  readonly suffix: QueryStepSuffix;
+  readonly operation: string;
+  readonly reset: boolean;
+  readonly smt: string;
+}
 
 function validateAndCopyOutputs(script: string, outputs: readonly SmtExpectedOutput[]): SmtExpectedOutput[] {
   for (const command of parseSExprs(script)) {
@@ -87,24 +104,41 @@ function validateAndCopyOutputs(script: string, outputs: readonly SmtExpectedOut
 }
 
 export async function executeQuery(
-  { id, script, outputs: requested = [] }: SmtQuery,
-  step: (smt: string, reset: boolean, suffix: 'check' | 'value' | 'reason') => Promise<string>,
+  { id, script, rlimit, outputs: requested = [] }: SmtQuery,
+  step: (request: QueryStep) => Promise<string>,
 ): Promise<QueryAnswer> {
-  const outputs = validateAndCopyOutputs(script, requested);
-  const check = `(set-option :print-success false)\n(set-option :produce-models true)\n${script}\n(check-sat)`;
-  const status = parseSingle(await step(check, true, 'check'));
-  if (status === 'unsat') return { id, status };
-  if (status === 'unknown') {
-    const reply = await step('(get-info :reason-unknown)', false, 'reason');
-    const reason = pairValue(parseSingle(reply), ':reason-unknown');
-    if (Array.isArray(reason)) throw new ProtocolError('判定不能の理由が不正です。');
-    return { id, status: 'solver_unknown', reason: typeof reason === 'string' ? reason : reason.text };
+  if (!Number.isInteger(rlimit) || rlimit < 1 || rlimit > MAX_QUERY_RLIMIT) {
+    throw new ProtocolError('クエリの rlimit が不正です。');
   }
-  if (status !== 'sat') throw new ProtocolError('充足可能性の判定結果が不正です。');
-  if (!outputs.length) return { id, status, values: {} };
-  const names = outputs.map(({ name }) => name).join(' ');
-  const values = await step(`(get-value (${names}))`, false, 'value');
-  return { id, status, values: decodeTypedModelValues(values, outputs) };
+  const outputs = validateAndCopyOutputs(script, requested);
+  // Z3 のグローバル設定は、ネイティブの (reset) でも WASM のコンテキスト再作成でも初期化されない。
+  // 前の問いの設定を引き継がないよう、問いに必要な設定は reset する試行ごとにすべて上書きする。
+  const header = [
+    `(set-option :rlimit ${rlimit})`,
+    '(set-option :print-success false)',
+    '(set-option :produce-models true)',
+    '(set-option :warning false)',
+    script,
+  ].join('\n');
+  for (const { suffix, operation } of CHECK_ATTEMPTS) {
+    const status = parseSingle(await step({ suffix, operation, reset: true, smt: `${header}\n(${operation})` }));
+    if (status === 'unsat') return { id, status };
+    if (status === 'sat') {
+      if (!outputs.length) return { id, status, values: {} };
+      const names = outputs.map(({ name }) => name).join(' ');
+      const values = await step({
+        suffix: 'value', operation: 'get-value', reset: false, smt: `(get-value (${names}))`,
+      });
+      return { id, status, values: decodeTypedModelValues(values, outputs) };
+    }
+    if (status !== 'unknown') throw new ProtocolError('充足可能性の判定結果が不正です。');
+  }
+  const reply = await step({
+    suffix: 'reason', operation: 'get-info :reason-unknown', reset: false, smt: '(get-info :reason-unknown)',
+  });
+  const reason = pairValue(parseSingle(reply), ':reason-unknown');
+  if (Array.isArray(reason)) throw new ProtocolError('判定不能の理由が不正です。');
+  return { id, status: 'solver_unknown', reason: typeof reason === 'string' ? reason : reason.text };
 }
 
 export const SMOKE_QUERIES: readonly SmtQuery[] = [
@@ -112,13 +146,17 @@ export const SMOKE_QUERIES: readonly SmtQuery[] = [
     id: 'smoke-sat',
     script: '(declare-const x Int) (declare-const ok Bool) (declare-const tag String) ' +
       '(assert (= x 42)) (assert ok) (assert (= tag "veridia"))',
+    rlimit: DEFAULT_QUERY_RLIMIT,
     outputs: [
       { name: 'x', sort: { kind: 'int' } },
       { name: 'ok', sort: { kind: 'bool' } },
       { name: 'tag', sort: { kind: 'string' } },
     ],
   },
-  { id: 'smoke-isolation', script: '(declare-const x Bool) (assert (and x (not x)))' },
+  {
+    id: 'smoke-isolation', script: '(declare-const x Bool) (assert (and x (not x)))',
+    rlimit: DEFAULT_QUERY_RLIMIT,
+  },
 ];
 
 export function verifySmokeAnswers(

@@ -859,7 +859,7 @@ test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as co
       const expected = mode === 'invalid-reply'
         ? {
               status: 'solver_error', solver: { source: 'env', version: '4' },
-              smoke: { passed: false, reason: 'protocol_error', message: expect.stringMatching(/before_checkpoint.*check-sat/) },
+              smoke: { passed: false, reason: 'protocol_error', message: expect.stringMatching(/before_checkpoint.*\[check-sat-using smt\]/) },
             }
         : mode === 'path-timeout'
           ? { status: 'solver_timeout', solver: { source: 'path' }, smoke: { passed: false, timeoutMs } }
@@ -883,7 +883,7 @@ async function placeOldZ3(forbidQueries = false) {
     const forbid = ${JSON.stringify(forbidQueries)};
     const answers = ['sat', 'unsat'];
     require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-      if (line === '(check-sat)') {
+      if (line === '(check-sat-using smt)' || line === '(check-sat)') {
         if (forbid) process.exit(2);
         console.log(answers.shift());
       }

@@ -19,9 +19,9 @@ const options: RunnerOptions = {
   timeoutMs: 2_000, env: {}, cwd: process.cwd(), tempDir: process.cwd(),
 };
 const hello = '(:name "Z3")\n(:version "5.5.0")\n';
-const query = { id: 'check', script: '(assert true)' };
+const query = { id: 'check', script: '(assert true)', rlimit: 111 };
 const model: SmtQuery = {
-  id: 'model', script: '(declare-const x Int)', outputs: [{ name: 'x', sort: { kind: 'int' } }],
+  id: 'model', script: '(declare-const x Int)', rlimit: 222, outputs: [{ name: 'x', sort: { kind: 'int' } }],
 };
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
@@ -116,7 +116,7 @@ test('waits for buffered stdout and close after exit, even beyond the live proce
   const returned = vi.fn();
   void result.then(returned);
   await child.greet();
-  await child.reply('check', 'sat\n');
+  await child.reply('check-smt', 'sat\n');
   child.exit();
   // 終了後の出力待ちに適用するのは、起動時の全体期限だけ。
   expect(vi.getTimerCount()).toBe(1);
@@ -139,7 +139,7 @@ test('waits for buffered stdout and close after exit, even beyond the live proce
 test('reaps a live process immediately on EOF without the exit marker', async () => {
   const result = runQueryBatch(options, [query]);
   await child.greet();
-  await child.reply('check', 'sat\n');
+  await child.reply('check-smt', 'sat\n');
   child.marker('exit');
   child.stdout.emit('end');
   expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
@@ -153,7 +153,7 @@ test('reaps a live process immediately on EOF without the exit marker', async ()
 test.each(['EPIPE', 'ERR_STREAM_DESTROYED'])('requires exit acknowledgement despite %s', async (code) => {
   const result = runQueryBatch(options, [query]);
   await child.greet();
-  await child.reply('check', 'unsat\n');
+  await child.reply('check-smt', 'unsat\n');
   emitError(child.stdin, code);
   expect(child.kill).not.toHaveBeenCalled();
   child.exit();
@@ -214,7 +214,7 @@ test.each(['handshake', 'check', 'checkpoint', 'close'])(
     await child.reply('handshake', hello);
     if (stage !== 'handshake') {
       if (stage === 'check') clock.delay = options.timeoutMs + 1;
-      await child.reply('check', 'sat\n');
+      await child.reply('check-smt', 'sat\n');
     }
     if (stage === 'checkpoint' || stage === 'close') {
       if (stage === 'checkpoint') clock.delay = options.timeoutMs + 1;
@@ -249,7 +249,7 @@ test('allows the exact hard deadline when the timer has not fired', async () => 
   });
   clock.delay = options.timeoutMs;
   await child.greet();
-  await child.reply('check', 'unsat\n');
+  await child.reply('check-smt', 'unsat\n');
   await child.reply('checkpoint');
   await child.finish();
   expect(await settled(result)).toMatchObject({
@@ -273,10 +273,11 @@ test.each([
   if (event === 'timeout') {
     await vi.advanceTimersByTimeAsync(options.timeoutMs);
   } else if (event === 'reply') {
-    await child.reply('check', 'sat\n');
+    await child.reply('check-smt', 'sat\n');
     await child.reply('value', '((x true))\n');
   } else {
-    await child.reply('check', 'unknown\n');
+    await child.reply('check-smt', 'unknown\n');
+    await child.reply('check-sat', 'unknown\n');
     await child.reply('reason', '(:reason-unknown "incomplete")\n');
     await child.finish();
   }
@@ -309,7 +310,7 @@ test.each(['timeout', 'protocol_error'])('discards snapshots on unconfirmed %s a
   await child.greet();
   await child.reply('checkpoint');
   if (event === 'timeout') await vi.advanceTimersByTimeAsync(options.timeoutMs);
-  else await child.reply('check', 'unsupported\n');
+  else await child.reply('check-smt', 'unsupported\n');
   expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
   await vi.advanceTimersByTimeAsync(249);
   expect(child.stdout.destroy).not.toHaveBeenCalled();
@@ -326,7 +327,7 @@ test.each(['timeout', 'protocol_error'])('discards snapshots on unconfirmed %s a
     status: 'solver_error', phase: 'after_checkpoint', reason: 'termination_unconfirmed',
     message: event === 'timeout'
       ? 'ソルバの終了を確認できません。初期異常は solver_timeout です。'
-      : expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat/),
+      : expect.stringMatching(/protocol_error.*\[after_checkpoint\] \[check-sat-using smt\]/),
     exitCode: null, signal: null, solver: { ...options.solver, version: '5.5.0' },
     ...(event === 'timeout' ? { timeoutMs: options.timeoutMs } : {}),
   });
@@ -383,7 +384,7 @@ test.each(['exit', 'end', 'close', 'child', 'EPIPE', 'ERR_STREAM_DESTROYED', 'st
   'refuses %s before shutdown and keeps partial answers private', async (event) => {
     const result = runQueryBatch(options, [query, model]);
     await child.greet();
-    await child.reply('check', 'unsat\n');
+    await child.reply('check-smt', 'unsat\n');
     if (event === 'exit') {
       child.exit();
       child.close();
@@ -485,14 +486,58 @@ test('keeps a pre-checkpoint unknown for diagnostics but refuses to commit it', 
     return answers;
   });
   await child.greet();
-  await child.reply('check', 'unknown\n');
+  await child.reply('check-smt', 'unknown\n');
+  await child.reply('check-sat', 'unknown\n');
   await child.reply('reason', '(:reason-unknown "undecided")\n');
-  await child.reply('check', 'unsat\n');
+  await child.reply('check-smt', 'unsat\n');
   await child.finish();
   expect(await settled(result)).toMatchObject({
     status: 'completed', committed: undefined,
     value: [{ id: 'check', status: 'solver_unknown', reason: 'undecided' }, { id: 'model', status: 'unsat' }],
   });
+});
+
+test.each(['sat', 'unsat'])('commits after the second command decides %s', async (reply) => {
+  const result = runWithSolverSession<QueryAnswer, string>(options, async (session) => {
+    const answer = await session.query(query);
+    await session.checkpoint(answer.status);
+    return answer;
+  });
+  await child.greet();
+  await child.reply('check-smt', 'unknown\n');
+  await child.reply('check-sat', reply + '\n');
+  await child.reply('checkpoint');
+  await child.finish();
+  expect(await settled(result)).toMatchObject({
+    status: 'completed', committed: { value: reply }, value: { id: 'check', status: reply },
+  });
+});
+
+test.each(['completed', 'protocol_error'])('never exposes harmless stderr output when %s', async (outcome) => {
+  const result = runQueryBatch(options, [query]);
+  const warn = () => child.stderr.emit('data', Buffer.from('WARNING: (error "private-diagnostic")\n'));
+  child.emit('spawn');
+  warn();
+  await child.reply('handshake', hello);
+  warn();
+  if (outcome === 'completed') {
+    await child.reply('check-smt', 'sat\n');
+    warn();
+    await child.finish();
+    expect(await settled(result)).toStrictEqual({
+      status: 'completed', value: [{ id: 'check', status: 'sat', values: {} }],
+      solver: { ...options.solver, version: '5.5.0' }, committed: undefined,
+    });
+    expect(child.kill).not.toHaveBeenCalled();
+  } else {
+    await child.reply('check-smt', 'unsupported\n');
+    expect(await settled(result)).toStrictEqual({
+      status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+      message: 'ソルバの実行に失敗しました（protocol_error）。' +
+        '[before_checkpoint] [check-sat-using smt] 充足可能性の判定結果が不正です。',
+      solver: { ...options.solver, version: '5.5.0' }, exitCode: null, signal: 'SIGKILL',
+    });
+  }
 });
 
 test('checks parallel operations, plain snapshots, and single use before writing a barrier', async () => {
@@ -523,7 +568,7 @@ test('checks parallel operations, plain snapshots, and single use before writing
     return snapshot;
   });
   await child.greet();
-  await child.reply('check', 'sat\n');
+  await child.reply('check-smt', 'sat\n');
   await child.reply('checkpoint');
   await child.finish();
   const outcome = await settled(result);
@@ -622,10 +667,12 @@ test('sends a numbered marker for every query and a separate empty checkpoint ba
   const nonce = child.input[0]?.match(/"([^:"]+):handshake"/)?.[1];
   expect(nonce).toMatch(/\S/);
   await child.reply('handshake', hello);
-  expect(child.input[0]).toContain(`(echo "${nonce}:0:check")`);
-  await child.reply('check', 'unsat\n');
-  expect(child.input[0]).toContain(`(echo "${nonce}:1:check")`);
-  await child.reply('check', 'sat\n');
+  expect(child.input[0]).toContain(`(echo "${nonce}:0:check-smt")`);
+  await child.reply('check-smt', 'unsat\n');
+  expect(child.input[0]).toContain(`(echo "${nonce}:1:check-smt")`);
+  await child.reply('check-smt', 'unknown\n');
+  expect(child.input[0]).toContain(`(echo "${nonce}:1:check-sat")`);
+  await child.reply('check-sat', 'sat\n');
   expect(child.input[0]).toContain(`(echo "${nonce}:1:value")`);
   await child.reply('value', '((x 1))\n');
   expect(child.input).toStrictEqual([`(echo "${nonce}:checkpoint")\n`]);
@@ -646,19 +693,25 @@ test.each(['5.5.0', '4.15.4'])(
     expect(nonce).toMatch(/\S/);
     await child.reply('handshake', `(:name "Z3")\n(:version "${version}")\n`);
 
+    const header = (rlimit: number) => `(reset)\n(set-option :rlimit ${rlimit})\n(set-option :print-success false)\n` +
+      '(set-option :produce-models true)\n(set-option :warning false)\n';
     expect(child.input).toStrictEqual([
-      `(reset)\n(set-option :print-success false)\n(set-option :produce-models true)\n(assert true)\n(check-sat)\n(echo "${nonce}:0:check")\n`,
+      `${header(111)}(assert true)\n(check-sat-using smt)\n(echo "${nonce}:0:check-smt")\n`,
     ]);
-    await child.reply('check', 'unknown\n');
+    await child.reply('check-smt', 'unknown\n');
+    expect(child.input).toStrictEqual([
+      `${header(111)}(assert true)\n(check-sat)\n(echo "${nonce}:0:check-sat")\n`,
+    ]);
+    await child.reply('check-sat', 'unknown\n');
     expect(child.input).toStrictEqual([
       `(get-info :reason-unknown)\n(echo "${nonce}:0:reason")\n`,
     ]);
     await child.reply('reason', '(:reason-unknown timeout)\n');
 
     expect(child.input).toStrictEqual([
-      `(reset)\n(set-option :print-success false)\n(set-option :produce-models true)\n(declare-const x Int)\n(check-sat)\n(echo "${nonce}:1:check")\n`,
+      `${header(222)}(declare-const x Int)\n(check-sat-using smt)\n(echo "${nonce}:1:check-smt")\n`,
     ]);
-    await child.reply('check', 'sat\n');
+    await child.reply('check-smt', 'sat\n');
     const getValue = version === '5.5.0'
       ? '(set-option :rewriter.max_power_expansion 16777216)\n(get-value (x))\n(set-option :rewriter.max_power_expansion 2)'
       : '(get-value (x))';
@@ -682,7 +735,7 @@ test.each(['handshake', 'before_checkpoint', 'shutdown'])(
     child.kill.mockReturnValue(false);
     const result = runQueryBatch({ ...options, timeoutMs: 50 }, [query]);
     if (phase !== 'handshake') await child.greet();
-    if (phase === 'shutdown') await child.reply('check', 'sat\n');
+    if (phase === 'shutdown') await child.reply('check-smt', 'sat\n');
     await vi.advanceTimersByTimeAsync(2_050);
     expect(await settled(result)).toStrictEqual({
       status: 'solver_error', reason: 'termination_unconfirmed', phase, timeoutMs: 50,
@@ -795,11 +848,11 @@ test('does not commit if a stream fails just as the barrier response arrives', a
 
 test('refuses a model containing an enum symbol outside the requested set', async () => {
   const result = runQueryBatch(options, [{
-    id: 'palette', script: '(declare-datatypes () ((Color blue red))) (declare-const x Color)',
+    id: 'palette', script: '(declare-datatypes () ((Color blue red))) (declare-const x Color)', rlimit: 333,
     outputs: [{ name: 'x', sort: { kind: 'enum', symbols: ['blue'] } }],
   }]);
   await child.greet();
-  await child.reply('check', 'sat\n');
+  await child.reply('check-smt', 'sat\n');
   await child.reply('value', '((x red))\n');
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
@@ -809,7 +862,7 @@ test('refuses a model containing an enum symbol outside the requested set', asyn
 
 test('checks the time again before writing a step if input processing exceeded the budget', async () => {
   const result = runQueryBatch(options, [{
-    id: 'expensive',
+    ...query,
     get script() {
       clock.delay = options.timeoutMs + 1;
       return query.script;
@@ -944,22 +997,48 @@ test.each([
   expect(child.kill).not.toHaveBeenCalled();
 });
 
-test.each([new SyntaxError('getter'), new TypeError('getter')])(
-  'propagates unexpected query access errors after reaping the child: %s', async (cause) => {
-    const result = runQueryBatch(options, [{ id: 'access', get script(): string { throw cause; } }]);
-    const rejected = result.catch((error: unknown) => error);
-    await child.greet();
-    expect(await settled(rejected)).toBe(cause);
-    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-  },
-);
+test.each([
+  ['script', new SyntaxError('getter')], ['script', new TypeError('getter')],
+  ['rlimit', new SyntaxError('getter')], ['rlimit', new TypeError('getter')],
+])('propagates unexpected %s access errors after reaping the child: %s', async (property, cause) => {
+  const unreadable = Object.defineProperty({ ...query }, property, { get() { throw cause; } });
+  const result = runQueryBatch(options, [unreadable]);
+  const rejected = result.catch((error: unknown) => error);
+  await child.greet();
+  expect(await settled(rejected)).toBe(cause);
+  expect(child.input).toStrictEqual([]);
+  expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+});
 
-test('treats malformed input as a protocol error even before the first query write', async () => {
-  const result = runQueryBatch(options, [{ id: 'invalid', script: '(assert true' }]);
+test('reads each query property once even when the check is repeated', async () => {
+  const reads: PropertyKey[] = [];
+  const observed = new Proxy(model, {
+    get(target, property, receiver) {
+      reads.push(property);
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const result = runQueryBatch(options, [observed]);
+  await child.greet();
+  await child.reply('check-smt', 'unknown\n');
+  await child.reply('check-sat', 'sat\n');
+  await child.reply('value', '((x 1))\n');
+  await child.finish();
+  expect(await settled(result)).toMatchObject({
+    status: 'completed', value: [{ id: 'model', status: 'sat', values: { x: { kind: 'int', value: '1' } } }],
+  });
+  expect(reads.sort()).toStrictEqual(['id', 'outputs', 'rlimit', 'script']);
+});
+
+test.each([
+  [{ script: '(assert true' }, /\[before_checkpoint\] \[入力検証\] .*閉じ括弧/],
+  [{ rlimit: 0 }, /\[before_checkpoint\] \[入力検証\] .*rlimit/],
+])('treats malformed input %j as a protocol error before the first query write', async (malformed, message) => {
+  const result = runQueryBatch(options, [{ ...query, ...malformed }]);
   await child.greet();
   expect(await settled(result)).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
-    message: expect.stringMatching(/before_checkpoint.*入力検証.*閉じ括弧/),
+    message: expect.stringMatching(message),
   });
   expect(child.input).toStrictEqual([]);
 });
@@ -967,40 +1046,47 @@ test('treats malformed input as a protocol error even before the first query wri
 test('reports the failed check after a checkpoint without disclosing solver output', async () => {
   const result = runWithSolverSession<QueryAnswer, string>(options, async (session) => {
     await session.checkpoint('verified');
-    return session.query({ id: 'private-id', script: '(assert private-input)' });
+    return session.query({ id: 'private-id', script: '(assert private-input)', rlimit: 444 });
   });
   await child.greet();
   await child.reply('checkpoint');
-  await child.reply('check', '(error "line 9 column 40: unexpected character private-output")\n');
+  await child.reply('check-smt', '(error "line 9 column 40: unexpected character private-output")\n');
   const outcome = await settled(result);
   expect(outcome).toMatchObject({
     status: 'solver_error', phase: 'after_checkpoint', reason: 'protocol_error',
-    message: expect.stringMatching(/protocol_error.*after_checkpoint.*check-sat.*充足可能性の判定結果/),
+    message: expect.stringMatching(/protocol_error.*\[after_checkpoint\] \[check-sat-using smt\] 充足可能性の判定結果/),
     committed: { value: 'verified' },
   });
   expect(JSON.stringify(outcome)).not.toMatch(/private-|unexpected character/);
 });
 
-test.each([
-  ['check', 'check-sat', 'private-first private-second'],
-  ['value', 'get-value', 'private-first private-second'],
-  ['reason', 'get-info :reason-unknown', 'private-first private-second'],
-  ['check', 'check-sat', '(private-unclosed'],
-  ['value', 'get-value', 'private-extra)'],
-  ['reason', 'get-info :reason-unknown', ';private-comment'],
-  ['value', 'get-value', '((private-other 5))'],
-  ['reason', 'get-info :reason-unknown', '((private-other 5))'],
-  ['value', 'get-value', '((x private-type))'],
-  ['reason', 'get-info :reason-unknown', '(:reason-unknown (private-reason))'],
-])('identifies the operation for an invalid %s reply %j %j', async (suffix, operation, reply) => {
+const undecided = ['check-smt', 'check-sat'];
+test.each<[suffix: string, operation: string, undecided: string[], reply: string]>([
+  ['check-smt', 'check-sat-using smt', [], 'private-first private-second'],
+  ['check-smt', 'check-sat-using smt', [], '(private-unclosed'],
+  ['check-smt', 'check-sat-using smt', [], 'private-status'],
+  ['check-sat', 'check-sat', ['check-smt'], 'private-first private-second'],
+  ['check-sat', 'check-sat', ['check-smt'], '(private-unclosed'],
+  ['check-sat', 'check-sat', ['check-smt'], 'private-status'],
+  ['value', 'get-value', [], 'private-first private-second'],
+  ['value', 'get-value', ['check-smt'], 'private-extra)'],
+  ['value', 'get-value', [], '((private-other 5))'],
+  ['value', 'get-value', ['check-smt'], '((x private-type))'],
+  ['reason', 'get-info :reason-unknown', undecided, 'private-first private-second'],
+  ['reason', 'get-info :reason-unknown', undecided, ';private-comment'],
+  ['reason', 'get-info :reason-unknown', undecided, '((private-other 5))'],
+  ['reason', 'get-info :reason-unknown', undecided, '(:reason-unknown (private-reason))'],
+])('identifies the operation for an invalid %s reply (%s) after undecided %j: %j', async (suffix, operation, prior, reply) => {
   const result = runQueryBatch(options, [model]);
   await child.greet();
-  if (suffix !== 'check') await child.reply('check', suffix === 'value' ? 'sat\n' : 'unknown\n');
+  for (const check of prior) await child.reply(check, 'unknown\n');
+  if (suffix === 'value') await child.reply(prior.length ? 'check-sat' : 'check-smt', 'sat\n');
   await child.reply(suffix, reply + '\n');
+  expect(child.input).toStrictEqual([]);
   const outcome = await settled(result);
   expect(outcome).toMatchObject({
     status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
-    message: expect.stringContaining(operation),
+    message: expect.stringContaining(`[before_checkpoint] [${operation}] `),
   });
   expect(JSON.stringify(outcome)).not.toContain('private-');
 });
@@ -1013,7 +1099,7 @@ test.each([570, 2_001])('keeps a snapshot when exit wins the recovery timer afte
   });
   await child.greet();
   await child.reply('checkpoint');
-  await child.reply('check', 'unsupported\n');
+  await child.reply('check-smt', 'unsupported\n');
   await vi.advanceTimersByTimeAsync(250);
   clock.delay = elapsed - 250;
   // タイマーが遅れている間に届く終了通知だけでも回収を確認できる。
@@ -1034,7 +1120,7 @@ test.each(['exitCode', 'signalCode'] as const)('checks %s again at the recovery 
   });
   await child.greet();
   await child.reply('checkpoint');
-  await child.reply('check', 'unsupported\n');
+  await child.reply('check-smt', 'unsupported\n');
   await vi.advanceTimersByTimeAsync(1_999);
   if (property === 'exitCode') child.exitCode = 0;
   else child.signalCode = 'SIGKILL';
@@ -1152,7 +1238,7 @@ test.each(['EMFILE', 'ENFILE'])('settles a spawn error %s without standard strea
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test.each(['query', 'checkpoint'])('blocks synchronous reentry while reading a %s argument', async (kind) => {
+test.each(['script', 'rlimit', 'checkpoint'])('blocks synchronous reentry while reading a %s argument', async (kind) => {
   const attempts: unknown[] = [];
   const result = runWithSolverSession<void, object>(options, async (session) => {
     function reenter() {
@@ -1164,8 +1250,10 @@ test.each(['query', 'checkpoint'])('blocks synchronous reentry while reading a %
         }
       }
     }
-    if (kind === 'query') {
-      await session.query({ id: 'outer', get script() { reenter(); return query.script; } });
+    if (kind === 'script') {
+      await session.query({ ...query, get script() { reenter(); return query.script; } });
+    } else if (kind === 'rlimit') {
+      await session.query({ ...query, get rlimit() { reenter(); return query.rlimit; } });
     } else {
       await session.checkpoint(new Proxy({}, {
         getPrototypeOf(target) { reenter(); return Reflect.getPrototypeOf(target); },
@@ -1177,9 +1265,9 @@ test.each(['query', 'checkpoint'])('blocks synchronous reentry while reading a %
   expect(attempts).toHaveLength(2);
   for (const attempt of attempts) expect(attempt).toMatchObject({ message: expect.stringMatching(/待って/) });
   expect(child.input).toHaveLength(1);
-  if (kind === 'query') await child.reply('check', 'sat\n');
-  else await child.reply('checkpoint');
-  await child.reply('check', 'unsat\n');
+  if (kind === 'checkpoint') await child.reply('checkpoint');
+  else await child.reply('check-smt', 'sat\n');
+  await child.reply('check-smt', 'unsat\n');
   await child.finish();
   expect(await settled(result)).toMatchObject({ status: 'completed' });
 });

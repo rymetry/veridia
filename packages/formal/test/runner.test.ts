@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { expectSolverExit } from '../../../tooling/expect-solver-exit.ts';
 import { runQueryBatch, runWithSolverSession, type RunnerOptions } from '../src/runner.ts';
+import { DEFAULT_QUERY_RLIMIT } from '../src/smt-protocol.ts';
 import type { QueryAnswer, SmtQuery, SolverCandidateInfo } from '../src/types.ts';
 
 vi.mock('node:child_process', { spy: true });
@@ -30,6 +31,7 @@ const typed: SmtQuery = {
     (assert ok) (assert (= v "one
 (reset)
 two")) (assert (= val blue))`,
+  rlimit: DEFAULT_QUERY_RLIMIT,
   outputs: [
     { name: 'error', sort: { kind: 'int' } },
     { name: 'unsupported', sort: { kind: 'int' } },
@@ -50,7 +52,17 @@ const expected = {
 const contradiction = {
   id: 'conflict',
   script: '(declare-const error Bool) (assert (and error (not error)))',
+  rlimit: DEFAULT_QUERY_RLIMIT,
 };
+const undecided: SmtQuery = {
+  id: 'incomplete', script: '(assert (exists ((x Real)) (= (^ 2.0 x) 3.0)))', rlimit: DEFAULT_QUERY_RLIMIT,
+};
+
+function pigeonhole(pigeons: number, holes: number): string {
+  const names = Array.from({ length: pigeons }, (_, i) => 'x' + i);
+  const ranges = names.map((x) => `(declare-const ${x} Int) (assert (and (>= ${x} 1) (<= ${x} ${holes})))`);
+  return [...ranges, `(assert (distinct ${names.join(' ')}))`].join('\n');
+}
 
 describe.each(solvers)('$kind runner', (solver) => {
   let options: RunnerOptions;
@@ -65,7 +77,7 @@ describe.each(solvers)('$kind runner', (solver) => {
   test('round trips a literal Windows path through the query and model', async () => {
     const path = 'C:\\users\\alice';
     const result = await runQueryBatch(options, [{
-      id: 'path', script: '(declare-const x String) (assert (= x "' + path + '"))',
+      id: 'path', script: '(declare-const x String) (assert (= x "' + path + '"))', rlimit: DEFAULT_QUERY_RLIMIT,
       outputs: [{ name: 'x', sort: { kind: 'string' } }],
     }]);
     expect(result).toMatchObject({
@@ -79,6 +91,7 @@ describe.each(solvers)('$kind runner', (solver) => {
       script: `(declare-const x String) (declare-const y String) (declare-const at Int) (declare-const has Bool)
         (assert (str.prefixof "id-" x)) (assert (= (str.len x) 300))
         (assert (= at (str.indexof x "-" 0))) (assert (= has (str.contains x "k"))) (assert (= y (str.replace x "-" "__")))`,
+      rlimit: 5_000,
       outputs: [
         { name: 'x', sort: { kind: 'string' } }, { name: 'y', sort: { kind: 'string' } },
         { name: 'at', sort: { kind: 'int' } }, { name: 'has', sort: { kind: 'bool' } },
@@ -152,9 +165,7 @@ describe.each(solvers)('$kind runner', (solver) => {
 
   test('continues after unknown but cannot commit uncertain checks', async () => {
     const result = await runWithSolverSession<QueryAnswer, number>(options, async (session) => {
-      const answer = await session.query({
-        id: 'incomplete', script: '(assert (exists ((x Real)) (= (^ 2.0 x) 3.0)))',
-      });
+      const answer = await session.query(undecided);
       expect(answer).toStrictEqual({
         id: 'incomplete', status: 'solver_unknown', reason: expect.stringMatching(/\S/),
       });
@@ -166,6 +177,112 @@ describe.each(solvers)('$kind runner', (solver) => {
     });
     expect(spawn).toHaveBeenCalledTimes(1);
   });
+
+  test('keeps the committed result when a later query is undecided', async () => {
+    const result = await runWithSolverSession<QueryAnswer, QueryAnswer>(options, async (session) => {
+      await session.checkpoint(await session.query(contradiction));
+      return session.query(undecided);
+    });
+    expect(result).toMatchObject({
+      status: 'completed', committed: { value: { id: 'conflict', status: 'unsat' } },
+      value: { id: 'incomplete', status: 'solver_unknown' },
+    });
+  });
+
+  test('commits answers that only the second command can decide', async () => {
+    const cubic = '(assert (forall ((x Real)) (exists ((y Real)) (= (* y y y) x))))';
+    const square = '(assert (forall ((x Real)) (exists ((y Real)) (= (* y y) x))))';
+    const queries: SmtQuery[] = [
+      { id: 'cubic', script: cubic, rlimit: DEFAULT_QUERY_RLIMIT },
+      {
+        id: 'model', script: cubic + ' (declare-const ok Bool) (assert ok)', rlimit: DEFAULT_QUERY_RLIMIT,
+        outputs: [{ name: 'ok', sort: { kind: 'bool' } }],
+      },
+      { id: 'square', script: square, rlimit: DEFAULT_QUERY_RLIMIT },
+    ];
+    const frames: string[] = [];
+    const result = await runWithSolverSession<readonly QueryAnswer[], readonly QueryAnswer[]>(options, async (session) => {
+      const { stdin } = vi.mocked(spawn).mock.results[0]!.value;
+      const write = vi.spyOn(stdin!, 'write');
+      const answers: QueryAnswer[] = [];
+      for (const query of queries) answers.push(await session.query(query));
+      frames.push(...write.mock.calls.map(([frame]) => String(frame)));
+      return session.checkpoint(answers);
+    });
+    const value = [
+      { id: 'cubic', status: 'sat', values: {} },
+      { id: 'model', status: 'sat', values: { ok: { kind: 'bool', value: true } } },
+      { id: 'square', status: 'unsat' },
+    ];
+    expect(result).toMatchObject({ status: 'completed', committed: { value }, value });
+    expect(frames.filter((frame) => frame.includes('(check-sat)'))).toHaveLength(queries.length);
+  });
+
+  test('gives every query its own budget right after one runs out', async () => {
+    const product: SmtQuery = {
+      id: 'product', rlimit: DEFAULT_QUERY_RLIMIT,
+      script: `(declare-const n Int) (declare-const m Int)
+        (assert (> n 0)) (assert (= (* n n) 49)) (assert (= (+ n m) 9))`,
+      outputs: [{ name: 'n', sort: { kind: 'int' } }, { name: 'm', sort: { kind: 'int' } }],
+    };
+    const crowded = { id: 'crowded', script: pigeonhole(4, 3), rlimit: DEFAULT_QUERY_RLIMIT };
+    const result = await runQueryBatch(options, [
+      { ...product, rlimit: 1 }, product, { ...crowded, rlimit: 1 }, crowded,
+    ]);
+    const exhausted = { status: 'solver_unknown', reason: expect.stringMatching(/\S/) };
+    expect(result).toMatchObject({
+      status: 'completed', value: [
+        { id: 'product', ...exhausted },
+        { id: 'product', status: 'sat', values: { n: { kind: 'int', value: '7' }, m: { kind: 'int', value: '2' } } },
+        { id: 'crowded', ...exhausted },
+        { id: 'crowded', status: 'unsat' },
+      ],
+    });
+  });
+
+  test('answers a query the same way whatever was asked before it', async () => {
+    const tight: SmtQuery = {
+      id: 'tight', script: '(declare-const x Int) (assert (and (> x 0) (= (* x x) 9)))', rlimit: 108,
+      outputs: [{ name: 'x', sort: { kind: 'int' } }],
+    };
+    const solved = { id: 'tight', status: 'sat', values: { x: { kind: 'int', value: '3' } } };
+    const alone = await runQueryBatch(options, [tight]);
+    expect(alone).toMatchObject({ status: 'completed', value: [solved] });
+    const mixed = await runQueryBatch(options, [
+      tight, tight, tight, tight, typed, undecided, { ...tight, rlimit: 1 }, tight,
+    ]);
+    expect(mixed).toMatchObject({
+      status: 'completed', value: [
+        solved, solved, solved, solved, expected,
+        { id: 'incomplete', status: 'solver_unknown' },
+        { id: 'tight', status: 'solver_unknown' }, solved,
+      ],
+    });
+  });
+
+  test.each<[change: Partial<SmtQuery>, detail: string]>([
+    [{ rlimit: 0 }, 'rlimit'], [{ rlimit: -1 }, 'rlimit'], [{ rlimit: 1.5 }, 'rlimit'],
+    [{ rlimit: 4_294_967_296 }, 'rlimit'],
+    [{ script: '(set-option :rlimit 1) ' + contradiction.script }, 'SMT 命令'],
+  ])('refuses %j before asking the solver', async (change, detail) => {
+    const result = await runQueryBatch(options, [{ ...contradiction, ...change }]);
+    expect(result).toMatchObject({
+      status: 'solver_error', phase: 'before_checkpoint', reason: 'protocol_error',
+      message: expect.stringMatching(new RegExp(`\\[入力検証\\] .*${detail}`)),
+    });
+  });
+
+  test('accepts the largest budget', async () => {
+    const result = await runQueryBatch(options, [{ ...typed, rlimit: 4_294_967_295 }]);
+    expect(result).toMatchObject({ status: 'completed', value: [expected] });
+  });
+
+  test('is not disturbed by a formula that makes Z3 print a warning', async () => {
+    const partial = `(declare-fun f (Int) Int) (declare-fun g (Int Int) Int)
+      (assert (forall ((x Int) (y Int)) (! (> (g x y) 0) :pattern ((f x)))))`;
+    const result = await runQueryBatch(options, [{ id: 'pattern', script: partial, rlimit: DEFAULT_QUERY_RLIMIT }]);
+    expect(result).toMatchObject({ status: 'completed', value: [{ id: 'pattern', status: 'sat', values: {} }] });
+  });
 });
 
 const options: RunnerOptions = {
@@ -173,12 +290,8 @@ const options: RunnerOptions = {
 };
 
 test('kills a real solver during a hard pigeonhole query', async () => {
-  const names = Array.from({ length: 80 }, (_, i) => 'x' + i);
-  const constraints = names.map((x) =>
-    `(declare-const ${x} Int) (assert (and (>= ${x} 1) (<= ${x} 79)))`,
-  );
-  const script = constraints.join('\n') + `\n(assert (distinct ${names.join(' ')}))`;
-  const result = await expectSolverExit(runQueryBatch(options, [{ id: 'pigeonhole', script }]), options.timeoutMs);
+  const hard = { id: 'pigeonhole', script: pigeonhole(80, 79), rlimit: 4_294_967_295 };
+  const result = await expectSolverExit(runQueryBatch(options, [hard]), options.timeoutMs);
   expect(result).toMatchObject({
     status: 'solver_timeout', phase: 'before_checkpoint', timeoutMs: options.timeoutMs,
   });

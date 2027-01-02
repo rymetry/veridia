@@ -245,6 +245,7 @@ export type SmtScalarValue =
 export interface SmtQuery {
   readonly id: string;
   readonly script: string;
+  readonly rlimit: number;
   readonly outputs?: readonly SmtExpectedOutput[];
 }
 
