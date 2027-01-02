@@ -8,7 +8,7 @@ import { nodeFileOps } from '../src/file-ops.ts';
 import * as fileOps from '../src/file-ops.ts';
 import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
-import { gitEnvironment, openAs } from './git.ts';
+import { copyTemplateGit, gitEnvironment, openAs, removeTree } from './git.ts';
 import { emptyWorkspace, everything, put, type Files } from './workspace.ts';
 
 const featurePath = 'qa/features/order.yaml';
@@ -20,7 +20,7 @@ function feature(paths: readonly string[], featureId = plan.featureId): string {
 
 async function workspace(files: Files = {}, path = 'workspace') {
   const root = await emptyWorkspace();
-  onTestFinished(() => rm(root, { force: true, recursive: true }));
+  onTestFinished(() => removeTree(root));
   const cwd = join(root, path);
   await put(cwd, { 'qa/project.yaml': JSON.stringify(project), [featurePath]: featureText, ...files });
   const env = {
@@ -34,8 +34,7 @@ async function workspace(files: Files = {}, path = 'workspace') {
     return execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd, env });
   }
   function init() {
-    git('init', '-q', '--template=');
-    git('config', 'core.autocrlf', 'false');
+    copyTemplateGit(cwd, { 'core.autocrlf': 'false' });
   }
   function commit() {
     git('add', '--all');

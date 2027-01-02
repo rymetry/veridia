@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
+import { rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished } from 'vitest';
 import type { GateKind } from '@veridia/schema';
 import { calculateReview, openArtifactReader, readReviewInput, reviewWatchPaths, type ReviewResult } from '../src/index.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
-import { gitEnvironment } from './git.ts';
+import { copyTemplateGit, gitEnvironment, removeTree } from './git.ts';
 import { emptyWorkspace, put, type Files } from './workspace.ts';
 
 export const featurePath = 'qa/features/order.yaml';
@@ -17,17 +17,23 @@ export function feature(...watchPaths: string[]): string {
 
 export async function repository(files: Files = {}, path = '.', config: Readonly<Record<string, string>> = {}) {
   const home = await emptyWorkspace();
-  onTestFinished(() => rm(home, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }));
+  onTestFinished(() => removeTree(home));
   const root = join(home, 'repo');
   const cwd = join(root, path);
-  await put(cwd, { 'qa/project.yaml': JSON.stringify(project), [featurePath]: featureText, ...files });
   const env = { ...gitEnvironment(home), GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
   const git = (...args: string[]) => execFileSync('git', [
     '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'protocol.file.allow=always', ...args,
   ], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  git('init', '-q', '--template=');
-  for (const [name, value] of Object.entries({ 'core.autocrlf': 'false', 'core.ignorecase': 'true', ...config })) {
-    git('config', name, value);
+  const settings = { 'core.autocrlf': 'false', 'core.ignorecase': 'true', ...config };
+  const contents = { 'qa/project.yaml': JSON.stringify(project), [featurePath]: featureText, ...files };
+  // .git がファイルなら複製先にできないので、実際の git init に任せる。
+  if (path === '.' && '.git' in files) {
+    await put(cwd, contents);
+    git('init', '-q', '--template=');
+    for (const [name, value] of Object.entries(settings)) git('config', name, value);
+  } else {
+    copyTemplateGit(root, settings);
+    await put(cwd, contents);
   }
   function commit() {
     git('add', '--all');
