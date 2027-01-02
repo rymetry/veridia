@@ -364,14 +364,19 @@ test('converts the recorded spelling of a renamed workspace from the top directo
   expect(result.reviewHash).toBeDefined();
   expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from('code\n') }]);
   const root = commands.find(args => args.includes('-C'))?.[6];
-  expect(commands.filter(args => args.includes('hash-object')).map(args => args.slice(5))).toStrictEqual([
-    ['hash-object', '--path=' + path, '--', path],
+  const asked = (name: string, recheck: boolean) => commands
+    .filter(args => args.includes(name) && args.includes('core.autocrlf=false') === recheck)
+    .map(args => args.slice(5)).toSorted();
+  expect(asked('hash-object', false)).toStrictEqual([
     ['-C', root, 'hash-object', '--path=' + recorded, '--', 'App/' + path],
-    ['-c', 'core.autocrlf=false', 'hash-object', '--path=' + path, '--', path],
-    ['-C', root, '-c', 'core.autocrlf=false', 'hash-object', '--path=' + recorded, '--', 'App/' + path],
+    ['hash-object', '--path=' + path, '--', path],
   ]);
-  expect(commands.filter(args => args.includes('--absolute-git-dir')).map(args => args.slice(5))).toStrictEqual([
-    ['rev-parse', '--absolute-git-dir'], ['-C', root, 'rev-parse', '--absolute-git-dir'],
+  expect(asked('hash-object', true)).toStrictEqual([
+    ['-C', root, '-c', 'core.autocrlf=false', 'hash-object', '--path=' + recorded, '--', 'App/' + path],
+    ['-c', 'core.autocrlf=false', 'hash-object', '--path=' + path, '--', path],
+  ]);
+  expect(asked('--absolute-git-dir', false)).toStrictEqual([
+    ['-C', root, 'rev-parse', '--absolute-git-dir'], ['rev-parse', '--absolute-git-dir'],
   ]);
 });
 
