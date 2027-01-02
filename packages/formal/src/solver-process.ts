@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { execPath, platform } from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { MAX_STDOUT_BYTES } from './smt-protocol.ts';
 import { buildChildEnv } from './solver-paths.ts';
 import type { ConfirmedSolverErrorReason, SolverEnvironment } from './types.ts';
 
@@ -171,7 +172,7 @@ export async function runSolverProcess<T>(
 
   function onOutput(chunk: Buffer) {
     stdoutBytes += chunk.length;
-    if (stdoutBytes > 16 * 1024 * 1024) return fail('output_limit_exceeded');
+    if (stdoutBytes > MAX_STDOUT_BYTES) return fail('output_limit_exceeded');
     if (pending) {
       const detail = pending.read(chunk);
       if (detail) fail('protocol_error', detail);

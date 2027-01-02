@@ -6,6 +6,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { expectSolverExit } from '../../../tooling/expect-solver-exit.ts';
 import { readSolverArchives } from '../../../tooling/solver-archives.ts';
+import { findSolver } from '../src/find-solver.ts';
 import { setupSolver } from '../src/index.ts';
 import { resolveSolver, verifyStage3Generation } from '../src/resolve-solver.ts';
 import {
@@ -98,12 +99,12 @@ async function installedDirectory() {
   expect(names).toHaveLength(1);
   const [name] = names;
   if (!name) throw new Error('世代がありません。');
-  expect(name).toMatch(/^v4\.15\.4-416a479e4bd1-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+  expect(name).toMatch(/^v5\.5\.0-74cb195c0791-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
   return join(generations, name);
 }
 
 async function smoke(candidate: SolverCandidateInfo) {
-  return { ...candidate, version: '4.15.4' };
+  return { ...candidate, version: '5.5.0' };
 }
 
 async function changeOneByte(path: string) {
@@ -155,14 +156,14 @@ test('installs real WASM, reuses it offline and never starts a second process on
   const location = join(directory, 'node_modules', 'z3-solver', 'build', 'node.js');
   const solver = {
     kind: 'wasm', source: 'cache-wasm', stage: 'cache',
-    packageVersion: '4.15.4', version: '4.15.4', location,
+    packageVersion: '5.5.0', version: expect.stringMatching(/^5\.5\.0(?:$| )/), location,
   };
   expect(installed).toMatchObject({ report: { solver } });
   expect(beforeCacheWrite).toHaveBeenCalledExactlyOnceWith(cache);
   expect(spawn).toHaveBeenCalledOnce();
   expect(get.mock.calls).toStrictEqual([...archives.keys()].map((url) => [url]));
   expect(JSON.parse(await readFile(join(directory, 'ready.json'), 'utf8'))).toMatchObject({
-    schemaVersion: 1, z3Version: '4.15.4', packageVersion: '4.15.4',
+    schemaVersion: 1, z3Version: expect.stringMatching(/^5\.5\.0(?:$| )/), packageVersion: '5.5.0',
     manifestSha256: PINNED_ARCHIVES_MANIFEST_HASH, treeSha256: PINNED_STAGE3_TREE_SHA256,
     files: { 'node_modules/z3-solver/build/node.js': sha256(await readFile(location)) },
   });
@@ -170,8 +171,9 @@ test('installs real WASM, reuses it offline and never starts a second process on
   vi.clearAllMocks();
   get.mockImplementation(() => { throw new Error('offline'); });
   const pkg = join(cwd, 'node_modules', 'z3-solver');
-  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '2', main: 'bad.js' }));
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '4.15.4', main: 'bad.js' }));
   await writeFile(join(pkg, 'bad.js'), 'throw new Error("broken workspace")');
+  await writeFile(join(pkg, 'z3-built.wasm'), 'bad bytes');
   const reused = await setup();
   expect(reused, JSON.stringify(reused)).toMatchObject({
     ok: true,
@@ -179,15 +181,40 @@ test('installs real WASM, reuses it offline and never starts a second process on
       status: 'ready', solver, cache: { directory: cache, action: 'reused' }, smoke: { passed: true },
       attempts: [
         { stage: 'native', status: 'not_found' },
-        { stage: 'workspace', status: 'unusable' },
+        { stage: 'workspace', status: 'unusable', reason: '固定版 5.5.0 と異なる版の z3-solver です（4.15.4）。' },
         { stage: 'cache', status: 'selected', location },
       ],
     },
   });
   expect(spawn).toHaveBeenCalledOnce();
 
+  // キャッシュ候補を直接選ぶときは findSolver が run を呼ばない。
+  const run = vi.fn();
+  const cacheOnlyConfig = parseSolverConfig({ VERIDIA_CACHE_DIR: cache }, process.platform);
+  if (!cacheOnlyConfig.ok) throw new Error(cacheOnlyConfig.message);
+  expect(await findSolver(cwd, cacheOnlyConfig, run)).toMatchObject({
+    ok: true,
+    solver: { stage: 'cache', source: 'cache-wasm', location },
+  });
+  expect(run).not.toHaveBeenCalled();
+
+  // 違う版の Z3 が PATH に残っていても、導入済みの固定版を使い続ける。
+  const old = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
+  await writeFile(old, '', { mode: 0o755 });
+  const config = parseSolverConfig({ PATH: cwd, VERIDIA_CACHE_DIR: cache }, process.platform);
+  if (!config.ok) throw new Error(config.message);
+  expect(await findSolver(cwd, config, async (candidate) => ({ solver: { ...candidate, version: '4.15.4' } })))
+    .toMatchObject({
+      solver: { stage: 'cache', location },
+      attempts: [
+        { stage: 'native', status: 'unusable', location: old },
+        { stage: 'workspace', status: 'unusable' },
+        { stage: 'cache', status: 'selected', location },
+      ],
+    });
+
   vi.mocked(spawn).mockClear();
-  await writeFile(join(pkg, 'z3-built.wasm'), 'bad bytes');
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '5.5.0', main: 'bad.js' }));
   expect(await expectSolverExit(setup(), 10_000)).toMatchObject({
     ok: true, report: {
       status: 'solver_error', cache: { action: 'not_needed' },
@@ -208,7 +235,7 @@ test('rejects edited metadata, missing or extra files, symlinks, and forged file
   const original: SolverGeneration = JSON.parse(await readFile(ready, 'utf8'));
   const digest = 'a'.repeat(64);
   for (const entry of [
-    null, { schemaVersion: 2 }, { packageVersion: '4.15.5' }, { manifestSha256: '0'.repeat(64) },
+    null, { schemaVersion: 2 }, { packageVersion: '5.5.1' }, { manifestSha256: '0'.repeat(64) },
     { treeSha256: '1'.repeat(64) }, { z3Version: ' ' }, { z3Version: 42 }, { files: [] },
     { files: null }, { files: true }, { files: { good: digest, bad: 123 } },
     { files: { 'a\0b': digest } }, { files: { 'a\nb': digest } },
@@ -272,7 +299,7 @@ test.each([null, 'ENAMETOOLONG', 'EIO'])('checks the longest published path befo
   const physical = await fs.realpath(await mkdtemp(join(cwd, 'longer-cache-target-')));
   await symlink(physical, cache, 'junction');
   // 固定版で最長のファイルが公開先の上限に収まる場合と、1 バイト超える場合を再現する。
-  const longest = join(physical, 'solver', 'generations', 'v4.15.4-416a479e4bd1-' + 'a'.repeat(36),
+  const longest = join(physical, 'solver', 'generations', 'v5.5.0-74cb195c0791-' + 'a'.repeat(36),
     'node_modules/z3-solver/build/low-level/wrapper.__GENERATED__.d.ts');
   const limit = Buffer.byteLength(longest) - (code ? 1 : 0);
   vi.mocked(lstat).mockImplementation(async (path, options) => {

@@ -23,7 +23,7 @@ const native = process.platform === 'win32' ? 'z3.exe' : 'z3';
 const noNative = { stage: 'native', source: 'path', status: 'not_found' };
 const noWorkspace = { stage: 'workspace', source: 'workspace', status: 'not_found' };
 const noCache = { stage: 'cache', source: 'cache-wasm', status: 'not_found' };
-const pkg = { name: 'z3-solver', version: '1.23.4', main: 'build/node.js' };
+const pkg = { name: 'z3-solver', version: '5.5.0', main: 'build/node.js' };
 let cwd: string;
 let root: string;
 let directory: string;
@@ -91,7 +91,7 @@ test.each(['EACCES', 'ENAMETOOLONG'])('stops at an unreadable workspace on %s', 
 test('checks only published generation names in descending order and rejects linked metadata', async () => {
   const generations = join(cache, 'solver', 'generations');
   await mkdir(generations, { recursive: true });
-  const prefix = 'v4.15.4-416a479e4bd1-';
+  const prefix = 'v5.5.0-74cb195c0791-';
   const uuid = '12345678-1234-4000-8000-123456789abc';
   const lower = prefix + uuid;
   const higher = prefix + 'b' + uuid.slice(1);
@@ -102,7 +102,7 @@ test('checks only published generation names in descending order and rejects lin
   await symlink(outside, join(generations, lower, 'ready.json'), 'junction');
   const entries: (path: string) => Promise<string[]> = readdir;
   vi.mocked(entries).mockResolvedValueOnce([
-    higher, prefix + 'x' + uuid, lower + '.tmp', 'v4.15.3-416a479e4bd1-' + uuid, lower,
+    higher, prefix + 'x' + uuid, lower + '.tmp', 'v4.15.4-416a479e4bd1-' + uuid, lower,
   ]);
   await expect(resolve()).resolves.toStrictEqual({
     ok: true, solver: null,
@@ -182,6 +182,47 @@ test('examines the nearest workspace package without executing its entry', async
   expect(await resolve()).toMatchObject({
     solver: null,
     attempts: [noNative, { stage: 'workspace', status: 'unusable', location: nearer }, noCache],
+  });
+
+  // 最寄りのワークスペースが固定版以外のときも祖先へフォールバックせず、キャッシュへ進む。
+  await writeFile(join(nearer, 'package.json'), JSON.stringify({ ...pkg, version: '4.15.4', main: 'node.js' }));
+  await writeFile(join(nearer, 'node.js'), 'throw new Error("must not execute");');
+  await writeFile(join(nearer, 'z3-built.wasm'), '');
+  expect(await resolve()).toStrictEqual({
+    ok: true,
+    solver: null,
+    attempts: [
+      noNative,
+      {
+        stage: 'workspace', source: 'workspace', status: 'unusable', location: nearer,
+        reason: '固定版 5.5.0 と異なる版の z3-solver です（4.15.4）。',
+      },
+      noCache,
+    ],
+  });
+});
+
+test.each([
+  ['4.15.4', '4.15.4'],
+  ['5.5.1', '5.5.1'],
+  ['5.5.0-rc1', '"5.5.0-rc1"'],
+  ['5.5.0 ', '"5.5.0 "'],
+  ['05.5.0', '"05.5.0"'],
+  ['4.15.4\nfoo', '"4.15.4\\nfoo"'],
+])('rejects a workspace z3-solver whose package version is not pinned: %j', async (version, shown) => {
+  await workspace();
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ ...pkg, version }));
+  await expect(resolve()).resolves.toStrictEqual({
+    ok: true,
+    solver: null,
+    attempts: [
+      noNative,
+      {
+        stage: 'workspace', source: 'workspace', status: 'unusable', location: directory,
+        reason: `固定版 5.5.0 と異なる版の z3-solver です（${shown}）。`,
+      },
+      noCache,
+    ],
   });
 });
 
@@ -339,7 +380,7 @@ test.each([
   ['workspace', 'ERR_STRING_TOO_LONG'], ['cache', 'ERR_STRING_TOO_LONG'],
 ] as const)('classifies %s metadata read errors: %s', async (stage, code) => {
   await workspace();
-  const name = 'v4.15.4-416a479e4bd1-12345678-1234-4000-8000-123456789abc';
+  const name = 'v5.5.0-74cb195c0791-12345678-1234-4000-8000-123456789abc';
   const generation = join(cache, 'solver', 'generations', name);
   const target = stage === 'workspace' ? join(directory, 'package.json') : join(generation, 'ready.json');
   if (stage === 'cache') {
