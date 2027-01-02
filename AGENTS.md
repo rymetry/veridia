@@ -6,7 +6,7 @@
   - **上流（`veridia` 責務）**: 言語非依存の仕様検算（Anchor・MR・Z3）、リスク評価・価値判断、Shift-Left 開発ブリーフの一方通行引き渡し。
   - **中流（開発層責務）**: コード内部の単体・結合・PBT・変異テストは `@tanstack/oracles` や `Hypothesis` 等の開発層ツールに委ね、`veridia` 側で二重管理や逆結合を作らない。
   - **下流（`veridia` 責務）**: ブラックボックスシステム検証（Vitest 契約・Playwright・`e2e.com`）、SBTM 探索的テスト、証跡封印、出荷決裁。
-- **技術構成（目標スタック）**: `pnpm@12.31.0` / 開発 Node 24・ランタイム Node `^24.15.0 || >=26.0.0` / TypeScript モノレポ / Z3 短命隔離サブプロセス / 派生キャッシュ `node:sqlite` / Vitest / `@mizchi/mutator` / ローカル MCP サーバー不使用（単一 CLI ＋ 3プラットフォーム Thin Plugins ＋ `veridia ui`）。
+- **技術構成（目標スタック）**: `pnpm@12.31.0` / 開発 Node 24・ランタイム Node `^24.24.0 || >=26.0.0` / TypeScript モノレポ / Z3 短命隔離サブプロセス / 派生キャッシュ `node:sqlite` / Vitest / `@mizchi/mutator` / ローカル MCP サーバー不使用（単一 CLI ＋ 3プラットフォーム Thin Plugins ＋ `veridia ui`）。
 - **現在フェーズ**: Phase 0。モノレポ基盤（schema・formal・core・cli）、`ArtifactStore`、`veridia init`・`veridia check`・`veridia status`、`node:sqlite` による派生インデックスまで実装済み。残りは GitHub Issues のチケット順に進める。
 - **参照ドキュメント**:
   - 設計・層境界・パッケージ依存・Non-Goals・ハードガードレールを判断するとき → [docs/architecture/overview.md](docs/architecture/overview.md)
