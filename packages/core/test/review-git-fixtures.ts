@@ -27,7 +27,7 @@ export async function repository(files: Files = {}, path = '.', config: Readonly
   const settings = { 'core.autocrlf': 'false', 'core.ignorecase': 'true', ...config };
   const contents = { 'qa/project.yaml': JSON.stringify(project), [featurePath]: featureText, ...files };
   // .git を複製すると、指定された内容と衝突するか、複製した設定を上書きされるので、実際の git init に任せる。
-  if (touchesDotGit(root, cwd, files)) {
+  if (touchesDotGit(root, cwd, contents)) {
     await put(cwd, contents);
     git('init', '-q', '--template=');
     for (const [name, value] of Object.entries(settings)) git('config', name, value);

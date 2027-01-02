@@ -97,10 +97,13 @@ export function removeTree(path: string): Promise<void> {
   return rm(path, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
 }
 
-/** cwd を基準とするファイルに、root 直下の .git か、その配下へ書き込むものがあるか。 */
+/**
+ * cwd を基準とするファイルに、root 直下の .git か、その配下へ書き込むものがあるか。
+ * 大文字と小文字を区別しないファイルシステムでは .GIT も同じ場所を指すので、どこでも区別せずに比べる。
+ */
 export function touchesDotGit(root: string, cwd: string, files: Files): boolean {
   return Object.keys(files).some((file) => {
-    const path = relative(root, join(cwd, file)).replaceAll('\\', '/');
+    const path = relative(root, join(cwd, file)).replaceAll('\\', '/').toLowerCase();
     return path === '.git' || path.startsWith('.git/');
   });
 }
