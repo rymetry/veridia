@@ -873,16 +873,20 @@ test.each(['missing', 'explicit-timeout', 'path-timeout', 'invalid-reply'] as co
   },
 );
 
-async function placeOldZ3() {
+async function placeOldZ3(forbidQueries = false) {
   const cwd = await emptyWorkspace();
   const location = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
   await writeFile(location, '', { mode: 0o755 });
   const env = { PATH: cwd, SystemRoot: process.env.SystemRoot, TMPDIR: cwd, VERIDIA_SOLVER_INSTALL: '0' };
   const cp = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const stub = String.raw`
+    const forbid = ${JSON.stringify(forbidQueries)};
     const answers = ['sat', 'unsat'];
     require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-      if (line === '(check-sat)') console.log(answers.shift());
+      if (line === '(check-sat)') {
+        if (forbid) process.exit(2);
+        console.log(answers.shift());
+      }
       if (line.startsWith('(get-value ')) console.log('((x 42) (ok true) (tag "veridia"))');
       if (line === '(get-info :name)') console.log('(:name "Z3")');
       if (line === '(get-info :version)') console.log('(:version "4.15.4")');
@@ -900,28 +904,44 @@ test('uses an older Z3 selected explicitly without sending options it does not k
   const { cwd, location, env } = await placeOldZ3();
   const context = contextFor(cwd);
   expect(await runCli(['setup-solver'], { ...context, env: { ...env, VERIDIA_Z3_PATH: location } })).toBe(0);
+  expect(context.stderr.text).toBe('');
   expect(context.stdout.text).toBe(
     `ソルバ診断\tready\nキャッシュ\tnot_needed\nZ3\tnative\t4.15.4\t${location}\n`,
   );
 });
 
-test('explains in text and JSON why an older Z3 on PATH is not used', async () => {
-  const { cwd, location, env } = await placeOldZ3();
+test('explains in text and JSON why older PATH and workspace solvers are not used without running PATH queries', async () => {
+  const { cwd, location, env } = await placeOldZ3(true);
+  const workspaceDir = join(cwd, 'node_modules', 'z3-solver');
+  await mkdir(workspaceDir, { recursive: true });
+  await writeFile(join(workspaceDir, 'package.json'), JSON.stringify({
+    name: 'z3-solver', version: '4.15.4', main: 'node.js',
+  }));
+  await writeFile(join(workspaceDir, 'node.js'), '');
+  await writeFile(join(workspaceDir, 'z3-built.wasm'), '');
+
   const json = contextFor(cwd);
   expect(await runCli(['setup-solver', '--json'], { ...json, env })).toBe(1);
-  const reason = '固定版 5.5.0 と異なる版の Z3 です（4.15.4）。';
+  expect(json.stderr.text).toBe('');
+  const pathReason = '固定版 5.5.0 と異なる版の Z3 です（4.15.4）。';
+  const workspaceReason = '固定版 5.5.0 と異なる版の z3-solver です（4.15.4）。';
   expect(parseLine(json.stdout.text)).toMatchObject({
     ok: false, command: 'setup-solver', data: {
       status: 'solver_not_found', solver: null, attempts: [
-        { stage: 'native', source: 'path', status: 'unusable', location, reason },
-        { stage: 'workspace', status: 'not_found' }, { stage: 'cache', status: 'not_found' },
+        { stage: 'native', source: 'path', status: 'unusable', location, reason: pathReason },
+        { stage: 'workspace', source: 'workspace', status: 'unusable', location: workspaceDir, reason: workspaceReason },
+        { stage: 'cache', status: 'not_found' },
       ],
     },
   });
   const text = contextFor(cwd);
   expect(await runCli(['setup-solver'], { ...text, env })).toBe(1);
+  expect(text.stderr.text).toBe('');
   expect(text.stdout.text).toBe(
-    `ソルバ診断\tsolver_not_found\nキャッシュ\tskipped\n使わなかった候補\t${location}\t${reason}\nZ3 が見つかりません。\n`,
+    `ソルバ診断\tsolver_not_found\nキャッシュ\tskipped\n` +
+    `使わなかった候補\t${location}\t${pathReason}\n` +
+    `使わなかった候補\t${workspaceDir}\t${workspaceReason}\n` +
+    'Z3 が見つかりません。\n',
   );
 });
 

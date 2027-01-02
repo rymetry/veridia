@@ -133,7 +133,7 @@ bash .github/scripts/install-pre-push.sh --check
 node packages/cli/dist/veridia.mjs setup-solver --json
 ```
 
-`PATH` 上の Z3、ワークスペースの `z3-solver`、ユーザーキャッシュの順に探し、最初の候補でモデル値とクエリ間の分離を検査します。`PATH` 上の Z3 は固定版（5.5.0）と同じ版のときだけ使い、違う版なら使わなかった理由を示して次の候補へ進みます。`VERIDIA_Z3_PATH` に実行ファイルの絶対パスを指定すると、版を問わず、そのファイルだけを使います。検査時間の上限は、Z3 の起動1回につき既定で 10 秒です。`VERIDIA_SOLVER_TIMEOUT_MS` でミリ秒単位に変更できます。
+`PATH` 上の Z3、ワークスペースの `z3-solver`、ユーザーキャッシュの順に探し、最初の候補でモデル値とクエリ間の分離を検査します。`PATH` 上の Z3 とワークスペースの `z3-solver` は固定版（5.5.0）と同じ版のときだけ使い、違う版なら使わなかった理由を示して次の候補へ進みます。`VERIDIA_Z3_PATH` に実行ファイルの絶対パスを指定すると、版を問わず、そのファイルだけを使います。検査時間の上限は、Z3 の起動1回につき既定で 10 秒です。`VERIDIA_SOLVER_TIMEOUT_MS` でミリ秒単位に変更できます。
 
 候補がない場合は、固定版の WASM と依存パッケージを npm から取得し、既定ではホーム直下の `.veridia/solver/generations/` に保存します。`VERIDIA_CACHE_DIR` で `.veridia` に代わる絶対パスを指定できます。自動導入を止めるには `VERIDIA_SOLVER_INSTALL=0` を設定します。
 

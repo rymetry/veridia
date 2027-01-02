@@ -1,16 +1,19 @@
-import { findSolver } from './find-solver.ts';
+import { findSolver, isPinnedRelease } from './find-solver.ts';
 import { platform } from './resolve-solver.ts';
-import { runQueryBatch } from './runner.ts';
+import { runWithSolverSession } from './runner.ts';
 import { SMOKE_QUERIES, verifySmokeAnswers } from './smt-protocol.ts';
 import { installSolver } from './solver-cache.ts';
 import { parseSolverConfig } from './solver-paths.ts';
 import type {
   BatchRunResult,
+  QueryAnswer,
   SetupSolverOptions,
   SetupSolverReport,
   SetupSolverResult,
   SolverCandidateInfo,
   SolverSetupFailed,
+  SolverSource,
+  SolverStageAttempt,
   VerifiedSolverInfo,
 } from './types.ts';
 
@@ -18,12 +21,27 @@ type SmokeFailure = Exclude<BatchRunResult, { status: 'completed' }>
   | { status: 'solver_error'; phase: 'smoke'; reason: 'protocol_error'; solver: VerifiedSolverInfo; message: string }
   | { status: 'solver_unknown'; solver: VerifiedSolverInfo; message: string };
 
-async function smokeTest(
+const UNUSABLE_PREFIX: Partial<Record<SolverSource, string>> = {
+  path: 'PATH の',
+  workspace: 'ワークスペースの',
+};
+
+function runSmoke(
   { cwd, env, tempDir }: SetupSolverOptions,
   timeoutMs: number,
   solver: SolverCandidateInfo,
-): Promise<{ status: 'ready'; solver: VerifiedSolverInfo } | SmokeFailure> {
-  const result = await runQueryBatch({ cwd, env, tempDir, timeoutMs, solver }, SMOKE_QUERIES);
+): Promise<BatchRunResult> {
+  return runWithSolverSession({ cwd, env, tempDir, timeoutMs, solver }, async (session) => {
+    if (session.solver.source === 'path' && !isPinnedRelease(session.solver.version)) return [];
+    const answers: QueryAnswer[] = [];
+    for (const query of SMOKE_QUERIES) answers.push(await session.query(query));
+    return answers;
+  });
+}
+
+function classifySmoke(
+  result: BatchRunResult,
+): { status: 'ready'; solver: VerifiedSolverInfo } | SmokeFailure {
   if (result.status !== 'completed') return result;
   const status = verifySmokeAnswers(result.value);
   if (status === 'ready') return { status, solver: result.solver };
@@ -34,6 +52,16 @@ async function smokeTest(
     status: 'solver_error', phase: 'smoke', reason: 'protocol_error', solver: result.solver,
     message: 'スモーク検算の結果が期待値と異なります。',
   };
+}
+
+function unusableNote(attempts: readonly SolverStageAttempt[]): string {
+  const notes: string[] = [];
+  for (const attempt of attempts) {
+    if (attempt.status !== 'unusable') continue;
+    const prefix = UNUSABLE_PREFIX[attempt.source];
+    if (prefix) notes.push(`${prefix} ${attempt.location} は使いません。${attempt.reason}`);
+  }
+  return notes.length ? notes.join(' ') + ' ' : '';
 }
 
 function failureDetails(result: Exclude<SmokeFailure, { status: 'solver_unknown' }>) {
@@ -61,11 +89,11 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
   const { cacheDirectory: directory, timeoutMs } = config;
   const { cacheWrite } = options;
   function smoke(candidate: SolverCandidateInfo) {
-    return smokeTest(options, timeoutMs, candidate);
+    return runSmoke(options, timeoutMs, candidate);
   }
   const resolution = await findSolver(options.cwd, config, smoke);
   if (!resolution.ok) return resolution;
-  const { solver, attempts, answer } = resolution;
+  const { solver, attempts } = resolution;
   function report(data: SetupSolverReport): SetupSolverResult {
     return { ok: true, report: data };
   }
@@ -77,8 +105,7 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
         cache: { directory, action: 'skipped' },
       });
     }
-    const [native] = attempts;
-    const note = native?.status === 'unusable' ? `PATH の ${native.location} は使いません。${native.reason} ` : '';
+    const note = unusableNote(attempts);
     if (!directory) {
       return {
         ok: false, code: 'SOLVER_SETUP_FAILED',
@@ -87,7 +114,7 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
     }
     await cacheWrite.beforeCacheWrite(directory);
     const installed = await installSolver(directory, async (candidate) => {
-      const result = await smoke(candidate);
+      const result = classifySmoke(await smoke(candidate));
       return result.status === 'ready' ? result.solver : installationFailure(result);
     });
     if ('ok' in installed) return { ...installed, message: note + installed.message };
@@ -99,7 +126,7 @@ export async function setupSolver(options: SetupSolverOptions): Promise<SetupSol
 
   const action = solver.stage === 'cache' ? 'reused' : 'not_needed';
   const common = { attempts, cache: { directory, action } } as const;
-  const result = answer ?? await smoke(solver);
+  const result = classifySmoke(resolution.answer !== undefined ? resolution.answer : await smoke(solver));
   if (result.status === 'ready') {
     return report({ ...common, status: 'ready', solver: result.solver, smoke: { passed: true } });
   }

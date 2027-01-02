@@ -171,8 +171,9 @@ test('installs real WASM, reuses it offline and never starts a second process on
   vi.clearAllMocks();
   get.mockImplementation(() => { throw new Error('offline'); });
   const pkg = join(cwd, 'node_modules', 'z3-solver');
-  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '2', main: 'bad.js' }));
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '4.15.4', main: 'bad.js' }));
   await writeFile(join(pkg, 'bad.js'), 'throw new Error("broken workspace")');
+  await writeFile(join(pkg, 'z3-built.wasm'), 'bad bytes');
   const reused = await setup();
   expect(reused, JSON.stringify(reused)).toMatchObject({
     ok: true,
@@ -180,12 +181,22 @@ test('installs real WASM, reuses it offline and never starts a second process on
       status: 'ready', solver, cache: { directory: cache, action: 'reused' }, smoke: { passed: true },
       attempts: [
         { stage: 'native', status: 'not_found' },
-        { stage: 'workspace', status: 'unusable' },
+        { stage: 'workspace', status: 'unusable', reason: '固定版 5.5.0 と異なる版の z3-solver です（4.15.4）。' },
         { stage: 'cache', status: 'selected', location },
       ],
     },
   });
   expect(spawn).toHaveBeenCalledOnce();
+
+  // キャッシュ候補を直接選ぶときは findSolver が run を呼ばない。
+  const run = vi.fn();
+  const cacheOnlyConfig = parseSolverConfig({ VERIDIA_CACHE_DIR: cache }, process.platform);
+  if (!cacheOnlyConfig.ok) throw new Error(cacheOnlyConfig.message);
+  expect(await findSolver(cwd, cacheOnlyConfig, run)).toMatchObject({
+    ok: true,
+    solver: { stage: 'cache', source: 'cache-wasm', location },
+  });
+  expect(run).not.toHaveBeenCalled();
 
   // 違う版の Z3 が PATH に残っていても、導入済みの固定版を使い続ける。
   const old = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
@@ -203,7 +214,7 @@ test('installs real WASM, reuses it offline and never starts a second process on
     });
 
   vi.mocked(spawn).mockClear();
-  await writeFile(join(pkg, 'z3-built.wasm'), 'bad bytes');
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '5.5.0', main: 'bad.js' }));
   expect(await expectSolverExit(setup(), 10_000)).toMatchObject({
     ok: true, report: {
       status: 'solver_error', cache: { action: 'not_needed' },
