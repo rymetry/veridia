@@ -32,7 +32,7 @@ jobs:
       # Dependabot の更新 PR では自動で写し直される。手元で直すときは --check を外して実行する。
       - run: bash .github/scripts/sync-skills.sh --check
 
-  # 対応する Node 24 系・26 系の各最新を検証する。ランタイム下限は packages/cli/package.json の engines.node で示す。
+  # 対応する Node 24・26 の各系列で検証する（各ランナー提供版を使用）。ランタイム下限は packages/cli/package.json の engines.node で示す。
   test:
     strategy:
       fail-fast: false

@@ -74,7 +74,7 @@ flowchart TB
 
 ### 前提環境
 
-- Node.js 24.24.0 以上の 24 系（開発・CI 標準。CI のテストは 24・26 の各最新で検証し、CLI 自体は Node.js `^24.24.0 || >=26.0.0` で動く）
+- Node.js 24.24.0 以上の 24 系（開発・CI 標準。CI のテストは 24・26 の各系列で検証し、CLI 自体は Node.js `^24.24.0 || >=26.0.0` で動く）
 - `pnpm@12.31.0`（`package.json` の `packageManager` で固定）
 - 実ソルバテストには `PATH` 上に固定版（5.5.0）のネイティブ Z3 が必要です。Linux x64、Windows x64、macOS arm64 では `node tooling/install-z3.mjs` で公式配布物の SHA-256 を確認して一時ディレクトリに展開できます。表示されたディレクトリを `PATH` の先頭に追加してください。
 - WASM の配布物を検証するテストは初回に npm レジストリからアーカイブを取得し、ロックファイルの SHA-512 と照合します。再実行時は `node_modules/.cache/solver-archives/` の検証済みファイルを使います。
