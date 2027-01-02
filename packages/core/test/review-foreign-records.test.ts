@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { expect, onTestFinished, test } from 'vitest';
 import { calculateReview, openArtifactReader, readReviewInput, type GateSnapshot } from '../src/index.ts';
-import { approval } from './gate-approval-fixtures.ts';
+import { approval, withFeature } from './gate-approval-fixtures.ts';
 import { decision, featureText, file, now, plan, project, question, snapshot, waiver } from './gate-fixtures.ts';
 import { put, workspaceWith, type Files } from './workspace.ts';
 
@@ -57,6 +57,24 @@ function withheld(result: Result, gate: typeof gates[number]) {
     expect.soft(result.previous?.gate2).toMatchObject(unverified);
     expect.soft(result.watch).toStrictEqual({ ok: false, reason: 'paths_unknown' });
   }
+  expect.soft(result.comparison?.inputs).toBe('unavailable');
+  expect.soft(result.prerequisiteDecisionId).toBeUndefined();
+  expect.soft(result).not.toHaveProperty('reviewHash');
+}
+
+/** 参照先の重複だけを理由に前回の承認が失効し、設計の承認には前提の失効が加わる。設計を読めなければ計画の承認だけを示す。 */
+function dropped(result: Result, designRead: boolean, target: string, duplicate: object) {
+  const reviewsDesign = result.gate !== 'gate1';
+  const issue = { code: 'duplicate_id', id: target };
+  const stale = (...issues: object[]) => expect.objectContaining({ validity: 'stale', issues });
+  expect.soft(result.previous).toStrictEqual({
+    gate1: stale(issue),
+    ...(reviewsDesign && designRead && { gate2: stale(issue, { code: 'prerequisite_changed' }) }),
+  });
+  const unreadDesign = reviewsDesign && !designRead;
+  expect.soft(result.diagnostics).toHaveLength(unreadDesign ? 2 : 1);
+  expect.soft(result.diagnostics).toContainEqual(duplicate);
+  if (unreadDesign) expect.soft(result.diagnostics).toContainEqual(expect.objectContaining(designProblem));
   expect.soft(result.comparison?.inputs).toBe('unavailable');
   expect.soft(result.prerequisiteDecisionId).toBeUndefined();
   expect.soft(result).not.toHaveProperty('reviewHash');
@@ -205,9 +223,9 @@ const documentedFiles = {
   ...approvedFiles, [questionPath]: JSON.stringify(question), [waiverPath]: JSON.stringify(waiver),
 };
 
-function recorded(references: object) {
-  const planning = { ...approval(documented, 'gate1', 1), id: first.id, ...references };
-  const design = { ...approval({ ...documented, decisions: [planning] }, 'gate2', 2), ...references };
+function recorded(input: GateSnapshot, references: object) {
+  const planning = { ...approval(input, 'gate1', 1), id: first.id, ...references };
+  const design = { ...approval({ ...input, decisions: [planning] }, 'gate2', 2), ...references };
   return {
     'qa/decisions/GATE1-first.yaml': JSON.stringify(planning), 'qa/decisions/GATE2-2.yaml': JSON.stringify(design),
   };
@@ -226,7 +244,7 @@ test.each(collisions.flatMap(item => [
   { ...item, link: 'explicit references', references: { questions: [question.id], incompleteness: [waiver.id] } },
   { ...item, link: 'input hashes only', references: {} },
 ]))('drops approvals with $link when an invalid foreign record claims $id', async ({ target, path, record, flaw, id, references, reported }) => {
-  const { cwd, review } = await setup({ ...documentedFiles, ...recorded(references) });
+  const { cwd, review } = await setup({ ...documentedFiles, ...recorded(documented, references) });
   for (const gate of gates) {
     const before = await review(gate);
     expect(before.previous?.gate1).toMatchObject({ validity: 'valid', issues: [] });
@@ -235,7 +253,6 @@ test.each(collisions.flatMap(item => [
   }
 
   const duplicate = { code: 'duplicate_id', pointer: '/id', line: 1, ...reported };
-  const stale = { validity: 'stale', issues: expect.arrayContaining([{ code: 'duplicate_id', id: target }]) };
   const foreign = { ...record, id, feature: 'FEAT-other' };
   async function inspect() {
     const results: Result[] = [];
@@ -247,45 +264,42 @@ test.each(collisions.flatMap(item => [
   }
   await put(cwd, { [path]: JSON.stringify({ ...foreign, ...flaw }) });
   const unfinished = await inspect();
-  for (const [index, result] of unfinished.entries()) {
-    const gate = gates[index % gates.length];
-    const partial = index >= gates.length && gate !== 'gate1';
-    expect.soft(result.diagnostics).toHaveLength(partial ? 2 : 1);
-    expect.soft(result.diagnostics).toContainEqual(duplicate);
-    if (partial) expect.soft(result.diagnostics).toContainEqual(expect.objectContaining(designProblem));
-    expect.soft(result.previous?.gate1).toMatchObject(stale);
-    if (gate !== 'gate1' && !partial) expect.soft(result.previous?.gate2).toMatchObject(stale);
-    expect.soft(result.comparison?.inputs).toBe('unavailable');
-    expect.soft(result.prerequisiteDecisionId).toBeUndefined();
-    expect.soft(result).not.toHaveProperty('reviewHash');
-  }
+  expect(unfinished).toHaveLength(6);
+  for (const [index, result] of unfinished.entries()) dropped(result, index < gates.length, target, duplicate);
 
   // 別機能の記入漏れを直しても、重複が残る限り同じ判定になる。
   await put(cwd, { [path]: JSON.stringify(foreign) });
   expect(await inspect()).toStrictEqual(unfinished);
 });
 
-test('drops an approval that refers to a defeater also defined by another feature', async () => {
-  const defeaters = [{ id: 'DEF-shared', requirements: ['REQ-a'], doubt: '再注文' }];
-  const text = JSON.stringify({ ...JSON.parse(featureText), defeaters });
-  const planning = { ...first, defeaters: ['DEF-shared'] };
+// 別機能との設計の定義の衝突は、設計を含むレビューだけが扱う。
+test('drops approvals referring to a defeater of another feature only when reviewing the design', async () => {
+  const defeater = { id: 'DEF-shared', requirements: ['REQ-a'], doubt: '再注文' };
+  const challenged = withFeature(snapshot, { defeaters: [defeater] });
+  const text = Buffer.from(challenged.feature.bytes).toString();
   const { cwd, review } = await setup({
-    ...approvedFiles, [featurePath]: text, 'qa/decisions/GATE1-first.yaml': JSON.stringify(planning),
+    ...approvedFiles, [featurePath]: text, ...recorded(challenged, { defeaters: [defeater.id] }),
   });
-  const before = await review('gate2');
-  expect(before.previous?.gate1).toMatchObject({ validity: 'valid', issues: [] });
-  expect(before.prerequisiteDecisionId).toBe(first.id);
+  const planning = await review('gate1');
+  expect(planning.diagnostics).toStrictEqual([]);
+  expect(planning.previous?.gate1).toMatchObject({ validity: 'valid', issues: [] });
+  expect(planning.reviewHash).toBeDefined();
+  const design = await review('gate2');
+  expect(design.previous).toMatchObject({ gate1: { validity: 'valid', issues: [] }, gate2: { validity: 'valid', issues: [] } });
+  expect(design.comparison?.inputs).toBe('match');
+  expect(design.prerequisiteDecisionId).toBe(first.id);
+  expect(design.reviewHash).toBeDefined();
 
   await put(cwd, { [otherPath]: JSON.stringify({
-    ...JSON.parse(other), defeaters: [{ ...defeaters[0], id: 'DEF-SHARED', requirements: ['REQ-b'] }],
+    ...JSON.parse(other), defeaters: [{ ...defeater, id: 'DEF-SHARED', requirements: ['REQ-b'] }],
   }) });
-  const stale = { validity: 'stale', issues: expect.arrayContaining([{ code: 'duplicate_id', id: 'DEF-shared' }]) };
-  const result = await review('gate2');
-  expect(result.diagnostics).toMatchObject([{ code: 'duplicate_id', pointer: '/defeaters/0/id' }]);
-  expect(result.previous?.gate1).toMatchObject(stale);
-  expect(result.prerequisiteDecisionId).toBeUndefined();
-  expect(result).not.toHaveProperty('reviewHash');
-
-  await put(cwd, { [featurePath]: JSON.stringify({ ...JSON.parse(text), designModes: 'draft' }) });
-  expect((await review('gate2')).previous?.gate1).toMatchObject(stale);
+  const duplicate = {
+    code: 'duplicate_id', path: otherPath, pointer: '/defeaters/0/id', line: 1,
+    message: `識別子 DEF-SHARED は ${featurePath} で既に定義されています`,
+  };
+  for (const designRead of [true, false]) {
+    await put(cwd, { [featurePath]: designRead ? text : JSON.stringify({ ...JSON.parse(text), designModes: 'draft' }) });
+    expect(await review('gate1')).toStrictEqual(planning);
+    for (const gate of ['gate2', 'gate1+2'] as const) dropped(await review(gate), designRead, defeater.id, duplicate);
+  }
 });
