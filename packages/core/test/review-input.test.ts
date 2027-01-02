@@ -39,9 +39,9 @@ test('reads only the selected plan even with unfinished design records and other
     [charterPath]: '---\ntitle: [\n---\n',
     'qa/questions/Q-draft.yaml': JSON.stringify({ ...question, id: 'Q-draft', scope: 'design', answer: '' }),
     [waiverPath]: JSON.stringify({ ...waiver, scope: 'design', status: 'draft' }),
-    'qa/features/other.yaml': JSON.stringify({ featureId: 'FEAT-other', title: 0 }),
+    'qa/features/other.yaml': JSON.stringify({ schemaVersion: 1, featureId: 'FEAT-other', title: 0 }),
     'qa/features/second.yaml': featureText.replace('FEAT-order', 'FEAT-second').replace('REQ-a', 'REQ-second'),
-    'qa/questions/Q-other.yaml': JSON.stringify({ feature: 'FEAT-other', question: 3 }),
+    'qa/questions/Q-other.yaml': JSON.stringify({ schemaVersion: 1, feature: 'FEAT-other', question: 3 }),
     'qa/defects/unfinished': 'draft',
     'qa/generated/invalid': 'generated',
   });
@@ -280,7 +280,7 @@ test.each([
     ...base, [approvedPath]: JSON.stringify(approved), [waiverPath]: JSON.stringify(waiver), [path]: JSON.stringify(raw),
   });
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env: {}, gate: 'gate1', featureId: plan.featureId });
-  expect(input.snapshot?.duplicateDecisionIds).toStrictEqual(id === approved.id ? [id] : []);
+  expect(input.snapshot?.duplicateIds).toStrictEqual([id]);
   for (const gate of ['gate1', 'gate1+2'] as const) {
     const result = await review(gate);
     expect(result.diagnostics).toContainEqual(expect.objectContaining({
@@ -451,7 +451,7 @@ test('distinguishes an unfinished owner from a missing one even before schema va
   const value = { ...question, id: 'Q-other', feature: 'FEAT-other' };
   const { cwd, review } = await setup({
     ...base, [path]: JSON.stringify(value),
-    [otherFeature]: JSON.stringify({ featureId: value.feature, title: '' }),
+    [otherFeature]: JSON.stringify({ schemaVersion: 1, featureId: value.feature, title: '' }),
   });
   expect((await review('gate1')).reviewHash).toBeDefined();
   await put(cwd, { [path]: JSON.stringify({ ...value, feature: 'FEAT-ordr', schemaVersion: 2 }) });

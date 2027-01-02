@@ -1,6 +1,6 @@
 import {
   parseDecision, parseDesign, parseExternalCharter, parseIncompleteness,
-  parsePlan, parseProject, parseQuestion,
+  parsePlan, parseProject, parseQuestion, SCHEMA_VERSION,
   type DecisionRecord, type GateKind, type Parsed, type SchemaProblem,
 } from '@veridia/schema';
 import type { ArtifactReader } from './artifact-store.ts';
@@ -77,7 +77,9 @@ export async function readReviewInput(
     }
     const { value: raw, lines } = yaml.document;
     const facts = documentFacts(input, raw, lines, planOnly);
-    const owner = facts.ownerFeatureId;
+    // 版が異なれば所属の読み方も保証できないので、別の機能の資料とはみなさない。
+    const version = (raw as { schemaVersion?: unknown } | null)?.schemaVersion;
+    const owner = version === SCHEMA_VERSION ? facts.ownerFeatureId : null;
     const related = !owner || owner === featureId;
     const scoped = category === 'questions' || category === 'incompleteness';
     const scope = scoped && isPlainRecord(raw) ? raw.scope : undefined;
@@ -146,7 +148,7 @@ export async function readReviewInput(
     }
   }
 
-  const { diagnostics: references, duplicateDecisionIds } = reviewReferences(docs, featureId);
+  const { diagnostics: references, duplicateIds } = reviewReferences(docs, featureId);
   diagnostics.push(...references);
   if (diagnostics.some(d => d.code === 'duplicate_id' && d.pointer === '/featureId')) feature = undefined;
   if (!feature && !diagnostics.length) {
@@ -157,7 +159,7 @@ export async function readReviewInput(
   }
   const request = { gate, featureId, diagnostics };
   if (!project || !feature) return { ...request, snapshot: undefined, questions };
-  const sources = { project, feature, questions, incompleteness, charters, decisions, duplicateDecisionIds, draftReferences, unparsed };
+  const sources = { project, feature, questions, incompleteness, charters, decisions, duplicateIds, draftReferences, unparsed };
   if (designUnread) {
     return { ...request, snapshot: undefined, partial: { ...sources, watch: { environment: { kind: 'unknown' }, files: 'unavailable' } } };
   }
