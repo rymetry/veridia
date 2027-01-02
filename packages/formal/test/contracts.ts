@@ -5,7 +5,7 @@ import type {
   SolverCandidateInfo,
   SolverStageAttempt,
 } from '../src/index.ts';
-import type { SessionRunResult } from '../src/types.ts';
+import type { SessionRunResult, SmtQuery } from '../src/types.ts';
 
 export function checkContracts(solver: SolverCandidateInfo) {
   const cache = { directory: null, action: 'not_needed' } as const;
@@ -42,6 +42,8 @@ export function checkContracts(solver: SolverCandidateInfo) {
   ({ stage: 'native', source: 'path', status: 'selected', location: '/bin/z3', reason: '不要' } satisfies SolverStageAttempt);
   // @ts-expect-error unusable には location と reason が必須。
   ({ stage: 'native', source: 'path', status: 'unusable', location: '/bin/z3' } satisfies SolverStageAttempt);
+  // @ts-expect-error 問いごとの予算は省略できない。
+  ({ id: 'q', script: '(assert true)' } satisfies SmtQuery);
   // @ts-expect-error PATH 候補を返すときは実行結果 answer が必須。
   ({ ok: true, solver: pathSolver, attempts } satisfies FoundSolver<number>);
   // @ts-expect-error PATH 以外の候補には answer を持たせない。

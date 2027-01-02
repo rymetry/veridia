@@ -11,8 +11,6 @@ import type {
 } from './types.ts';
 import { WASM_BRIDGE_SCRIPT } from './wasm-bridge.ts';
 
-const QUERY_OPERATIONS = { check: 'check-sat', value: 'get-value', reason: 'get-info :reason-unknown' };
-
 export interface RunnerOptions {
   readonly solver: SolverCandidateInfo;
   readonly cwd: string;
@@ -102,8 +100,8 @@ export async function runWithSolverSession<TFinal, TCommitted = never>(
       query: sequential((query: SmtQuery) => {
         const prefix = `${nonce}:${index++}`;
         let operation = '入力検証';
-        return executeQuery(query, (smt, reset, suffix) => {
-          operation = QUERY_OPERATIONS[suffix];
+        return executeQuery(query, ({ suffix, operation: current, reset, smt }) => {
+          operation = current;
           return step(suffix === 'value' ? expandModelValues(smt, version) : smt, reset, `${prefix}:${suffix}`);
         })
           .then((answer) => {
