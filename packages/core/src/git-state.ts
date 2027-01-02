@@ -6,7 +6,7 @@ import {
   listIgnored,
   listRecorded,
   readAttributes,
-  runGit,
+  readGitText,
   type Environment,
   type GitRunner,
   type Place,
@@ -47,11 +47,11 @@ async function readPlace(
   isWorkspace: Place['isWorkspace'],
   optional = false,
 ): Promise<Place | undefined> {
-  const location = await runGit(git, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+  const location = await readGitText(git, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (location?.code !== 0) return undefined;
   const prefix = /true\n([^]*)\n/.exec(location.output)?.[1];
   if (prefix === undefined) return undefined;
-  const ignoreCase = await runGit(git, ['config', '--type=bool', 'core.ignorecase']);
+  const ignoreCase = await readGitText(git, ['config', '--type=bool', 'core.ignorecase']);
   // 設定がないと 1 を返す。
   if (ignoreCase?.code !== 0 && ignoreCase?.code !== 1) {
     if (optional) return undefined;
@@ -71,8 +71,9 @@ export async function canUseIndex(
   reader: Pick<IndexReader, 'findUpward' | 'isWorkspace'>,
   paths: readonly string[],
 ): Promise<boolean> {
-  if (!(await reader.findUpward('.git'))) return true;
+  // 待っている間に env が書き換えられても、呼び出したときの内容で動かす。
   const git = createGitRunner(cwd, env);
+  if (!(await reader.findUpward('.git'))) return true;
   const place = await readPlace(git, reader.isWorkspace, true);
   if (!place) return false;
   // core.ignorecase が false でも、記録名と実名が同じファイルを指す場合がある。

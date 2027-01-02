@@ -73,7 +73,7 @@ export type GitRunner = (args: readonly string[]) => Promise<GitResult<Buffer> |
  * 1回の操作の中で使い回す、PATH の絶対パスから git を探して動かす関数。
  * 名前だけで起動すると、Windows では作業ディレクトリが先に探され、ワークスペースに置かれた git.exe が動いてしまう。
  * 操作の途中で別の git に替わらないよう、最初に起動できたパスに固定し、後で起動できなくなっても探し直さない。
- * 最初の答えが返るまでは固定されないので、並列に使うのはその後にする。
+ * 最初から並列に呼ばれても、探すのは1回だけにする。後から来た問いは、その結果を待ち、見つかったパスで動かす。
  */
 export function createGitRunner(cwd: string, env: Environment): GitRunner {
   // Windows では Path と書かれていることがある。
@@ -84,13 +84,13 @@ export function createGitRunner(cwd: string, env: Environment): GitRunner {
     .map((directory) => join(directory, 'git'));
   const inherited = { ...environmentForGit(env), GIT_NO_LAZY_FETCH: '1' };
   let resolved: string | undefined;
+  let finding: ReturnType<GitRunner> | undefined;
   async function invoke(file: string, args: readonly string[]) {
     // ディレクトリでない項目などは、起動する前に例外になる。
     const result = await execute(file, cwd, inherited, args).catch(() => undefined);
     return result && typeof result.code !== 'string' ? result : undefined;
   }
-  return async (args) => {
-    if (resolved !== undefined) return invoke(resolved, args);
+  async function find(args: readonly string[]) {
     for (const candidate of candidates) {
       const result = await invoke(candidate, args);
       if (result) {
@@ -99,10 +99,25 @@ export function createGitRunner(cwd: string, env: Environment): GitRunner {
       }
     }
     return undefined;
+  }
+  return async (args) => {
+    if (resolved === undefined) {
+      if (!finding) {
+        finding = find(args).finally(() => {
+          finding = undefined;
+        });
+        return finding;
+      }
+      await finding;
+    }
+    return resolved === undefined ? undefined : invoke(resolved, args);
   };
 }
 
-export async function runGit(git: GitRunner, args: readonly string[]): Promise<GitResult | undefined> {
+export async function readGitText(
+  git: GitRunner,
+  args: readonly string[],
+): Promise<GitResult | undefined> {
   const result = await git(args);
   return result && { code: result.code, output: result.output.toString() };
 }
@@ -118,7 +133,7 @@ async function checkIgnore(
   args: readonly string[],
 ): Promise<readonly string[] | undefined> {
   // NUL で区切らせるには、入力でパスを渡す必要がある。入力を読むラッパーがあると届かないので、引数で渡す。
-  const result = await runGit(git, ['-c', 'core.quotePath=false', 'check-ignore', ...args]);
+  const result = await readGitText(git, ['-c', 'core.quotePath=false', 'check-ignore', ...args]);
   // 該当するパスがないと 1 を返す。
   if (result?.code !== 0 && result?.code !== 1) return undefined;
   return result.output.split('\n').slice(0, -1);
@@ -145,7 +160,7 @@ export async function readAttributes(
   options: readonly string[] = [],
 ): Promise<readonly (readonly string[])[] | undefined> {
   const args = [...options, 'check-attr', '-z', ...names, '--', ...paths];
-  const result = await runGit(git, args);
+  const result = await readGitText(git, args);
   if (result?.code !== 0) return undefined;
   // パス、属性名、値の3つ組が、指定した順に並ぶ。
   const values = fieldsOf(result).filter((_, index) => index % 3 === 2);
@@ -194,7 +209,7 @@ export async function listRecorded(
   const paths = names
     .flatMap((name) => [name, `${name}/**`])
     .map((name) => `:(${magic})${'*/'.repeat(depth)}${name}`);
-  const result = await runGit(git, ['ls-files', '-v', '-z', '--full-name', ...paths]);
+  const result = await readGitText(git, ['ls-files', '-v', '-z', '--full-name', ...paths]);
   if (result?.code !== 0) return undefined;
   const files = fieldsOf(result).map((field) => {
     const segments = field.slice(2).split('/');

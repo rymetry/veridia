@@ -40,8 +40,9 @@ export async function initializeWorkspace(
   env: Environment,
   projectFile: Uint8Array,
 ): Promise<Initialization> {
-  const store = await openInitialStore(cwd);
+  // 待っている間に env が書き換えられても、呼び出したときの内容で動かす。
   const git = createGitRunner(cwd, env);
+  const store = await openInitialStore(cwd);
   const found = await readGitState(git, store.isWorkspace);
   // worktree では、.git はファイルになる。
   const repository = found ? undefined : await store.findUpward('.git');

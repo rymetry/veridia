@@ -70,7 +70,7 @@ async function probe(changes: Record<string, Answer>, approved = false, files: R
     if (!command) return [128, ''];
     const pinned = args.includes('--attr-source=HEAD') && changes['pinned-' + command];
     const [code, output, stderr] = pinned || changes[command] || answers[command]!;
-    return [code, output.replace('ROOT', cwd), stderr];
+    return [code, output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!), stderr];
   });
   const env = { PATH: join(cwd, 'bin'), GIT_DIR: 'foreign', GIT_INDEX_FILE: 'foreign' };
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1+2', featureId: plan.featureId });
@@ -633,16 +633,16 @@ test.each(arrivals)('reads the same index whichever answer arrives first (%s, %s
 const ATTRIBUTE_FILES: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, '.gitattributes\0'] };
 const differentEol = 'i/lf    w/crlf  attr/-text            \t' + path + '\0';
 const late = ([
-  ['check-attr', [0, path + '\0filter\0custom\0']],
-  ['check-attr', [128, '']],
-  ['check-attr', undefined],
-  ['--eol', [0, differentEol]],
-  ['--eol', [128, '']],
-  ['--eol', undefined],
-] satisfies [string, Answer | undefined][]).flatMap(([name, answer]) =>
-  [true, false].map(pinned => ({ name, answer, pinned })));
+  ['check-attr', 'unsafe filter', [0, path + '\0filter\0custom\0']],
+  ['check-attr', 'failed', [128, '']],
+  ['check-attr', 'safe', undefined],
+  ['--eol', 'different', [0, differentEol]],
+  ['--eol', 'failed', [128, '']],
+  ['--eol', 'safe', undefined],
+] satisfies [string, string, Answer | undefined][]).flatMap(([name, label, answer]) =>
+  [true, false].map(pinned => ({ name, label, answer, pinned })));
 
-test.each(late)('converts nothing until the last attribute answer arrives ($name, pinned: $pinned, $answer)', async ({ name, answer, pinned }) => {
+test.each(late)('converts nothing until the last attribute answer arrives ($name, pinned: $pinned, $label)', async ({ name, answer, pinned }) => {
   const isPinned = (args: readonly string[]) => args.includes('--attr-source=HEAD');
   const held = holdAnswers(args => args.includes(name) && isPinned(args) === pinned);
   const good = answers[name]!;
@@ -652,7 +652,7 @@ test.each(late)('converts nothing until the last attribute answer arrives ($name
     ['pinned-' + name]: pinned ? answer ?? good : good,
   });
   const started = () => respond.mock.calls.map(([args]) => args);
-  await vi.waitFor(() => expect(started().filter(args => args.includes(name)).map(isPinned)).toStrictEqual([false, true]));
+  await vi.waitFor(() => expect(started().filter(args => args.includes(name)).map(isPinned).sort()).toStrictEqual([false, true]));
   // 偽の Git の答えはすぐ届くので、次の周回までには、保留した答えを待たない処理がすべて進む。
   await setImmediate();
   expect(started().flat()).not.toContain('hash-object');
@@ -667,5 +667,62 @@ test.each(late)('converts nothing until the last attribute answer arrives ($name
     expect(result.watch).toMatchObject({ ok: true, matches: [path] });
     expect(result.reviewHash).toBeDefined();
     expect(commands.filter(args => args.includes('hash-object'))).toHaveLength(1);
+  }
+});
+
+test('asks about the attributes of one name at a time, and converts nothing until all are known', async () => {
+  const held = holdAnswers(args => args.includes('check-attr'));
+  const review = probe({
+    ...ATTRIBUTE_FILES,
+    'core.ignorecase': [0, 'true\n'],
+    'check-attr': [0, 'ASKED\0filter\0unset\0'],
+  }, false, { 'Src/new.ts': source });
+  const converted = () => respond.mock.calls.filter(([args]) => args.includes('hash-object'));
+  const names = () => held.map(({ args }) => args.at(-1)!);
+  await vi.waitFor(() => expect(held).toHaveLength(2));
+  await setImmediate();
+  const [name] = names();
+  expect(['Src/new.ts', path]).toContain(name);
+  expect(names()).toStrictEqual([name, name]);
+  held[0]!.release();
+  await setImmediate();
+  expect(held).toHaveLength(2);
+  held[1]!.release();
+  await vi.waitFor(() => expect(held).toHaveLength(4));
+  const rest = name === path ? 'Src/new.ts' : path;
+  expect(names().slice(2)).toStrictEqual([rest, rest]);
+  held[2]!.release();
+  await setImmediate();
+  expect(converted()).toHaveLength(0);
+  held[3]!.release();
+  const { result } = await review;
+  expect(held).toHaveLength(4);
+  expect(converted()).toHaveLength(1);
+  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+  expect(result.reviewHash).toBeDefined();
+});
+
+test.each<{ label: string; answer: Answer; safe: boolean }>([
+  { label: 'a driver exists', answer: [0, 'filter.unset.clean\n'], safe: false },
+  { label: 'failed', answer: [128, ''], safe: false },
+  { label: 'no driver', answer: [1, ''], safe: true },
+])('converts nothing until it knows whether filter=unset names a driver ($label)', async ({ answer, safe }) => {
+  const held = holdAnswers(args => args.includes('--get-regexp'));
+  const review = probe({ config: answer });
+  const converted = () => respond.mock.calls.filter(([args]) => args.includes('hash-object'));
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  await setImmediate();
+  expect(held[0]!.args.slice(-3)).toStrictEqual(['--name-only', '--get-regexp', '^filter\\.unset\\.']);
+  expect(converted()).toHaveLength(0);
+  held[0]!.release();
+  const { result } = await review;
+  if (safe) {
+    expect(converted()).toHaveLength(1);
+    expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+    expect(result.reviewHash).toBeDefined();
+  } else {
+    expect(converted()).toHaveLength(0);
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(result).not.toHaveProperty('reviewHash');
   }
 });
