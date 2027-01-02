@@ -156,14 +156,14 @@ test('installs real WASM, reuses it offline and never starts a second process on
   const location = join(directory, 'node_modules', 'z3-solver', 'build', 'node.js');
   const solver = {
     kind: 'wasm', source: 'cache-wasm', stage: 'cache',
-    packageVersion: '5.5.0', version: expect.stringMatching(/^5\.5\.0\b/), location,
+    packageVersion: '5.5.0', version: expect.stringMatching(/^5\.5\.0(?:$| )/), location,
   };
   expect(installed).toMatchObject({ report: { solver } });
   expect(beforeCacheWrite).toHaveBeenCalledExactlyOnceWith(cache);
   expect(spawn).toHaveBeenCalledOnce();
   expect(get.mock.calls).toStrictEqual([...archives.keys()].map((url) => [url]));
   expect(JSON.parse(await readFile(join(directory, 'ready.json'), 'utf8'))).toMatchObject({
-    schemaVersion: 1, z3Version: expect.stringMatching(/^5\.5\.0\b/), packageVersion: '5.5.0',
+    schemaVersion: 1, z3Version: expect.stringMatching(/^5\.5\.0(?:$| )/), packageVersion: '5.5.0',
     manifestSha256: PINNED_ARCHIVES_MANIFEST_HASH, treeSha256: PINNED_STAGE3_TREE_SHA256,
     files: { 'node_modules/z3-solver/build/node.js': sha256(await readFile(location)) },
   });

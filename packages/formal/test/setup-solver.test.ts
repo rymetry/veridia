@@ -202,10 +202,15 @@ test('skips smoke queries after handshake when PATH Z3 is another version, but r
   });
   expect(query).not.toHaveBeenCalled();
 
-  // PATH の固定版は同じセッションでスモーククエリを実行する。
-  runCallback('5.5.0');
-  expect(await setup({ PATH: cwd }, false)).toMatchObject({ ok: true, report: { status: 'ready' } });
-  expect(query.mock.calls.map(([q]) => q)).toStrictEqual([...SMOKE_QUERIES]);
+  // PATH の固定版（ビルド情報付きを含む）は同じセッションでスモーククエリを実行する。
+  for (const version of ['5.5.0', '5.5.0 - build hashcode 1234567890ab']) {
+    query.mockClear();
+    runCallback(version);
+    expect(await setup({ PATH: cwd }, false)).toMatchObject({
+      ok: true, report: { status: 'ready', solver: { version } },
+    });
+    expect(query.mock.calls.map(([q]) => q)).toStrictEqual([...SMOKE_QUERIES]);
+  }
 
   // 明示指定は異版でもスモーククエリを実行する。
   query.mockClear();
