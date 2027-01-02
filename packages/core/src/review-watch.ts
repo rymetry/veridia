@@ -7,17 +7,16 @@ import {
 import { decisionHistory, featureInputs } from './decision-history.ts';
 import { decisionsUnread, type GateSnapshot } from './gate-decisions.ts';
 import type { SourceFile } from './gate-inputs.ts';
-import { runGitBytes, type Environment } from './git-settings.ts';
+import { createGitRunner, type Environment, type GitRunner } from './git-settings.ts';
 import { ATTRIBUTES_FILE, outsideCodeScope, PROJECT_FILE, TIER1_DIRECTORIES } from './layout.ts';
 import { isManagedPath, managedPathKey } from './managed-path.ts';
 import { glob } from './watch-glob.ts';
 import { isWatchBaseline, previousScope, type WatchEnvironment, type WatchSnapshot } from './watch-paths.ts';
 import { isPlainRecord, parseArtifact, type Diagnostic } from './workspace-facts.ts';
 
-type Git = (args: readonly string[]) => ReturnType<typeof runGitBytes>;
 type PreviousPaths = Extract<WatchEnvironment, { kind: 'git' }>['previousPaths'];
 
-async function treeEntries(git: Git, tree: string) {
+async function treeEntries(git: GitRunner, tree: string) {
   const result = await git(['ls-tree', '--full-tree', '-z', tree, '--']);
   if (result?.code !== 0) return;
   const records = result.output.toString().split('\0');
@@ -36,7 +35,7 @@ async function treeEntries(git: Git, tree: string) {
 
 type Workspace = { root: string; prefix: string; isWorkspace(path: string): Promise<boolean> };
 
-async function fromHead(git: Git, head: string, workspace: Workspace, featureId: string, key: PathKey): Promise<PreviousPaths> {
+async function fromHead(git: GitRunner, head: string, workspace: Workspace, featureId: string, key: PathKey): Promise<PreviousPaths> {
   const { directory, pattern } = TIER1_DIRECTORIES[0];
   let tree = head;
   let folder = workspace.root;
@@ -91,7 +90,7 @@ type Index = {
   key: PathKey; spelling(path: string): Promise<string | undefined>;
 };
 
-async function locate(cwd: string, git: Git) {
+async function locate(cwd: string, git: GitRunner) {
   const reader = await openIndexReader(cwd);
   const marker = await reader.findUpward('.git');
   // Git は .git のほか、上位の Git ディレクトリに core.worktree がある構成も認識する。
@@ -103,7 +102,7 @@ async function locate(cwd: string, git: Git) {
   return { root, prefix: prefix!, isWorkspace: (path: string) => isWorkspaceDirectory(root, path, prefix!) };
 }
 
-async function readIndex(git: Git, { root, prefix, isWorkspace }: Workspace): Promise<Index | undefined> {
+async function readIndex(git: GitRunner, { root, prefix, isWorkspace }: Workspace): Promise<Index | undefined> {
   async function enabled(name: string) {
     const config = await git(['config', '--type=bool', name]);
     if (config?.code === 1) return false;
@@ -160,7 +159,7 @@ async function readIndex(git: Git, { root, prefix, isWorkspace }: Workspace): Pr
   return { root, prefix, parents, entries: selected.flat(), key, spelling };
 }
 
-async function environment(git: Git, workspace: Workspace, featureId: string, confirmed: boolean, key: PathKey): Promise<WatchEnvironment> {
+async function environment(git: GitRunner, workspace: Workspace, featureId: string, confirmed: boolean, key: PathKey): Promise<WatchEnvironment> {
   const unknown = { kind: 'unknown' } as const;
   const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (head?.code === 1) {
@@ -182,7 +181,7 @@ function blobId(bytes: Uint8Array, oid: string) {
     .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-async function convertibleAttributes(git: Git, path: string, source: readonly string[]) {
+async function convertibleAttributes(git: GitRunner, path: string, source: readonly string[]) {
   // --all なら filter=unspecified も属性名が残る。-filter と filter=unset は同じ出力になる。
   const attrs = await git([...source, 'check-attr', '-z', '--all', '--', path]);
   if (attrs?.code !== 0) return;
@@ -207,7 +206,7 @@ async function convertibleAttributes(git: Git, path: string, source: readonly st
   return values.sort().join('\0');
 }
 
-async function effectiveEol(git: Git, path: string, source: readonly string[]) {
+async function effectiveEol(git: GitRunner, path: string, source: readonly string[]) {
   // ls-files は pathspec でインデックスを刈り込むため、欠落した祖先 .gitattributes も対象に含める。
   const attrSpecs = ancestorsOf(path).map(directory => ':(top,literal)' + directory + ATTRIBUTES_FILE);
   const result = await git([...source, 'ls-files', '--eol', '--cached', '--others', '--full-name', '-z',
@@ -221,7 +220,7 @@ async function effectiveEol(git: Git, path: string, source: readonly string[]) {
 }
 
 async function storedBytes(
-  git: Git, { disk: path, bytes }: SourceFile & { disk: string }, tracked: readonly string[],
+  git: GitRunner, { disk: path, bytes }: SourceFile & { disk: string }, tracked: readonly string[],
   eolPath: string, fullPath: string, source: readonly string[],
 ) {
   // Git は属性ファイルの記録をディレクトリ名の大小文字まで区別して探す。
@@ -264,7 +263,7 @@ function ancestorsOf(path: string) {
   return ['', ...Array.from(path.matchAll(/\//g), ({ index }) => path.slice(0, index + 1))];
 }
 
-async function collect(cwd: string, git: Git, index: Index | undefined, paths: readonly string[]) {
+async function collect(cwd: string, git: GitRunner, index: Index | undefined, paths: readonly string[]) {
   const patterns = paths.map(glob);
   const matches = (path: string, prefix: boolean) => patterns.some(match => match?.(path, prefix));
   const names = new Map<string, TrackedName>();
@@ -389,14 +388,15 @@ async function findIncompleteSources(
 export async function readReviewWorkspace(
   cwd: string, env: Environment, planOnly: boolean, files: readonly SourceFile[], diagnostics: Diagnostic[],
 ) {
-  const git: Git = async args => {
-    const result = await runGitBytes(cwd, env, [
+  const run = createGitRunner(cwd, env);
+  const readOnlyGit: GitRunner = async args => {
+    const result = await run([
       '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'advice.sparseIndexExpanded=false', ...args,
     ]);
     if (!result?.stderr?.length) return result;
   };
-  const location = await locate(cwd, git).catch(() => undefined);
-  const index = location && location !== 'non_git' ? await readIndex(git, location).catch(() => undefined) : undefined;
+  const location = await locate(cwd, readOnlyGit).catch(() => undefined);
+  const index = location && location !== 'non_git' ? await readIndex(readOnlyGit, location).catch(() => undefined) : undefined;
   // 一覧の診断のうち、実在する項目を指すのは unexpected_file だけ。
   const unexpected = diagnostics.filter(({ code }) => code === 'unexpected_file');
   const problems = index || location === 'non_git'
@@ -413,11 +413,11 @@ export async function readReviewWorkspace(
     const watchHistory = decisionsUnread(input) ? 'unrecoverable' : prior.watch;
     const skipHead = watchHistory === 'unrecoverable' || watchHistory.confirmed;
     const place = location === 'non_git' ? { kind: 'non_git' } as const
-      : await environment(git, location, featureId, skipHead, index?.key ?? (name => name)).catch(() => unknown);
+      : await environment(readOnlyGit, location, featureId, skipHead, index?.key ?? (name => name)).catch(() => unknown);
     const watch: WatchSnapshot = { environment: place, files: 'unavailable' };
     const scope = previousScope(watch, watchHistory);
     if (place.kind === 'unknown' || (location !== 'non_git' && !index)) return { watch };
-    const read = (paths: readonly string[]) => collect(cwd, git, index, paths).catch(() => 'unavailable' as const);
+    const read = (paths: readonly string[]) => collect(cwd, readOnlyGit, index, paths).catch(() => 'unavailable' as const);
     const saved = gate2 && !gate2.conflict ? gate2.decision.baseline : undefined;
     const comparison = isWatchBaseline(saved) ? [...saved.previousPaths, ...saved.currentPaths] : undefined;
     let current = watch;

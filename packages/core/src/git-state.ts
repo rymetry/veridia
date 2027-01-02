@@ -1,12 +1,14 @@
 import type { IndexReader } from './artifact-store.ts';
 import {
   ARTIFACTS,
+  createGitRunner,
   GENERATED,
   listIgnored,
   listRecorded,
   readAttributes,
   runGit,
   type Environment,
+  type GitRunner,
   type Place,
   type RecordedFile,
 } from './git-settings.ts';
@@ -41,16 +43,15 @@ const FILES = [IGNORE_FILE, ATTRIBUTES_FILE, ARTIFACT_ATTRIBUTES_FILE, PROJECT_F
 
 /** 作業ツリーの中だという答えが得られなければ undefined。 */
 async function readPlace(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   isWorkspace: Place['isWorkspace'],
   optional = false,
 ): Promise<Place | undefined> {
-  const location = await runGit(cwd, env, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+  const location = await runGit(git, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (location?.code !== 0) return undefined;
   const prefix = /true\n([^]*)\n/.exec(location.output)?.[1];
   if (prefix === undefined) return undefined;
-  const ignoreCase = await runGit(cwd, env, ['config', '--type=bool', 'core.ignorecase']);
+  const ignoreCase = await runGit(git, ['config', '--type=bool', 'core.ignorecase']);
   // 設定がないと 1 を返す。
   if (ignoreCase?.code !== 0 && ignoreCase?.code !== 1) {
     if (optional) return undefined;
@@ -71,17 +72,18 @@ export async function canUseIndex(
   paths: readonly string[],
 ): Promise<boolean> {
   if (!(await reader.findUpward('.git'))) return true;
-  const place = await readPlace(cwd, env, reader.isWorkspace, true);
+  const git = createGitRunner(cwd, env);
+  const place = await readPlace(git, reader.isWorkspace, true);
   if (!place) return false;
   // core.ignorecase が false でも、記録名と実名が同じファイルを指す場合がある。
-  const recorded = await listRecorded(cwd, env, { ...place, ignoresCase: true }, ['.veridia']);
+  const recorded = await listRecorded(git, { ...place, ignoresCase: true }, ['.veridia']);
   if (!recorded) return false;
   if (recorded.length > 0) {
     throw new OperationError('WORKSPACE_CONFLICT', '.veridia 内に Git が追跡するファイルがあります。', {
       path: recorded[0]!.path,
     });
   }
-  const ignored = await listIgnored(cwd, env, paths);
+  const ignored = await listIgnored(git, paths);
   return ignored !== undefined && paths.every((path) => ignored.includes(path));
 }
 
@@ -107,15 +109,14 @@ function leavesLineEndings([text, eol, crlf]: readonly string[]): boolean {
 
 /** 利用者が反対の指定をしている場所には、足さない。Git で確かめられなければ undefined。 */
 async function chooseAttributeSettings(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   prefix: string,
 ): Promise<AttributeSettings | undefined> {
   // 足した行は全員で共有するので、実行した人だけの設定では変えない。
   // .git/info/attributes だけは、読ませない方法が Git にない。そこに指定があれば、足さずに警告することになる。
   const shared = ['-c', 'core.attributesFile='];
   const names = ['text', 'eol', 'crlf', 'linguist-generated'];
-  const attributes = await readAttributes(cwd, env, names, ARTIFACTS, shared);
+  const attributes = await readAttributes(git, names, ARTIFACTS, shared);
   if (!attributes) return undefined;
   // 属性の答えからは、どのファイルの指定かが分からない。最上位なら、足す行と同じファイルか、それに勝つファイルにしかない。
   const isCollapsible =
@@ -134,15 +135,14 @@ async function chooseAttributeSettings(
 
 /** 作業ツリーの中だという答えが得られなければ undefined。リポジトリの外のほか、Git を起動できないときや、所有者の違い、壊れた設定でもそうなる。 */
 export async function readGitState(
-  cwd: string,
-  env: Environment,
+  git: GitRunner,
   isWorkspace: (path: string) => Promise<boolean>,
 ): Promise<GitState | undefined> {
-  const place = await readPlace(cwd, env, isWorkspace);
+  const place = await readPlace(git, isWorkspace);
   if (!place) return undefined;
   const [recorded, attributes] = await Promise.all([
-    listRecorded(cwd, env, place, [IGNORE_FILE, ATTRIBUTES_FILE, 'qa']),
-    chooseAttributeSettings(cwd, env, place.prefix),
+    listRecorded(git, place, [IGNORE_FILE, ATTRIBUTES_FILE, 'qa']),
+    chooseAttributeSettings(git, place.prefix),
   ]);
   if (!recorded) throw unreadable();
   return { place, recorded, attributes };

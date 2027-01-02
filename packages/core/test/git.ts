@@ -4,6 +4,7 @@ import { readFile, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { openInitialStore } from '../src/artifact-store.ts';
+import { createGitRunner } from '../src/git-settings.ts';
 import { readGitState, type GitState } from '../src/git-state.ts';
 import type { Environment } from '../src/index.ts';
 import { emptyWorkspace, put, type Files } from './workspace.ts';
@@ -11,7 +12,7 @@ import { emptyWorkspace, put, type Files } from './workspace.ts';
 const searchPaths = new Map<string, string>();
 
 /**
- * 製品コードが選ぶ Git のディレクトリを先頭に置いた PATH。製品コードは PATH を先頭から順に試すので、空振りの起動が減る。
+ * 製品コードが選ぶ Git のディレクトリを先頭に置いた PATH。製品コードは、操作ごとに PATH を先頭から順に試すので、空振りの起動が減る。
  * 壊れた Git も、製品コードと同じくそこで選ぶ。読み飛ばすと、別の Git を検証することになる。
  */
 function searchPathFrom(rawPath: string, SystemRoot: string | undefined): string {
@@ -122,7 +123,7 @@ export async function repositoryWith(files: Files): Promise<string> {
 }
 
 export async function stateOf(root: string, env = gitEnvironment()): Promise<GitState | undefined> {
-  return readGitState(root, env, (await openInitialStore(root)).isWorkspace);
+  return readGitState(createGitRunner(root, env), (await openInitialStore(root)).isWorkspace);
 }
 
 /** 上のディレクトリの名前だけを変える。前の名前では開けないファイルシステムでは、リンクを作り、開けるところと同じ状態にする。 */
