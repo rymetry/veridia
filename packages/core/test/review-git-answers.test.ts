@@ -10,7 +10,7 @@ import { approval, watched } from './gate-approval-fixtures.ts';
 import { featureText, now, plan, project } from './gate-fixtures.ts';
 import { workspaceWith } from './workspace.ts';
 
-type Answer = readonly [code: number, stdout: string, stderr?: string];
+type Answer = readonly [code: number, stdout: string | Buffer, stderr?: string];
 const respond = vi.hoisted(() => vi.fn<(args: readonly string[], options: ExecFileOptions) => Answer>());
 /** 返した Promise が解決するまで、その問いの答えを遅らせる。 */
 const hold = vi.hoisted(() => vi.fn<(args: readonly string[]) => Promise<void> | undefined>());
@@ -18,7 +18,7 @@ vi.mock('node:child_process', async original => ({
   ...await original<typeof import('node:child_process')>(),
   execFile(_file: string, args: readonly string[], options: ExecFileOptions, done: (error: unknown, stdout: Buffer, stderr: Buffer) => void) {
     const [code, text, stderr = ''] = respond(args, options);
-    const answer = () => done(code ? { code } : null, Buffer.from(text), Buffer.from(stderr));
+    const answer = () => done(code ? { code } : null, typeof text === 'string' ? Buffer.from(text) : text, Buffer.from(stderr));
     const held = hold(args);
     if (held) void held.then(answer);
     else answer();
@@ -37,6 +37,7 @@ const source = 'code\r\n';
 const blob = createHash('sha256').update('blob 5\0code\n').digest('hex');
 const answers: Record<string, Answer> = {
   '--is-inside-work-tree': [0, 'true\nROOT\n\n'],
+  '--absolute-git-dir': [0, 'ROOT/.git\n'],
   'HEAD': [0, head + '\n'],
   'symbolic-ref': [0, branch + '\n'],
   'show-ref': [1, ''],
@@ -52,11 +53,13 @@ const answers: Record<string, Answer> = {
   'hash-object': [0, blob + '\n'],
   ':(top,glob)**/.gitattributes': [0, ''],
   '--stage': [0, 'H 100644 ' + id + ' 0\t' + path + '\0'],
-  '--eol': [0, 'i/lf    w/crlf  attr/                 \t' + path + '\0'],
   'ls-files': [0, '0 lf \t' + path + '\0'],
 };
 
-async function probe(changes: Record<string, Answer>, approved = false, files: Record<string, string> = { [path]: source }) {
+async function probe(
+  changes: Record<string, Answer>, approved = false, files: Record<string, string> = { [path]: source },
+  custom?: (args: readonly string[]) => Answer | undefined,
+) {
   const prior = approval(watched(['src/*.ts']), 'gate1+2', 1);
   const cwd = await workspaceWith({
     '.git/HEAD': 'ref: ' + branch,
@@ -65,12 +68,14 @@ async function probe(changes: Record<string, Answer>, approved = false, files: R
     ...(approved && { [`qa/decisions/${prior.id}.yaml`]: JSON.stringify(prior) }),
   });
   onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const fill = ([code, output, stderr]: Answer, args: readonly string[]): Answer =>
+    [code, typeof output === 'string' ? output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!) : output, stderr];
   respond.mockReset().mockImplementation(args => {
+    const override = custom?.(args);
+    if (override) return fill(override, args);
     const command = [qa, features, ...Object.keys(answers)].find(key => args.includes(key) && !(key === 'HEAD' && args.includes('symbolic-ref')));
     if (!command) return [128, ''];
-    const pinned = args.includes('--attr-source=HEAD') && changes['pinned-' + command];
-    const [code, output, stderr] = pinned || changes[command] || answers[command]!;
-    return [code, output.replace('ROOT', cwd).replaceAll('ASKED', args.at(-1)!), stderr];
+    return fill(changes[command] || answers[command]!, args);
   });
   const env = { PATH: join(cwd, 'bin'), GIT_DIR: 'foreign', GIT_INDEX_FILE: 'foreign' };
   const input = await readReviewInput(await openArtifactReader(cwd), { cwd, env, gate: 'gate1+2', featureId: plan.featureId });
@@ -95,7 +100,7 @@ test('requests literal read-only Git operations and converts SHA-256 content wit
   const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'));
   expect(conversions.map(args => args.slice(5))).toStrictEqual([
     ['check-attr', '-z', '--all', '--', path],
-    ['hash-object', '--', path],
+    ['hash-object', '--path=' + path, '--', path],
   ]);
   expect(commands.findLast(args => args.includes('ls-files'))?.slice(-2)).toStrictEqual(['--', ':(top,literal)' + path]);
   expect(commands.find(args => args.includes(':(top,glob)**/.gitattributes'))?.slice(5)).toStrictEqual([
@@ -254,56 +259,253 @@ test('retains sparse records under a tracked case variant of the workspace prefi
   expect(result).not.toHaveProperty('reviewHash');
 });
 
-test('uses one verified attribute source for conversion and the line-ending lookup', async () => {
+test('refuses missing or malformed ancestor attribute records before conversion and converts once present', async () => {
   const sparse: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, '.gitattributes\0src/.gitattributes\0'] };
   const checkedOut = { [path]: source, '.gitattributes': '' };
-  const { commands, result } = await probe(sparse, false, checkedOut);
-  expect(result.reviewHash).toBeDefined();
-  const eolPaths = ['--', ':(top,literal)' + path, ':(top,literal).gitattributes', ':(top,literal)src/.gitattributes'];
-  expect(commands.filter(args => args.includes('--eol')).map(args => args.slice(-4))).toStrictEqual([eolPaths, eolPaths]);
-  const conversions = commands.filter(args => args.includes('check-attr') || args.includes('hash-object'))
-    .map(args => args.slice(5));
-  // 2つの check-attr は独立した問いなので、始まる順は問わない。
-  expect([...conversions.slice(0, 2).toSorted(), ...conversions.slice(2)]).toStrictEqual([
-    ['--attr-source=HEAD', 'check-attr', '-z', '--all', '--', path],
-    ['check-attr', '-z', '--all', '--', path],
-    ['--attr-source=HEAD', 'hash-object', '--', path],
-  ]);
-  expect(commands.findLast(args => args.includes('ls-files'))).toContain('--attr-source=HEAD');
-  const complete = await probe(sparse, false, { ...checkedOut, 'src/.gitattributes': '' });
-  expect(complete.result.reviewHash).toBe(result.reviewHash);
-  expect(complete.commands.flat()).not.toContain('--attr-source=HEAD');
-  const failure = await probe({ ...sparse, 'pinned-check-attr': [128, answers['check-attr']![1]] });
-  expect(failure.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
-  expect(failure.commands.flat()).not.toContain('hash-object');
+  const omitted = await probe(sparse, false, checkedOut);
+  expect(omitted.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(omitted.result).not.toHaveProperty('reviewHash');
+  expect(omitted.commands.flat()).not.toContain('check-attr');
+  expect(omitted.commands.flat()).not.toContain('hash-object');
 
-  const eolCases: Record<string, Answer>[] = [
-    { 'pinned---eol': [0, 'i/lf    w/crlf  attr/-text            \t' + path + '\0'] },
-    { 'pinned---eol': [128, ''] },
-    { '--eol': [0, 'i/lf    w/crlf  attr/                 \t' + path] },
-    { '--eol': [0, ''] },
-    { '--eol': [0, ('i/lf    w/crlf  attr/                 \t' + path + '\0').repeat(2)] },
-    { '--eol': [0, 'i/lf    w/crlf  missing               \t' + path + '\0'] },
-    { '--eol': [0, 'unexpected ' + answers['--eol']![1]] },
+  const truncated = await probe({ ':(top,glob)**/.gitattributes': [0, '.gitattributes'] }, false, checkedOut);
+  expect(truncated.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(truncated.commands.flat()).not.toContain('check-attr');
+
+  const complete = await probe(sparse, false, { ...checkedOut, 'src/.gitattributes': '' });
+  expect(complete.result.reviewHash).toBeDefined();
+  expect(complete.commands.flat()).not.toContain('--attr-source=HEAD');
+  expect(complete.commands.flat()).not.toContain('--eol');
+});
+
+test('compares candidate attributes independent of order, preserves field boundaries, and rejects mismatched candidate hashes', async () => {
+  const base: Record<string, Answer> = { 'core.ignorecase': [0, 'true\n'] };
+  const files = { 'Src/new.ts': source };
+  const attrFor = (name: string, pairs: readonly [string, string][]) =>
+    pairs.map(([k, v]) => `${name}\0${k}\0${v}\0`).join('');
+
+  const reordered = await probe(base, false, files, args => {
+    if (!args.includes('check-attr')) return;
+    const target = args.at(-1)!;
+    const pairs: [string, string][] = target === path
+      ? [['text', 'set'], ['owner', 'app'], ['eol', 'lf']]
+      : [['eol', 'lf'], ['owner', 'app'], ['text', 'set']];
+    return [0, attrFor(target, pairs)];
+  });
+  expect(reordered.result.reviewHash).toBeDefined();
+  expect(reordered.commands.filter(args => args.includes('hash-object')).map(args => args.slice(5)).toSorted()).toStrictEqual([
+    ['hash-object', '--path=Src/new.ts', '--', 'Src/new.ts'],
+    ['hash-object', '--path=' + path, '--', 'Src/new.ts'],
+  ]);
+
+  const distinctPairs: [readonly [string, string][], readonly [string, string][]][] = [
+    [[['text', 'set']], [['text', 'auto']]],
+    [[['ident', 'set']], [['iden', 'tset']]],
+    [[['a', 'xb'], ['c', 'z']], [['a', 'x'], ['bc', 'z']]],
+    [[['text', 'auto']], [['texta', 'uto']]],
+    [[['channel', 'reviewx'], ['text', 'set']], [['channel', 'review'], ['xtext', 'set']]],
   ];
-  for (const broken of eolCases) {
-    const refused = await probe({ ...sparse, ...broken }, false, checkedOut);
+  for (const [diskAttrs, trackedAttrs] of distinctPairs) {
+    const refused = await probe(base, false, files, args => {
+      if (!args.includes('check-attr')) return;
+      const target = args.at(-1)!;
+      return [0, attrFor(target, target === path ? trackedAttrs : diskAttrs)];
+    });
     expect(refused.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(refused.result).not.toHaveProperty('reviewHash');
     expect(refused.commands.flat()).not.toContain('hash-object');
   }
+
+  const mismatchedOid = await probe(base, false, files, args => {
+    if (args.includes('check-attr')) return [0, attrFor(args.at(-1)!, [['text', 'set']])];
+    if (args.includes('hash-object')) {
+      return [0, (args.includes('--path=' + path) ? blob : createHash('sha256').update('blob 6\0code\r\n').digest('hex')) + '\n'];
+    }
+  });
+  expect(mismatchedOid.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(mismatchedOid.result).not.toHaveProperty('reviewHash');
+
+  const emptyOid = await probe({ 'hash-object': [0, '\n'] });
+  expect(emptyOid.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
 });
+
+test.each([
+  ['src/new.ts', 'Src/new.ts'], ['src/変更.ts', 'Src/変更.ts'],
+])('distinguishes attribute values that are not UTF-8 for %s', async (tracked, disk) => {
+  const base: Record<string, Answer> = {
+    'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'H 100644 ' + id + ' 0\t' + tracked + '\0'], 'ls-files': [0, '0 lf \t' + tracked + '\0'],
+  };
+  const owners = (trackedOwner: number, diskOwner: number) => (args: readonly string[]): Answer | undefined => {
+    if (!args.includes('check-attr')) return;
+    const name = args.at(-1)!;
+    return [0, Buffer.concat([
+      Buffer.from(name + '\0owner\0'), Buffer.from([name === tracked ? trackedOwner : diskOwner, 0]),
+    ])];
+  };
+  const agreed = await probe(base, false, { [disk]: source }, owners(0xa6, 0xa6));
+  expect(agreed.result.reviewHash).toBeDefined();
+  const differing = await probe(base, false, { [disk]: source }, owners(0xa6, 0xa7));
+  expect(differing.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(differing.result).not.toHaveProperty('reviewHash');
+  expect(differing.commands.flat()).not.toContain('hash-object');
+});
+
+const recorded = 'app/' + path;
+const renamed: Record<string, Answer> = {
+  HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/\n'], 'core.ignorecase': [0, 'true\n'],
+  '--stage': [0, 'H 100644 ' + id + ' 0\t' + recorded + '\0'], 'ls-files': [0, '0 crlf text\t' + recorded + '\0'],
+};
+const sameText = (args: readonly string[]): Answer | undefined =>
+  args.includes('check-attr') ? [0, `${args.at(-1)!}\0text\0set\0`] : undefined;
+
+test('converts the recorded spelling of a renamed workspace from the top directory and the local spelling in place', async () => {
+  const { input, result, commands } = await probe(renamed, false, undefined, sameText);
+  expect(result.reviewHash).toBeDefined();
+  expect(input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from('code\n') }]);
+  const root = commands.find(args => args.includes('-C'))?.[6];
+  const asked = (name: string, recheck: boolean) => commands
+    .filter(args => args.includes(name) && args.includes('core.autocrlf=false') === recheck)
+    .map(args => args.slice(5)).toSorted();
+  expect(asked('hash-object', false)).toStrictEqual([
+    ['-C', root, 'hash-object', '--path=' + recorded, '--', 'App/' + path],
+    ['hash-object', '--path=' + path, '--', path],
+  ]);
+  expect(asked('hash-object', true)).toStrictEqual([
+    ['-C', root, '-c', 'core.autocrlf=false', 'hash-object', '--path=' + recorded, '--', 'App/' + path],
+    ['-c', 'core.autocrlf=false', 'hash-object', '--path=' + path, '--', path],
+  ]);
+  expect(asked('--absolute-git-dir', false)).toStrictEqual([
+    ['-C', root, 'rev-parse', '--absolute-git-dir'], ['rev-parse', '--absolute-git-dir'],
+  ]);
+});
+
+test('refuses different attributes under the recorded spelling of a renamed workspace', async () => {
+  const { result, commands } = await probe(renamed, false, undefined, args => args.includes('check-attr')
+    ? [0, `${args.at(-1)!}\0text\0${args.at(-1) === '../' + recorded ? 'unset' : 'set'}\0`] : undefined);
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+  expect(commands.flat()).not.toContain('hash-object');
+});
+
+test.each([false, true])('refuses a different conversion of the recorded spelling alone (core.autocrlf=false: %s)', async recheck => {
+  const crlf = createHash('sha256').update('blob 6\0code\r\n').digest('hex');
+  const { result } = await probe(renamed, false, undefined, args =>
+    args.includes('hash-object') && args.includes('-C') && args.includes('core.autocrlf=false') === recheck
+      ? [0, crlf + '\n'] : sameText(args));
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+});
+
+test.each<[string, Answer, Answer]>([
+  ['the top directory belongs to another repository', [0, 'ROOT/inner\n'], [0, 'ROOT/.git\n']],
+  ['no repository is found from the top directory', [0, 'ROOT/.git\n'], [128, 'ROOT/.git\n']],
+  ['the current repository cannot be identified', [128, 'ROOT/.git\n'], [0, 'ROOT/.git\n']],
+])('refuses a renamed workspace before conversion when %s', async (_, here, there) => {
+  const { result, commands } = await probe(renamed, false, undefined, args =>
+    args.includes('--absolute-git-dir') ? (args.includes('-C') ? there : here) : sameText(args));
+  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  expect(result).not.toHaveProperty('reviewHash');
+  expect(commands.flat()).not.toContain('hash-object');
+});
+
+test('identifies the repository once for several files and never without an outside spelling', async () => {
+  const names = ['src/a.ts', 'src/b.ts'];
+  const several = await probe({
+    ...renamed, '--stage': [0, names.map(name => 'H 100644 ' + id + ' 0\tapp/' + name + '\0').join('')],
+  }, false, { 'src/a.ts': source, 'src/b.ts': source }, args => args.some(arg => arg.startsWith('--format='))
+    ? [0, '0 lf text\t' + args.at(-1)!.replace(':(top,literal)', '') + '\0'] : sameText(args));
+  expect(several.result.watch).toMatchObject({ ok: true, matches: names });
+  expect(several.commands.filter(args => args.includes('--absolute-git-dir'))).toHaveLength(2);
+
+  const inside = await probe({ 'core.ignorecase': [0, 'true\n'] }, false, { 'Src/new.ts': source }, sameText);
+  expect(inside.result.reviewHash).toBeDefined();
+  expect(inside.commands.flat()).not.toContain('--absolute-git-dir');
+});
+
+test('checks attr.tree once only when multiple candidate paths exist and refuses when configured or unreadable', async () => {
+  const single = await probe({ 'attr.tree': [0, 'HEAD\n'] });
+  expect(single.result.reviewHash).toBeDefined();
+  expect(single.commands.filter(args => args.includes('attr.tree'))).toHaveLength(0);
+
+  for (const answer of [[0, 'HEAD\n'], [128, '']] as Answer[]) {
+    const blocked = await probe({ 'core.ignorecase': [0, 'true\n'] }, false, { 'Src/new.ts': source }, args =>
+      args.includes('attr.tree') ? answer : sameText(args));
+    expect(blocked.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+    expect(blocked.result).not.toHaveProperty('reviewHash');
+    expect(blocked.commands.flat()).not.toContain('hash-object');
+  }
+
+  const twoStage = ['src/a.ts', 'src/b.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
+  const twoFiles = await probe({
+    'core.ignorecase': [0, 'true\n'], '--stage': [0, twoStage],
+  }, false, { 'Src/a.ts': source, 'Src/b.ts': source }, args => {
+    if (args.includes('check-attr')) return [0, ''];
+    if (args.includes('ls-files') && args.includes('--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)')) {
+      const target = args.at(-1)!.replace(':(top,literal)', '');
+      return [0, '0 lf \t' + target + '\0'];
+    }
+  });
+  expect(twoFiles.result.reviewHash).toBeDefined();
+  expect(twoFiles.commands.filter(args => args.includes('attr.tree'))).toHaveLength(1);
+});
+
+test.each(['crlf', 'mixed'] as const)(
+  'rechecks multi-candidate hash-object with core.autocrlf=false before returning on i/%s',
+  async indexEol => {
+    const crlfBlob = createHash('sha256').update('blob 6\0code\r\n').digest('hex');
+    const base: Record<string, Answer> = { 'core.ignorecase': [0, 'true\n'] };
+    const files = { 'Src/new.ts': source };
+
+    for (const [eolAttr, expectedText] of [['text', 'code\n'], ['text=auto', source]] as const) {
+      for (const divergeOnTracked of [true, false]) {
+        const diverged = await probe(base, false, files, args => {
+          if (args.includes('check-attr')) return [0, `${args.at(-1)!}\0text\0set\0`];
+          if (args.includes('ls-files') && args.includes('--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)')) {
+            return [0, `0 ${indexEol} ${eolAttr}\t${path}\0`];
+          }
+          if (args.includes('hash-object') && args.includes('core.autocrlf=false')) {
+            const isTracked = args.includes('--path=' + path);
+            return [0, (isTracked === divergeOnTracked ? crlfBlob : blob) + '\n'];
+          }
+        });
+        expect(diverged.result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+        expect(diverged.result).not.toHaveProperty('reviewHash');
+        expect(diverged.commands.filter(args => args.includes('core.autocrlf=false'))).toHaveLength(2);
+      }
+
+      const agreed = await probe(base, false, files, args => {
+        if (args.includes('check-attr')) return [0, `${args.at(-1)!}\0text\0set\0`];
+        if (args.includes('ls-files') && args.includes('--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)')) {
+          return [0, `0 ${indexEol} ${eolAttr}\t${path}\0`];
+        }
+      });
+      expect(agreed.result.reviewHash).toBeDefined();
+      expect(agreed.input.snapshot?.watch.files).toStrictEqual([{ path, bytes: Buffer.from(expectedText) }]);
+      expect(agreed.commands.filter(args => args.includes('core.autocrlf=false'))).toHaveLength(2);
+    }
+
+    const single = await probe({ 'ls-files': [0, `0 ${indexEol} text\t${path}\0`] });
+    expect(single.result.reviewHash).toBeDefined();
+    expect(single.commands.flat()).not.toContain('core.autocrlf=false');
+  },
+);
 
 test.each<[string, Record<string, Answer>, 'code_unavailable' | 'paths_unknown']>([
   ['attribute warning', { 'check-attr': [0, '', 'warning'] }, 'code_unavailable'],
-  ['different attributes', {
-    ':(top,glob)**/.gitattributes': [0, '.gitattributes\0src/.gitattributes\0'],
-    'pinned-check-attr': [0, ''],
-  }, 'code_unavailable'],
   ['truncated index', { '--stage': [0, 'H 100644 ' + id + ' 0\t' + path] }, 'paths_unknown'],
   ['index failure', { '--stage': [128, ''] }, 'paths_unknown'],
   ['submodule above the workspace', {
     HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'], 'core.ignorecase': [0, 'true\n'],
     '--stage': [0, 'H 160000 ' + id + ' 0\tapp\0'],
+  }, 'paths_unknown'],
+  ['unmerged stage above the workspace', {
+    HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'], 'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'H 100644 ' + id + ' 2\tapp\0'],
+  }, 'paths_unknown'],
+  ['unmerged tag above the workspace', {
+    HEAD: [1, ''], '--is-inside-work-tree': [0, 'true\nROOT\nApp/sub/\n'], 'core.ignorecase': [0, 'true\n'],
+    '--stage': [0, 'M 100644 ' + id + ' 0\tapp\0'],
   }, 'paths_unknown'],
   ['missing mode', { '--stage': [0, 'H\t' + path + '\0'] }, 'paths_unknown'],
   ['missing tag', { '--stage': [0, ' 100644 ' + id + ' 0\t' + path + '\0'] }, 'paths_unknown'],
@@ -487,8 +689,10 @@ test('keeps conflicts on a hidden sibling outside the watched glob', async () =>
 test.each(['src', 'Src'])('rejects ambiguous tracked prefixes with %s first', async first => {
   const other = first === 'src' ? 'Src' : 'src';
   const entries = [first + '/a.ts', other + '/b.ts'].map(name => 'H 100644 ' + id + ' 0\t' + name + '\0').join('');
-  const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries] });
-  expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  for (const files of [{ [path]: source }, {}] as Record<string, string>[]) {
+    const { result } = await probe({ 'core.ignorecase': [0, 'true\n'], '--stage': [0, entries] }, false, files);
+    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+  }
 });
 
 test('does not reject case collisions outside the watched subtree', async () => {
@@ -632,77 +836,43 @@ test.each(arrivals)('reads the same index whichever answer arrives first (%s, %s
   }
 });
 
-const ATTRIBUTE_FILES: Record<string, Answer> = { ':(top,glob)**/.gitattributes': [0, '.gitattributes\0'] };
-const differentEol = 'i/lf    w/crlf  attr/-text            \t' + path + '\0';
-const late = ([
-  ['check-attr', 'unsafe filter', [0, path + '\0filter\0custom\0']],
-  ['check-attr', 'failed', [128, '']],
-  ['check-attr', 'safe', undefined],
-  ['--eol', 'different', [0, differentEol]],
-  ['--eol', 'failed', [128, '']],
-  ['--eol', 'safe', undefined],
-] satisfies [string, string, Answer | undefined][]).flatMap(([name, label, answer]) =>
-  [true, false].map(pinned => ({ name, label, answer, pinned })));
-
-test.each(late)('converts nothing until the last attribute answer arrives ($name, pinned: $pinned, $label)', async ({ name, answer, pinned }) => {
-  const isPinned = (args: readonly string[]) => args.includes('--attr-source=HEAD');
-  const held = holdAnswers(args => args.includes(name) && isPinned(args) === pinned);
-  const good = answers[name]!;
-  const review = probe({
-    ...ATTRIBUTE_FILES,
-    [name]: pinned ? good : answer ?? good,
-    ['pinned-' + name]: pinned ? answer ?? good : good,
-  });
-  const started = () => respond.mock.calls.map(([args]) => args);
-  await vi.waitFor(() => expect(started().filter(args => args.includes(name)).map(isPinned).sort()).toStrictEqual([false, true]));
-  // 偽の Git の答えはすぐ届くので、次の周回までには、保留した答えを待たない処理がすべて進む。
-  await setImmediate();
-  expect(started().flat()).not.toContain('hash-object');
-  expect(held).toHaveLength(1);
-  held[0]!.release();
-  const { result, commands } = await review;
-  if (answer) {
-    expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
-    expect(result).not.toHaveProperty('reviewHash');
-    expect(commands.flat()).not.toContain('hash-object');
-  } else {
-    expect(result.watch).toMatchObject({ ok: true, matches: [path] });
-    expect(result.reviewHash).toBeDefined();
-    expect(commands.filter(args => args.includes('hash-object'))).toHaveLength(1);
-  }
-});
-
-test('asks about the attributes of one name at a time, and converts nothing until all are known', async () => {
-  const held = holdAnswers(args => args.includes('check-attr'));
-  const review = probe({
-    ...ATTRIBUTE_FILES,
-    'core.ignorecase': [0, 'true\n'],
-    'check-attr': [0, 'ASKED\0filter\0unset\0'],
-  }, false, { 'Src/new.ts': source });
-  const converted = () => respond.mock.calls.filter(([args]) => args.includes('hash-object'));
-  const names = () => held.map(({ args }) => args.at(-1)!);
-  await vi.waitFor(() => expect(held).toHaveLength(2));
-  await setImmediate();
-  const [name] = names();
-  expect(['Src/new.ts', path]).toContain(name);
-  expect(names()).toStrictEqual([name, name]);
-  held[0]!.release();
-  await setImmediate();
-  expect(held).toHaveLength(2);
-  held[1]!.release();
-  await vi.waitFor(() => expect(held).toHaveLength(4));
-  const rest = name === path ? 'Src/new.ts' : path;
-  expect(names().slice(2)).toStrictEqual([rest, rest]);
-  held[2]!.release();
-  await setImmediate();
-  expect(converted()).toHaveLength(0);
-  held[3]!.release();
-  const { result } = await review;
-  expect(held).toHaveLength(4);
-  expect(converted()).toHaveLength(1);
-  expect(result.watch).toMatchObject({ ok: true, matches: [path] });
-  expect(result.reviewHash).toBeDefined();
-});
+test.each([
+  ['unsafe filter', [0, 'ASKED\0filter\0custom\0']],
+  ['failed', [128, '']],
+  ['different attributes', [0, '']],
+  ['safe', undefined],
+] satisfies [string, Answer | undefined][])(
+  'converts nothing until the last candidate attribute answer arrives (%s)',
+  async (_, secondAnswer) => {
+    const held = holdAnswers(args => args.includes('check-attr'));
+    const review = probe({
+      'core.ignorecase': [0, 'true\n'],
+      'check-attr': [0, 'ASKED\0filter\0unset\0'],
+    }, false, { 'Src/new.ts': source }, args => {
+      if (args.includes('check-attr') && args.at(-1) === path && secondAnswer) return secondAnswer;
+    });
+    const converted = () => respond.mock.calls.filter(([args]) => args.includes('hash-object'));
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    await setImmediate();
+    expect(converted()).toHaveLength(0);
+    held[0]!.release();
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    await setImmediate();
+    expect(converted()).toHaveLength(0);
+    expect(new Set(held.map(({ args }) => args.at(-1)!))).toStrictEqual(new Set(['Src/new.ts', path]));
+    held[1]!.release();
+    const { result, commands } = await review;
+    if (secondAnswer) {
+      expect(result.watch).toStrictEqual({ ok: false, reason: 'code_unavailable' });
+      expect(result).not.toHaveProperty('reviewHash');
+      expect(commands.flat()).not.toContain('hash-object');
+    } else {
+      expect(result.watch).toMatchObject({ ok: true, matches: [path] });
+      expect(result.reviewHash).toBeDefined();
+      expect(commands.filter(args => args.includes('hash-object'))).toHaveLength(2);
+    }
+  },
+);
 
 test.each<{ label: string; answer: Answer; safe: boolean }>([
   { label: 'a driver exists', answer: [0, 'filter.unset.clean\n'], safe: false },

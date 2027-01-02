@@ -142,8 +142,8 @@ async function readIndex(git: GitRunner, { root, prefix, isWorkspace }: Workspac
     }
     const partsOfPath = fullPath.split('/');
     if (partsOfPath.length <= depth) {
-      // 祖先が未展開のサブモジュールなら、正本がそろっているかをここから確認できない。
-      if (mode === '160000' && (key(prefix).startsWith(key(fullPath) + '/') || await isWorkspace(fullPath))) return;
+      const unresolved = mode === '160000' || stage !== '0' || tag === 'M';
+      if (unresolved && (key(prefix).startsWith(key(fullPath) + '/') || await isWorkspace(fullPath))) return;
       continue;
     }
     const alias = key(fullPath).startsWith(key(prefix)) ? '' : partsOfPath.slice(0, depth).join('/');
@@ -182,18 +182,20 @@ function blobId(bytes: Uint8Array, oid: string) {
     .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-async function convertibleAttributes(git: GitRunner, path: string, source: readonly string[]) {
+async function convertibleAttributes(git: GitRunner, path: string) {
   // --all なら filter=unspecified も属性名が残る。-filter と filter=unset は同じ出力になる。
-  const attrs = await git([...source, 'check-attr', '-z', '--all', '--', path]);
+  const attrs = await git(['check-attr', '-z', '--all', '--', path]);
   if (attrs?.code !== 0) return;
-  const fields = attrs.output.toString().split('\0');
+  // 属性値は UTF-8 とは限らない。異なるバイトを同じ置換文字にしないよう、1バイトずつ文字にする。
+  const fields = attrs.output.toString('latin1').split('\0');
+  const reported = Buffer.from(path).toString('latin1');
   if (fields.pop() !== '') return;
   // mutator-disable-next-line ArrayDeclaration: 全組に同じ固定値を足しても、整列後の属性の一致・不一致は変わらない。
   const values = [];
   while (fields.length) {
     const value = fields.pop();
     const name = fields.pop();
-    if (fields.pop() !== path) return;
+    if (fields.pop() !== reported) return;
     if (name === 'filter') {
       if (value !== 'unset') return;
       const driver = await git(['config', '--name-only', '--get-regexp', '^filter\\.unset\\.']);
@@ -207,46 +209,36 @@ async function convertibleAttributes(git: GitRunner, path: string, source: reado
   return values.sort().join('\0');
 }
 
-async function effectiveEol(git: GitRunner, path: string, source: readonly string[]) {
-  // ls-files は pathspec でインデックスを刈り込むため、欠落した祖先 .gitattributes も対象に含める。
-  const attrSpecs = ancestorsOf(path).map(directory => ':(top,literal)' + directory + ATTRIBUTES_FILE);
-  const result = await git([...source, 'ls-files', '--eol', '--cached', '--others', '--full-name', '-z',
-    '--', ':(top,literal)' + path, ...attrSpecs]);
-  if (result?.code !== 0) return;
-  const rows = result.output.toString().split('\0');
-  if (rows.pop() !== '') return;
-  const exact = rows.filter(row => row.slice(row.indexOf('\t') + 1) === path);
-  if (exact.length !== 1) return;
-  return /^i\/\S* +w\/\S* +attr\/([^\t]*)\t/.exec(exact[0]!)?.[1];
+/** check-attr に渡す名前ごとの、hash-object の実行場所と引数。 */
+type Spellings = ReadonlyMap<string, { readonly at: readonly string[]; readonly path: string; readonly disk: string }>;
+
+async function hashWith(git: GitRunner, names: Spellings, options: readonly string[] = []) {
+  const ids = new Set<string>();
+  for (const { at, path, disk } of names.values()) {
+    const converted = await git([...at, ...options, 'hash-object', '--path=' + path, '--', disk]);
+    if (converted?.code !== 0) return;
+    ids.add(converted.output.toString().trimEnd());
+  }
+  const [oid] = ids;
+  return ids.size === 1 ? oid : undefined;
 }
 
 async function storedBytes(
-  git: GitRunner, { disk: path, bytes }: SourceFile & { disk: string }, tracked: readonly string[],
-  eolPath: string, fullPath: string, source: readonly string[],
+  git: GitRunner, bytes: Uint8Array, names: Spellings, fullPath: string,
 ) {
   // Git は属性ファイルの記録をディレクトリ名の大小文字まで区別して探す。
-  const origins = source.length ? [[], source] : [source];
   const answers = new Set<string | undefined>();
-  for (const name of new Set([path, ...tracked])) {
-    for (const answer of await Promise.all(origins.map(origin => convertibleAttributes(git, name, origin)))) answers.add(answer);
-  }
+  for (const name of names.keys()) answers.add(await convertibleAttributes(git, name));
   // hash-object は filter を実行し得るため、属性の確認がすべて終わるまで始めない。
   if (answers.size !== 1 || answers.has(undefined)) return;
-  // check-attr --all では -text と text=unset、text と text=set を区別できないため、実効的な改行属性も照合する。
-  if (source.length) {
-    const [currentEol, recordedEol] = await Promise.all([
-      effectiveEol(git, eolPath, []), effectiveEol(git, eolPath, source),
-    ]);
-    if (currentEol === undefined || currentEol !== recordedEol) return;
-  }
-  const converted = await git([...source, 'hash-object', '--', path]);
-  if (converted?.code !== 0) return;
-  const oid = converted.output.toString().trimEnd();
+  // check-attr --all は真偽値と同名の文字列を区別しない。表記ごとに変換し、結果の一致も確認する。
+  const oid = await hashWith(git, names);
+  if (!oid) return;
   if (blobId(bytes, oid) === oid) return bytes;
   const lf = Buffer.from(Buffer.from(bytes).toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
   if (blobId(lf, oid) !== oid) return;
   // hash-object は add と違い、既存の CRLF を自動判定時に保持する規則を適用しない。
-  const eol = await git([...source, 'ls-files', '--full-name', '-z',
+  const eol = await git(['ls-files', '--full-name', '-z',
     '--format=%(stage) %(eolinfo:index) %(eolattr)%x09%(path)', '--', ':(top,literal)' + fullPath]);
   if (eol?.code !== 0) return;
   const rows = eol.output.toString().split('\0');
@@ -256,6 +248,9 @@ async function storedBytes(
   if (!exact.length) return lf;
   const [stage, index, ...attributes] = exact[0]!.split('\t')[0]!.split(' ');
   if (stage !== '0' || exact.length !== 1) return;
+  // core.autocrlf 有効下では text と text=set の差が通常の hash-object に現れないため、早期 return より前に確認する。
+  if ((index === 'crlf' || index === 'mixed') && names.size > 1 &&
+      !await hashWith(git, names, ['-c', 'core.autocrlf=false'])) return;
   const attr = attributes.join(' ');
   if (['text', 'text eol=lf', 'text eol=crlf'].includes(attr)) return lf;
   if (!['', 'text=auto', 'text=auto eol=lf', 'text=auto eol=crlf'].includes(attr)) return;
@@ -289,11 +284,16 @@ async function collect(cwd: string, git: GitRunner, index: Index | undefined, pa
       // 大小文字だけが違うディレクトリでも、子を調べる前に Git の表記で照合する。
       let name = path;
       while (name) {
+        const directory = name !== path;
         const key = index.key(name);
         const prior = names.get(key);
-        if (prior && (prior.path !== name || prior.directory !== (name !== path)) &&
-            (matches(prior.path, true) || matches(name, true))) return 'unavailable';
-        names.set(key, { path: name, directory: name !== path, unmerged: name === path && unmerged });
+        const clash = !!prior && (prior.path !== name || prior.directory !== directory);
+        if (clash && (matches(prior.path, true) || matches(name, true))) return 'unavailable';
+        names.set(key, {
+          path: name,
+          directory,
+          ambiguous: clash || !!prior?.ambiguous || (!directory && (unmerged || gitlink)),
+        });
         name = name.substring(0, name.lastIndexOf('/'));
       }
     }
@@ -309,11 +309,12 @@ async function collect(cwd: string, git: GitRunner, index: Index | undefined, pa
   for (const { path } of files) required.delete(path);
   if (required.size) return 'unavailable';
   if (!index || !files.length) return files.map(({ path, bytes }) => ({ path, bytes }));
-  // 属性ファイルが作業ツリーにないと、check-attr はインデックスに遡るが hash-object は遡らない。
-  // 削除・sparse-checkout 等では有効な属性と照合した HEAD を変換にも指定する。
+  // 属性ファイルが作業ツリーにないと、add と check-attr はインデックスに遡るが hash-object は遡らない。
   const attributes = await git(['ls-files', '--full-name', '-z', '--', ':(top,glob)**/' + ATTRIBUTES_FILE]);
   if (attributes?.code !== 0) return 'unavailable';
-  const recorded = new Set(attributes.output.toString().split('\0'));
+  const attributeRows = attributes.output.toString().split('\0');
+  if (attributeRows.pop() !== '') return 'unavailable';
+  const recorded = new Set(attributeRows);
   const { root, prefix, parents } = index;
   async function omitsAttributes(path: string) {
     for (const directory of ancestorsOf(path)) {
@@ -322,14 +323,32 @@ async function collect(cwd: string, git: GitRunner, index: Index | undefined, pa
     }
     return false;
   }
+  let attrTree: boolean | undefined;
+  let sameRepository: boolean | undefined;
+  // core.worktree で外側を作業ツリーにした構成では、最上位から別のリポジトリが見つかり得る。
+  async function findsSameRepository() {
+    const [here, there] = await Promise.all([[], ['-C', root]].map(at => git([...at, 'rev-parse', '--absolute-git-dir'])));
+    return here?.code === 0 && there?.code === 0 && here.output.equals(there.output);
+  }
   const up = '../'.repeat(ancestorsOf(prefix).length - 1);
   const stored = [];
   for (const file of files) {
     const diskPath = prefix + file.disk;
     const fullPath = fullPaths.get(file.path);
-    const names = fullPath ? [fullPath] : Array.from(parents, parent => parent + file.path);
-    const bytes = await storedBytes(git, file, names.map(name => name === diskPath ? file.disk : up + name),
-      fullPath ?? diskPath, fullPath ?? prefix + file.path, await omitsAttributes(diskPath) ? ['--attr-source=HEAD'] : []);
+    const candidates = new Set([diskPath, ...(fullPath ? [fullPath] : Array.from(parents, parent => parent + file.path))]);
+    for (const candidate of candidates) if (await omitsAttributes(candidate)) return 'unavailable';
+    if (candidates.size > 1) {
+      attrTree ??= (await git(['config', 'attr.tree']))?.code !== 1;
+      if (attrTree) return 'unavailable';
+    }
+    // hash-object --path は .. を正規化せずに属性を探すため、ワークスペースの外側の表記は最上位から調べる。
+    const spellings: Spellings = new Map(Array.from(candidates, name => {
+      const path = name.slice(prefix.length);
+      return name.startsWith(prefix) ? [path, { at: [], path, disk: file.disk }]
+        : [up + name, { at: ['-C', root], path: name, disk: diskPath }];
+    }));
+    if ([...spellings.values()].some(({ at }) => at.length) && !(sameRepository ??= await findsSameRepository())) return 'unavailable';
+    const bytes = await storedBytes(git, file.bytes, spellings, fullPath ?? prefix + file.path);
     if (!bytes) return 'unavailable';
     stored.push({ path: file.path, bytes });
   }
