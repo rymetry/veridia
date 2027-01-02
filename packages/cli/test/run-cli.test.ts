@@ -114,7 +114,7 @@ test.each([
   },
 );
 
-const USAGE = '使い方: veridia init|check|status|setup-solver [--json]';
+const USAGE = '使い方: veridia init|check|status|setup-solver|review [--json]';
 
 test.each([[[]], [['unknown']], [['init', 'extra']], [['check', './scope']], [['']]])(
   'a wrong command is a usage error: %j',

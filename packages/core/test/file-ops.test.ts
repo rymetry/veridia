@@ -3,7 +3,7 @@ import { chmod, chown, mkdir, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { nodeFileOps as ops } from '../src/file-ops.ts';
+import { nodeFileOps as ops, pointsToFile } from '../src/file-ops.ts';
 import { emptyWorkspace, everything, workspaceWith } from './workspace.ts';
 
 const onWindows = process.platform === 'win32';
@@ -17,6 +17,8 @@ test('entries are told apart without following links', async () => {
   const names = ['file', 'directory', 'link', 'broken', 'absent'];
   const kinds = await Promise.all(names.map((name) => ops.kind(join(root, name))));
   expect(kinds).toEqual(['file', 'directory', 'other', 'other', 'absent']);
+  await expect(Promise.all(names.map(name => pointsToFile(join(root, name)))))
+    .resolves.toStrictEqual([true, false, false, false, false]);
 });
 
 test.skipIf(onWindows)('a pipe is not taken for a file or a directory', async () => {
@@ -143,4 +145,15 @@ describe.skipIf(onWindows)('permissions', () => {
       expect(await stat(join(root, `${name}-new`))).toMatchObject({ uid, gid });
     }
   });
+});
+
+test('recognizes a file through a link and propagates link resolution errors', async ({ skip }) => {
+  const root = await workspaceWith({ file: 'contents' });
+  // Windows では、開発者モードか権限がないとファイルへのリンクを作れない。
+  const failure: unknown = await symlink(join(root, 'file'), join(root, 'alias'), 'file').catch((error: unknown) => error);
+  skip(onWindows && failure instanceof Error && 'code' in failure && failure.code === 'EPERM', 'ファイルへのリンクを作る権限がない');
+  expect(failure).toBeUndefined();
+  await expect(pointsToFile(join(root, 'alias'))).resolves.toBe(true);
+  await symlink(join(root, 'loop'), join(root, 'loop'), 'file');
+  await expect(pointsToFile(join(root, 'loop'))).rejects.toHaveProperty('code', 'ELOOP');
 });

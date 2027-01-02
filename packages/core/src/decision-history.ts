@@ -34,7 +34,7 @@ export type Slot =
       readonly eligible: boolean;
     };
 
-export function readAudit(raw: DecisionAudit | undefined, hashes: DecisionRecord['inputHashes']) {
+export function readAudit(raw: DecisionAudit | undefined, hashes?: DecisionRecord['inputHashes']) {
   const issues: GateIssue[] = [];
   let audit: DecisionAudit | undefined;
   if (raw !== undefined) {
@@ -42,7 +42,7 @@ export function readAudit(raw: DecisionAudit | undefined, hashes: DecisionRecord
     if (!result.ok) issues.push({ code: 'audit_invalid' });
     else {
       audit = result.value;
-      if (canonicalJson(audit.inputHashes) !== canonicalJson(hashes)) issues.push({ code: 'audit_inputs_changed' });
+      if (hashes && canonicalJson(audit.inputHashes) !== canonicalJson(hashes)) issues.push({ code: 'audit_inputs_changed' });
       if (audit.unresolvedFindings.P0 || audit.unresolvedFindings.P1) issues.push({ code: 'audit_findings' });
     }
   }
@@ -62,8 +62,11 @@ export function policyMatches(record: DecisionRecord, plan: FeaturePlan) {
     canonicalJson([plan.formalTargets ?? [], plan.policyReview]);
 }
 
-function decisionIndex(records: readonly DecisionRecord[], featureId: string) {
+function decisionIndex(
+  records: readonly DecisionRecord[], featureId: string, duplicateDecisionIds?: readonly string[],
+) {
   const index = new Map<string, DecisionRecord | null>();
+  duplicateDecisionIds?.forEach(id => index.set(normalizeId(id), null));
   for (const record of records) {
     const key = normalizeId(record.id);
     index.set(key, index.has(key) ? null : record);
@@ -204,8 +207,10 @@ export function decisionHistory(
   records: readonly DecisionRecord[], input: FeatureInputs & { readonly bytes?: Uint8Array }, sources?: GateInputs,
 ) {
   const { featureId } = input.plan;
-  const { index, resolvePlan } = decisionIndex(records, featureId);
-  const { references, duplicates: artifactDuplicates, foreignSessions } = decisionReferenceChecker(input);
+  const { index, resolvePlan } = decisionIndex(records, featureId, sources?.duplicateDecisionIds);
+  const categoriesWithUnknownOwners = new Set(sources?.unparsed?.filter(item => !item.ownerFeatureId).map(item => item.category));
+  const { references, duplicates: artifactDuplicates, foreignSessions } =
+    decisionReferenceChecker(input, sources?.draftReferences, categoriesWithUnknownOwners);
   const consistent = historicalEvidence(input, sources);
   const related = records.filter((record) => record.feature === featureId);
   let gate1: Slot | undefined;

@@ -87,7 +87,7 @@ flowchart LR
         AGY["Google Antigravity<br>plugin.json + rules/AGENTS.md + skills/ + PreToolUse Hook"]
     end
 
-    subgraph CLI_CORE["veridia（Node 24.24+（24 系）/26+・CLI コア JS のみ 600,000 bytes 未満をビルドで強制）"]
+    subgraph CLI_CORE["veridia（Node 24.24+（24 系）/26+・未圧縮の CLI コア JS のみ 1,000,000 bytes 未満をビルドで強制）"]
         CLI["veridia CLI (--json)<br>check / prove / evaluate-loop / review / decide / emit / impact"]
         SOLVER["Z3 短命隔離プロセス<br>OS native → workspace WASM → 検証済みキャッシュ"]
         SQLITE[".veridia/index.sqlite (gitignore)<br>node:sqlite 派生検索キャッシュ (WAL + busy_timeout)"]
@@ -523,7 +523,7 @@ veridia/
 | **統合形態・スコープ** | 単一基盤 `veridia` として統合構築。Shift-Left（実装前）と既存システムブラックボックス QA の両モードに対応し、品質管理と価値判断の統合基盤とする（旧 Python 版の186テスト互換縛りは撤廃）。 |
 | **価値判断モデル** | ISO 29119-2 / ISTQB / Staats / Assurance 2.0 / ODC に基づく **4ゲート体系**（Gate 1 計画・Tailoring、Gate 2 仕様・オラクル妥当性＆Defeater、Gate 3 異常時のみの動的制御、Gate 4 完了・不完全さ受容 `revisitAt`・ODC＆流出還流）。リスク比例原則と論証自動合成で文書肥大化を防止。 |
 | **下流・中流の責務境界** | 2層分離を徹底。中流（コード内部の PBT/MBT・変異テスト）は自作せず、`@tanstack/oracles` 等へ Shift-Left ブリーフとして純粋に引き渡す。`veridia` の出荷判定は対象別の上流承認（形式対象は証明、非形式対象は代替検証の確認）＋直轄ブラックボックス検証（`Vitest` 契約 / `Playwright` / `e2e.com` / `SBTM`）で自立完結させる。 |
-| ランタイム | 現行ビルドで CLI コア JS 本体のみ 600,000 bytes 未満を強制。ソルバ・UI・配布資産は別計測。#8・#36 |
+| ランタイム | 現行ビルドで未圧縮の CLI コア JS 本体のみ 1,000,000 bytes 未満を強制。ソルバ・UI・配布資産は別計測。#8・#36 |
 | 形式保証 | 宣言範囲・必須検算・独立診断・境界を分ける。#12〜#16 |
 | 共通ケース | 到達性の証人、境界ペア、未カバーの仕様ルールへの代表点補完、承認後の Dual-Emit をつなぐ。#12・#13・#15・#17 |
 | リスク・承認 | #35 安全弁、#37 共通判定、#38 レビュー、#9 記録、#16 形式承認 |

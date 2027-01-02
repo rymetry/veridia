@@ -1,4 +1,5 @@
 import {
+  constants,
   lstat,
   mkdir,
   open,
@@ -8,6 +9,7 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
   type FileHandle,
 } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -70,6 +72,19 @@ async function keepOwner(handle: FileHandle, { uid, gid }: Attributes): Promise<
   const own = await handle.stat();
   if (own.uid === uid && own.gid === gid) return;
   if (!(await changeOwner(handle, uid, gid))) await changeOwner(handle, own.uid, gid);
+}
+
+/** 照合対象でないリンクが、監視対象のディレクトリを隠していないかだけを調べる。 */
+export function pointsToFile(path: string) {
+  return unless(['ENOENT'], false, async () => (await stat(path)).isFile());
+}
+
+export function entryIdentity(path: string) {
+  return unless<string | null | undefined>(['ENAMETOOLONG'], null, () =>
+    unless<string | undefined>(['ENOENT', 'ENOTDIR'], undefined, async () => {
+      const { dev, ino, mode } = await lstat(path, { bigint: true });
+      return [dev, ino, mode & BigInt(constants.S_IFMT)].join(':');
+    }));
 }
 
 export const nodeFileOps: FileOps = {

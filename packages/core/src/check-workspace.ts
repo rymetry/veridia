@@ -107,17 +107,17 @@ function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
   );
 }
 
-export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceScan> {
-  const files: FileInput[] = [];
+function fileInput<T extends FileCategory>(snapshot: FileSnapshot, kind: T, categoryRank: number) {
+  const { path, bytes } = snapshot;
+  if (bytes === undefined) return [];
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return [{ path, ...kind, categoryRank, bytes, sha256 }];
+}
+
+export async function scanSources(reader: ArtifactReader, scope: 'all' | 'review' | 'plan') {
+  const files: (FileInput & { tier: 1 })[] = [];
   const diagnostics: Diagnostic[] = [];
   const duplicateWarnings: WorkspaceWarning[] = [];
-
-  function add(snapshot: FileSnapshot, kind: FileCategory, categoryRank: number): void {
-    const { path, bytes } = snapshot;
-    if (bytes === undefined) return;
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    files.push({ path, ...kind, categoryRank, bytes, sha256 });
-  }
 
   let projectSnapshot: FileSnapshot | undefined;
   try {
@@ -154,7 +154,7 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
         message: `${PROJECT_FILE} が見つかりません`,
       });
     } else {
-      add(projectSnapshot, { tier: 1, category: 'project' }, 0);
+      files.push(...fileInput(projectSnapshot, { tier: 1, category: 'project' }, 0));
     }
   }
 
@@ -169,6 +169,8 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
   }
 
   for (const [index, spec] of TIER1_DIRECTORIES.entries()) {
+    if (scope !== 'all' && spec.category === 'defects') continue;
+    if (scope === 'plan' && spec.category === 'exploratory') continue;
     const snapshot = await reader.list(spec.directory);
     for (const unexpectedPath of snapshot.unexpected) {
       diagnostics.push({
@@ -213,17 +215,23 @@ export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceSc
         }
         continue;
       }
-      add(await reader.read(file), { tier: 1, category: spec.category }, index + 1);
+      files.push(...fileInput(await reader.read(file), { tier: 1, category: spec.category }, index + 1));
     }
   }
 
+  return { files, walkDiagnostics: diagnostics, duplicateWarnings };
+}
+
+export async function scanWorkspace(reader: ArtifactReader): Promise<WorkspaceScan> {
+  const scan = await scanSources(reader, 'all');
+  const files: FileInput[] = [...scan.files];
   for (const [index, category] of TIER2_CATEGORIES.entries()) {
     const snapshot = await reader.list(`qa/generated/${category}`);
     for (const file of [...snapshot.files].sort(compareCodeUnit)) {
-      add(await reader.read(file), { tier: 2, category }, TIER1_DIRECTORIES.length + index + 1);
+      files.push(...fileInput(await reader.read(file), { tier: 2, category }, TIER1_DIRECTORIES.length + index + 1));
     }
   }
-  return { files, walkDiagnostics: diagnostics, duplicateWarnings };
+  return { ...scan, files };
 }
 
 type Definition = FileFacts['definitions'][number] & { readonly path: string };
@@ -282,7 +290,7 @@ function collectDefinitions(
     );
   }
 
-  return { byExact, targetsScope, diagnostics };
+  return { byExact, targetsScope, diagnostics, duplicates };
 }
 
 function judgeCrossReferences(
@@ -358,6 +366,27 @@ function inboundDiagnosticPointers(doc: FileFacts, targetsScope: (id: string) =>
     }
   }
   return pointers;
+}
+
+export function reviewReferences(docs: readonly FileFacts[], scope: string) {
+  const included = new Set(docs.filter(d => d.category === 'project' || d.ownerFeatureId === scope).map(d => d.path));
+  // スキーマ未確定でも、機能 ID が読めれば他機能の作成途中の文書を区別できる。
+  const declaredFeatureIds = new Set(docs.filter(d => d.category === 'features').map(d => d.ownerFeatureId).filter(Boolean));
+  const { diagnostics, byExact, targetsScope, duplicates } = collectDefinitions(docs, scope, included);
+  for (const doc of docs) {
+    if (included.has(doc.path)) continue;
+    const pointers = inboundDiagnosticPointers(doc, targetsScope);
+    if (declaredFeatureIds.has(scope) && !declaredFeatureIds.has(doc.ownerFeatureId)) {
+      pointers.add('/feature');
+      pointers.add('/schemaVersion');
+    }
+    for (const problem of [...doc.diagnostics, ...judgeCrossReferences(doc, byExact, new Set())]) {
+      if (pointers.has(problem.pointer)) diagnostics.push(problem);
+    }
+  }
+  // スキーマ検証で決裁本体が脱落しても、読み取れた ID の衝突は履歴の判定に残す。
+  const duplicateDecisionIds = duplicates.filter(d => d.kind.startsWith('decision')).map(d => d.id);
+  return { diagnostics, duplicateDecisionIds };
 }
 
 export function checkScope(scope: string | undefined): string | null {

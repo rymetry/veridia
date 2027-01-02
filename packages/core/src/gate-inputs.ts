@@ -30,8 +30,28 @@ export function filePaths() {
   };
 }
 
+/** 承認の可否と前回の決裁を判定するため、正本として確定できなかった資料の既知の情報を残す。 */
+export interface UnparsedSource {
+  /** ディレクトリを指す場合は、配下をすべて含む。 */
+  readonly path: string;
+  /** 正本として確定した内容を読めなければ省く。 */
+  readonly sha256?: string;
+  readonly category: 'project' | (typeof TIER1_DIRECTORIES)[number]['category'];
+  readonly ownerFeatureId: string | null;
+  readonly scope: 'plan' | 'design' | null;
+}
+
+export function covers(path: string, target: string) {
+  return (target + '/').startsWith(path + '/');
+}
+
 /** 同じ読み取りから得た生バイトとスキーマ検証済みのプレーンオブジェクト。判定中に値が変わる getter 等は対象外。 */
 export interface GateInputs {
+  /** 検証に失敗した資料でも識別できる参照先。履歴の所属確認だけに使い、回答や受容の根拠にはしない。 */
+  readonly draftReferences?: readonly { readonly id: string; readonly feature: string }[];
+  /** スキーマ検証前の決裁を含めて重複が確定した ID。 */
+  readonly duplicateDecisionIds?: readonly string[];
+  readonly unparsed?: readonly UnparsedSource[];
   readonly project: ProjectConfig;
   readonly feature: SourceFile & { readonly plan: FeaturePlan; readonly design: FeatureDesign };
   readonly questions: readonly (SourceFile & { readonly value: QuestionRecord })[];
@@ -99,7 +119,7 @@ export function projectInputHashes(project: ProjectConfig, target: InputTarget) 
   ]));
 }
 
-function categoryOf(path: string) {
+export function categoryOf(path: string) {
   const directory = directoryOf(path);
   const spec = TIER1_DIRECTORIES.find(item => item.directory === directory);
   return spec?.pattern.test(path.slice(spec.directory.length + 1)) ? spec.category : undefined;
@@ -168,7 +188,9 @@ export function belongsToGate(record: QuestionRecord | IncompletenessRecord, fea
 }
 
 // 同一の読取結果を履歴・パス衝突・ハッシュ・監視の全検査で共有する。
-export function readGateInputs({ feature, project, questions, incompleteness, charters }: GateInputs, pathOf = filePaths()): GateInputs {
+export function readGateInputs(
+  { feature, project, questions, incompleteness, charters, draftReferences, duplicateDecisionIds, unparsed }: GateInputs, pathOf = filePaths(),
+): GateInputs {
   function readFile<T>(file: SourceFile & { readonly value: T }) {
     return { path: pathOf(file), bytes: file.bytes, value: file.value };
   }
@@ -176,7 +198,7 @@ export function readGateInputs({ feature, project, questions, incompleteness, ch
   const current = { ...plan };
   if (Array.isArray(current.watchPaths)) current.watchPaths = current.watchPaths.slice();
   return {
-    project, feature: { path: pathOf(feature), bytes, plan: current, design },
+    project, draftReferences, duplicateDecisionIds, unparsed, feature: { path: pathOf(feature), bytes, plan: current, design },
     questions: questions.map(readFile), incompleteness: incompleteness.map(readFile), charters: charters.map(readFile),
   };
 }

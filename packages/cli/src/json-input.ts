@@ -1,8 +1,9 @@
 import { TextDecoder, types } from 'node:util';
-import { OperationError, readInputFile } from '@veridia/core';
+import { isExactSafeIntegerSource, OperationError, readInputFile } from '@veridia/core';
 import type { CliContext } from './command.ts';
 
 export type JsonSource = 'stdin' | { readonly file: string } | { readonly inline: string };
+export type JsonInputOptions = { readonly strictInteger?: boolean };
 
 function invalidInput(cause: unknown): OperationError {
   return new OperationError('USAGE', '入力には UTF-8 の JSON を指定してください。', {}, { cause });
@@ -11,6 +12,7 @@ function invalidInput(cause: unknown): OperationError {
 export async function readJsonInput(
   context: Pick<CliContext, 'cwd' | 'stdin'>,
   source: JsonSource,
+  options?: JsonInputOptions,
 ): Promise<unknown> {
   const chunks = source === 'stdin'
     ? context.stdin
@@ -39,7 +41,11 @@ export async function readJsonInput(
   try {
     text += decoder.decode();
     if (!text.isWellFormed()) throw new TypeError('入力に孤立サロゲートがあります。');
-    return JSON.parse(text);
+    return JSON.parse(text, options?.strictInteger
+      ? (_key, value: unknown, meta: { readonly source?: string } = {}) =>
+        typeof value === 'number' && !(typeof meta.source === 'string' && isExactSafeIntegerSource(meta.source))
+          ? Number.NaN : value
+      : undefined);
   } catch (cause) {
     throw invalidInput(cause);
   }

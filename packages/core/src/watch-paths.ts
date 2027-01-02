@@ -5,6 +5,7 @@ import {
 import { decisionRounds } from './decision-rounds.ts';
 import { canonicalJson, filePaths, sha256, type SourceFile } from './gate-inputs.ts';
 import type { GateIssue } from './gate-issue.ts';
+import { outsideCodeScope } from './layout.ts';
 import { glob } from './watch-glob.ts';
 import { isPlainRecord } from './workspace-facts.ts';
 
@@ -139,7 +140,7 @@ export function advanceWatch(
   return { confirmed: history.confirmed, paths: [...paths].sort(), unknown: [...unknown].sort() };
 }
 
-function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): WatchScope | undefined {
+export function previousScope({ recovery, environment }: WatchSnapshot, history: WatchHistory): WatchScope | undefined {
   if (history === 'unrecoverable') return;
   let paths = history.paths;
   if (!history.confirmed && environment.kind === 'git') {
@@ -283,9 +284,9 @@ function measure(
 ): WatchReview {
   const { environment, files, workspacePrefix = '' } = snapshot;
   if (environment.kind === 'unknown') return { ok: false, reason: 'environment_unknown' };
-  if (!Array.isArray(files)) return { ok: false, reason: 'code_unavailable' };
   const currentPaths = readList(requested);
   if (!previous || !currentPaths?.length) return { ok: false, reason: 'paths_unknown' };
+  if (!Array.isArray(files)) return { ok: false, reason: 'code_unavailable' };
   const { previousPaths, reconfirmedDecisionIds } = previous;
   const scope = reconfirmedDecisionIds ? { previousPaths, reconfirmedDecisionIds } : { previousPaths };
   const method = environment.kind === 'non_git' ? 'raw' : 'git';
@@ -306,7 +307,7 @@ function measure(
     seen.add(name);
     if (!name.startsWith(workspacePrefix)) continue;
     const path = name.slice(workspacePrefix.length);
-    if (path.startsWith('qa/') || path.startsWith('.veridia/')) continue;
+    if (outsideCodeScope(path)) continue;
     if (patterns.some((match) => match(path))) {
       const { bytes }: SourceFile = file;
       if (!ArrayBuffer.isView(bytes) || Object.prototype.toString.call(bytes) !== '[object Uint8Array]') {

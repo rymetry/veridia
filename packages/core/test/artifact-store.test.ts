@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
 import {
   createArtifactStore,
+  isSameEntry,
   openInitialStore,
   type DirectorySnapshot,
   type FileSnapshot,
@@ -31,6 +32,17 @@ const INITIAL: Files = { [a]: 'old a', [b]: 'old b' };
 const UNTOUCHED = { qa: null, 'qa/features': null, ...INITIAL };
 
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+test('requires a real entry when comparing two spellings without following links', async () => {
+  const root = await workspaceWith({ 'qa/features/order.yaml': 'order' });
+  const qa = join(root, 'qa');
+  const alias = join(root, 'other');
+  await expect(isSameEntry(alias, join(root, 'missing'))).resolves.toBe(false);
+  await expect(isSameEntry(qa, alias)).resolves.toBe(false);
+  await expect(isSameEntry(qa, qa)).resolves.toBe(true);
+  await symlink(qa, alias, 'junction');
+  await expect(isSameEntry(alias, qa)).resolves.toBe(false);
+});
 
 /**
  * ファイル操作の一部を差し替えたストア。差し替える側は、作業場所のパスを受け取る。

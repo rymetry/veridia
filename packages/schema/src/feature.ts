@@ -616,6 +616,31 @@ function parseOptionalPlainRecord(
     });
     return undefined;
   }
+  return readDesignBody(value, pointer, problems);
+}
+
+function readDesignBody(
+  value: Readonly<Record<string, unknown>>,
+  pointer: string,
+  problems: SchemaProblem[],
+) {
+  // YAML の厳密な整数解析が返す NaN も含め、JSON 化で数値の情報を失う前に診断する。
+  const pending: { node: object; pointer: string }[] = [{ node: value, pointer }];
+  const seen = new Set<object>();
+  for (const { node, pointer: parent } of pending) {
+    if (seen.has(node)) continue;
+    seen.add(node);
+    for (const [key, child] of Object.entries(node)) {
+      if (typeof child === 'number' && !Number.isSafeInteger(child)) {
+        problems.push({
+          code: 'invalid_value', pointer: parent + joinPointer([key]),
+          message: 'モデルの数値は安全整数にのみ対応しています',
+        });
+      } else if (isPlainArray(child) || isPlainRecord(child)) {
+        pending.push({ node: child, pointer: parent + joinPointer([key]) });
+      }
+    }
+  }
   return Object.fromEntries(Object.entries(value));
 }
 
@@ -637,15 +662,16 @@ function parseExploratoryCharters(
 
   const entries: [string, Readonly<Record<string, unknown>>][] = [];
   for (const [key, charter] of Object.entries(value)) {
+    const pointer = joinPointer(['exploratoryCharters', key]);
     if (!isPlainRecord(charter)) {
       problems.push({
         code: 'invalid_value',
-        pointer: joinPointer(['exploratoryCharters', key]),
+        pointer,
         message: 'オブジェクトである必要があります',
       });
       continue;
     }
-    entries.push([key, Object.fromEntries(Object.entries(charter))]);
+    entries.push([key, readDesignBody(charter, pointer, problems)]);
   }
   return Object.fromEntries(entries);
 }

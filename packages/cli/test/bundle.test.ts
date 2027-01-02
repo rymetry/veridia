@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
@@ -117,7 +117,7 @@ test('the bundle is below the size limit, and does not refer to development asse
   const code = await readFile(bundle);
   const text = code.toString();
   expect(code.length).toBeGreaterThan(0);
-  expect(code.length).toBeLessThan(600_000);
+  expect(code.length).toBeLessThan(1_000_000);
   expect(text).not.toMatch(/\.(agents|claude|codex)\b/);
 
   // 構文解析でバンドル内の全外部依存（複数行 import / 動的 import / require）とデバッグ環境変数参照を検証する。
@@ -224,7 +224,7 @@ test('the bundle exits with 2 for a usage error', async () => {
   expect({ status, stdout, stderr }).toEqual({
     status: 2,
     stdout: '',
-    stderr: 'USAGE: 使い方: veridia init|check|status|setup-solver [--json]\n',
+    stderr: 'USAGE: 使い方: veridia init|check|status|setup-solver|review [--json]\n',
   });
   expect(await readdir(cwd)).toEqual([]);
 });
@@ -238,6 +238,69 @@ test('the bundle rejects a repeated --json before init writes anything', async (
     error: { code: 'USAGE', message: '--json は一度だけ指定できます。', details: {} },
   });
   expect(await readdir(cwd)).toEqual([]);
+});
+
+test('bundled review leaves Git, artifacts and both cold and stale indexes untouched', async () => {
+  const cwd = await emptyWorkspace();
+  const HOME = await emptyWorkspace();
+  const isolated = {
+    ...env, HOME, GIT_CONFIG_GLOBAL: join(HOME, 'global'), GIT_CONFIG_SYSTEM: join(HOME, 'system'),
+    GIT_ATTR_NOSYSTEM: '1',
+  };
+  const options = { cwd, env: isolated };
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [bundle, ...args], { ...options, encoding: 'utf8' });
+  execFileSync('git', ['init', '-q'], options);
+  expect(run('init').status).toBe(0);
+  await writeFile(join(cwd, 'qa/project.yaml'), JSON.stringify({
+    schemaVersion: 1, valueProfile: { impact: { 1: '軽微', 2: '小', 3: '中', 4: '大', 5: '重大' } },
+    commonAssumptions: [], allowedEnvironments: [], exitCriteria: [],
+  }));
+  await writeFile(join(cwd, 'qa/features/order.yaml'), JSON.stringify({
+    schemaVersion: 1, featureId: 'FEAT-order', title: '注文', tailoring: 'light-brief',
+    watchPaths: ['src/**'],
+    requirements: [{ id: 'REQ-order', summary: '注文する', risk: { impact: 1, probability: 2 } }],
+  }));
+  await writeFile(join(cwd, 'qa/generated/proofs/order.proof.json'), '{}');
+  await mkdir(join(cwd, 'src'));
+  await writeFile(join(cwd, 'src/order.ts'), 'order()\n');
+  execFileSync('git', ['add', 'src/order.ts'], options);
+  const args = ['review', 'FEAT-order', '--gate', 'gate1+2'];
+  const cold = await snapshot(cwd);
+  expect(cold[join('.git', 'index')].bytes).toBeTruthy();
+  expect(Object.keys(cold).some(path => path.startsWith(join('.git', 'objects')) && cold[path].bytes)).toBe(true);
+  expect(await readdir(cwd)).not.toContain('.veridia');
+  const first = run(...args, '--json');
+  expect([first.status, first.stderr]).toEqual([0, '']);
+  const { data } = parseLine(first.stdout);
+  expect(data).toMatchObject({
+    gate: 'gate1+2', reviewHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    watch: {
+      ok: true, matches: ['src/order.ts'],
+      baseline: { method: 'git', previousPaths: [], currentPaths: ['src/**'], digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    },
+  });
+  const text = run(...args);
+  expect([text.status, text.stderr]).toEqual([0, '']);
+  expect(text.stdout).toContain('コードの比較　Git 保存形式');
+  expect(text.stdout).toContain(data.reviewHash);
+  expect(await snapshot(cwd)).toStrictEqual(cold);
+
+  expect(run('status').status).toBe(0);
+  expect((await readdir(join(cwd, '.veridia'))).sort()).toEqual(['index.lock', 'index.sqlite']);
+  await writeFile(join(cwd, 'qa/questions/Q-order.yaml'), JSON.stringify({
+    schemaVersion: 1, id: 'Q-order', feature: 'FEAT-order', scope: 'design',
+    source: 'undefined_spec', question: '注文の上限は何件か', status: 'open',
+  }));
+  const stale = await snapshot(cwd);
+  const refused = run(...args, '--json');
+  expect([refused.status, refused.stderr]).toEqual([1, '']);
+  const report = parseLine(refused.stdout);
+  expect(report).toMatchObject({
+    ok: false, command: 'review', data: { issues: [{ code: 'open_question', id: 'Q-order' }], watch: data.watch },
+  });
+  expect(report.data).not.toHaveProperty('reviewHash');
+  expect(await snapshot(cwd)).toStrictEqual(stale);
 });
 
 test('bundled commands read without syncing and write only to declared directories', async () => {

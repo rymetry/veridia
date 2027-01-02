@@ -189,7 +189,10 @@ export function checkFeatureReferences(
   return { issues, charterIssues };
 }
 
-export function decisionReferenceChecker({ plan, design, questions, incompleteness, charters }: FeatureInputs) {
+export function decisionReferenceChecker(
+  { plan, design, questions, incompleteness, charters }: FeatureInputs,
+  drafts: readonly Pick<QuestionRecord, 'id' | 'feature'>[] = [], categoriesWithUnknownOwners: ReadonlySet<string> = new Set(),
+) {
   // 重複判定だけは大文字小文字を区別しない。同名の参照先を列挙順で選ばない。
   const foreignSessions = new Map<string, string | null>();
   for (const { id, feature } of charters) {
@@ -204,6 +207,7 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
   }
   for (const q of questions) define(q.id, q.feature);
   for (const inc of incompleteness) define(inc.id, inc.feature);
+  for (const { id, feature } of drafts) define(id, feature);
   design.defeaters?.forEach(({ id }) => define(id, plan.featureId));
   // 決裁は履歴なので、廃止済みの Defeater も参照できる。
   plan.retired?.defeaters?.forEach((id) => define(id, plan.featureId));
@@ -222,21 +226,21 @@ export function decisionReferenceChecker({ plan, design, questions, incompletene
   function references(record: DecisionRecord) {
     const issues: GateIssue[] = [];
     const duplicateDocuments = new Set<string>();
-    function check(kind: 'question' | 'incompleteness' | 'defeater', ids?: readonly string[]) {
-      for (const id of ids ?? []) {
+    function check(kind: 'question' | 'incompleteness' | 'defeater', field: 'questions' | 'incompleteness' | 'defeaters') {
+      for (const id of record[field] ?? []) {
         const key = normalizeId(id);
         const owner = owners.get(key);
         if (!isValidId(id, kind)) issues.push({ code: 'traceability_bypass', id });
         else if (owner === null) {
           issues.push({ code: 'duplicate_id', id });
           if (kind !== 'defeater') duplicateDocuments.add(key);
-        } else if (owner?.id !== id) issues.push({ code: 'undefined_reference', id });
-        else if (owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
+        } else if (owner ? owner.id !== id : !categoriesWithUnknownOwners.has(field)) issues.push({ code: 'undefined_reference', id });
+        else if (owner && owner.feature !== record.feature) issues.push({ code: 'foreign_reference', id });
       }
     }
-    check('question', record.questions);
-    check('incompleteness', record.incompleteness);
-    check('defeater', record.defeaters);
+    check('question', 'questions');
+    check('incompleteness', 'incompleteness');
+    check('defeater', 'defeaters');
     return { issues, duplicateDocuments };
   }
   return { references, duplicates, foreignSessions };

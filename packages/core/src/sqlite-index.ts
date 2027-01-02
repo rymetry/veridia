@@ -117,7 +117,7 @@ const LOCK = '.veridia/index.lock';
 const INDEX = '.veridia/index.sqlite';
 const SIDECARS = ['-wal', '-shm', '-journal'];
 const APPLICATION_ID = 0x56524449;
-const EXTRACTOR_VERSION = '3';
+const EXTRACTOR_VERSION = '4';
 
 function synchronizationError(cause: unknown, details: ErrorDetails = {}): OperationError {
   if (cause instanceof OperationError) {
