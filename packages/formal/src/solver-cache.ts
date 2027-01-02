@@ -19,8 +19,20 @@ import type { SolverCandidateInfo, SolverSetupFailed, VerifiedSolverInfo } from 
 
 const MAX_COMPRESSED = 64 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+const DOWNLOAD_GUIDANCE =
+  `npm で z3-solver@${PINNED_Z3_SOLVER_VERSION} を入れるか、別に用意した Z3 を VERIDIA_Z3_PATH か VERIDIA_CACHE_DIR で指定できます。`;
 
-async function download(url: string, deadline: number): Promise<Buffer> {
+// 元の例外は認証情報を含みうるので、cause にも残さない。
+class DownloadError extends Error {}
+
+function redactCredentials(text: string): string {
+  const end = text.lastIndexOf('@');
+  if (end === -1) return text;
+  const start = text.slice(0, end).indexOf('//');
+  return start === -1 ? text : `${text.slice(0, start)}//***${text.slice(end)}`;
+}
+
+async function fetchArchive(url: string, deadline: number): Promise<Buffer> {
   const timeout = new Error('ソルバの取得が制限時間を超えました。');
   const remaining = deadline - performance.now();
   if (remaining <= 0) throw timeout;
@@ -64,6 +76,12 @@ async function download(url: string, deadline: number): Promise<Buffer> {
   }
 }
 
+function download(url: string, deadline: number): Promise<Buffer> {
+  return fetchArchive(url, deadline).catch((error: unknown) => {
+    throw new DownloadError(redactCredentials(String(error)));
+  });
+}
+
 async function unpackAll(directory: string): Promise<SolverGeneration['files']> {
   const deadline = performance.now() + DOWNLOAD_TIMEOUT_MS;
   const files: Record<string, string> = {};
@@ -81,9 +99,10 @@ async function unpackAll(directory: string): Promise<SolverGeneration['files']> 
 }
 
 function failed(externalPath: string, error: unknown): SolverSetupFailed {
+  const detail = error instanceof DownloadError ? `${error.message} ${DOWNLOAD_GUIDANCE}` : String(error);
   return {
     ok: false, code: 'SOLVER_SETUP_FAILED', externalPath,
-    message: `ソルバを導入できませんでした。 ${String(error)}`,
+    message: `ソルバを導入できませんでした。 ${detail}`,
   };
 }
 

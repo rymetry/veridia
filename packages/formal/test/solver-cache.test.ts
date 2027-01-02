@@ -35,6 +35,10 @@ vi.mock('node:fs/promises', async (original) => {
   };
 });
 const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+const childProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+
+const guidance =
+  'npm で z3-solver@5.5.0 を入れるか、別に用意した Z3 を VERIDIA_Z3_PATH か VERIDIA_CACHE_DIR で指定できます。';
 
 let archives: ReadonlyMap<string, Buffer>;
 let cwd: string;
@@ -120,13 +124,17 @@ async function changeOneByte(path: string) {
 
 test('does not download or publish when generations cannot be listed', async () => {
   await mkdir(generations, { recursive: true });
+  const workspace = join(cwd, 'node_modules', 'z3-solver');
+  await writeFile(join(workspace, 'package.json'), '{}');
   const list: (path: string) => Promise<string[]> = readdir;
   vi.mocked(list).mockImplementation(async (path) => {
     if (path === generations) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
     return fs.readdir(path);
   });
   await expect(setup()).resolves.toMatchObject({
-    ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining('EACCES'),
+    ok: false, code: 'SOLVER_SETUP_FAILED', message:
+      `ワークスペースの ${workspace} は使いません。z3-solver の package.json が不正です。 ` +
+      'ソルバを導入できませんでした。 Error: EACCES',
   });
   expect(get).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
@@ -135,13 +143,16 @@ test('does not download or publish when generations cannot be listed', async () 
 
 test('reports the unreadable dependency and removes staging on a nested I/O failure', async () => {
   const list: (path: string) => Promise<string[]> = readdir;
+  let unreadable = '';
   vi.mocked(list).mockImplementation(async (path) => {
     if (basename(dirname(path)) !== 'node_modules') return fs.readdir(path);
+    unreadable = path;
     throw Object.assign(new Error('EIO: ' + path), { code: 'EIO' });
   });
-  await expect(installSolver(cache, smoke)).resolves.toMatchObject({
-    ok: false, code: 'SOLVER_SETUP_FAILED',
-    message: expect.stringContaining('node_modules' + sep),
+  const result = await installSolver(cache, smoke);
+  expect(unreadable).toContain('node_modules' + sep);
+  expect(result).toMatchObject({
+    ok: false, code: 'SOLVER_SETUP_FAILED', message: `ソルバを導入できませんでした。 Error: EIO: ${unreadable}`,
   });
   expect(await fs.readdir(generations)).toStrictEqual([]);
 });
@@ -312,7 +323,7 @@ test.each([null, 'ENAMETOOLONG', 'EIO'])('checks the longest published path befo
   const installed = await installSolver(cache, smoke);
   if (code) {
     expect(installed).toMatchObject({
-      ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining(code),
+      ok: false, code: 'SOLVER_SETUP_FAILED', message: `ソルバを導入できませんでした。 Error: ${code}`,
     });
     expect(rename).not.toHaveBeenCalled();
     expect(await readdir(generations)).toStrictEqual([]);
@@ -329,7 +340,8 @@ test('does not promote a generation altered during smoke', async () => {
     return smoke(candidate);
   });
   expect(result).toMatchObject({
-    ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining('展開内容'),
+    ok: false, code: 'SOLVER_SETUP_FAILED', message:
+      'ソルバを導入できませんでした。 Error: ソルバ世代の展開内容が固定版に一致しません。',
   });
   expect(await readdir(generations)).toStrictEqual([]);
 });
@@ -356,8 +368,13 @@ test.each([
     });
   }
   const callback = vi.fn(smoke);
-  expect(await installSolver(cache, callback)).toMatchObject({
-    ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining(code),
+  const result = await installSolver(cache, callback);
+  // 既存ファイルとの衝突は OS のエラーなので、実際に投げられた文言と照合する。
+  const collision = vi.mocked(writeFile).mock.settledResults.find(({ type }) => type === 'rejected');
+  const reason = collision ? collision.value.message : code;
+  expect(reason).toMatch(new RegExp(`^${code}`));
+  expect(result).toMatchObject({
+    ok: false, code: 'SOLVER_SETUP_FAILED', message: `ソルバを導入できませんでした。 Error: ${reason}`,
   });
   expect(callback).toHaveBeenCalledTimes(smokes);
   expect(await readdir(generations)).toStrictEqual([]);
@@ -379,7 +396,7 @@ test('waits for staging to exist before starting any download', async () => {
   const earlyDownloads = get.mock.calls.length;
   release.resolve();
   expect(await done).toMatchObject({
-    ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining('offline'),
+    ok: false, code: 'SOLVER_SETUP_FAILED', message: `ソルバを導入できませんでした。 Error: offline ${guidance}`,
     externalPath: expect.stringContaining(join(generations, '.tmp-')),
   });
   expect(earlyDownloads).toBe(0);
@@ -395,7 +412,8 @@ test('does not start the next archive when unpacking uses up the shared deadline
   });
   const callback = vi.fn(smoke);
   expect(await installSolver(cache, callback)).toMatchObject({
-    ok: false, code: 'SOLVER_SETUP_FAILED', message: expect.stringContaining('制限時間'),
+    ok: false, code: 'SOLVER_SETUP_FAILED', message:
+      `ソルバを導入できませんでした。 Error: ソルバの取得が制限時間を超えました。 ${guidance}`,
   });
   expect(get).toHaveBeenCalledOnce();
   expect(callback).not.toHaveBeenCalled();
@@ -470,9 +488,49 @@ test('publishes concurrent generations independently and selects the highest val
 test('reports a cache directory collision before any download or smoke', async () => {
   await writeFile(cache, '');
   const callback = vi.fn();
-  expect(await installSolver(cache, callback)).toMatchObject({
+  const result = await installSolver(cache, callback);
+  const [failure] = vi.mocked(mkdir).mock.settledResults;
+  if (failure?.type !== 'rejected') throw new Error('mkdir が失敗していません。');
+  expect(result).toMatchObject({
     ok: false, code: 'SOLVER_SETUP_FAILED', externalPath: expect.stringContaining(cache),
+    message: `ソルバを導入できませんでした。 Error: ${failure.value.message}`,
   });
   expect(get).not.toHaveBeenCalled();
   expect(callback).not.toHaveBeenCalled();
+});
+
+test('explains unusable candidates, the redacted proxy error and the alternatives in that order', async () => {
+  const binary = join(cwd, process.platform === 'win32' ? 'z3.exe' : 'z3');
+  await writeFile(binary, '', { mode: 0o755 });
+  const workspace = join(cwd, 'node_modules', 'z3-solver');
+  await writeFile(join(workspace, 'package.json'), JSON.stringify({ name: 'z3-solver', version: '4.15.4', main: 'node.js' }));
+  // どの OS でも同じように起動できるよう、異版の Z3 の応答を Node で再現する。
+  const oldZ3 = `require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    if (line === '(get-info :name)') console.log('(:name "Z3")');
+    else if (line === '(get-info :version)') console.log('(:version "4.15.4")');
+    else if (line === '(exit)') process.exit();
+    else console.log(line.match(/"(.+)"/)[1]);
+  })`;
+  vi.mocked(spawn).mockImplementationOnce((_command, _args, options) =>
+    childProcess.spawn(process.execPath, ['-e', oldZ3], options));
+  get.mockImplementation(() => {
+    const request = Object.assign(new EventEmitter(), { destroy: vi.fn() });
+    queueMicrotask(() => request.emit('error', new Error(
+      'tunnel via http://user:p@ss@127.0.0.1:8080/: HTTP/1.1 407 Proxy Authentication Required',
+    )));
+    return request;
+  });
+  expect(await setupSolver({
+    cwd, tempDir: tmpdir(),
+    env: { PATH: cwd, VERIDIA_CACHE_DIR: cache, SystemRoot: process.env.SystemRoot },
+    cacheWrite: { allowInstall: true, beforeCacheWrite },
+  })).toMatchObject({
+    ok: false, code: 'SOLVER_SETUP_FAILED',
+    message: `PATH の ${binary} は使いません。固定版 5.5.0 と異なる版の Z3 です（4.15.4）。 ` +
+      `ワークスペースの ${workspace} は使いません。固定版 5.5.0 と異なる版の z3-solver です（4.15.4）。 ` +
+      'ソルバを導入できませんでした。 Error: tunnel via http://***@127.0.0.1:8080/: ' +
+      `HTTP/1.1 407 Proxy Authentication Required ${guidance}`,
+  });
+  expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toStrictEqual([binary]);
+  expect(await readdir(generations)).toStrictEqual([]);
 });
